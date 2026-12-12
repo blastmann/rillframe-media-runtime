@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+mkdir work out
+mkdir out/{sources,licenses,build}
+cp android/{build.sh,package.py,sources.lock} .github/workflows/android.yml out/build/
+cp LICENSE out/build/
+git rev-parse HEAD > out/build/recipe.txt
+src=$root/work/mpv-android
+build=$src/buildscripts
+while read -r name pin url; do
+    dir=$build/deps/$name
+    case $name in
+        mpv-android|gas-preprocessor) dir=$root/work/$name ;;
+    esac
+    mkdir -p "$dir"
+    if [[ $url == *.git ]]; then
+        git init -q "$dir"
+        git -C "$dir" fetch --quiet --depth=1 "$url" "$pin" </dev/null
+        git -C "$dir" checkout -q --detach FETCH_HEAD
+        [[ $(git -C "$dir" rev-parse HEAD) == "$pin" ]]
+        if [[ $name == freetype2 || $name == libplacebo ]]; then
+            git -C "$dir" remote add origin "$url"
+            git -C "$dir" submodule update --init --recursive </dev/null
+            git -C "$dir" submodule status --recursive > "out/build/$name-submodules.txt"
+        fi
+        tar --exclude=.git -czf "out/sources/$name.tar.gz" -C "$dir" .
+    else
+        archive="out/sources/${url##*/}"
+        curl -fsSL --retry 3 "$url" -o "$archive"
+        echo "$pin  $archive" | sha256sum -c -
+        tar -xf "$archive" --strip-components=1 -C "$dir"
+    fi
+    mkdir "out/licenses/$name"
+    find "$dir" -maxdepth 1 -type f \( -iname 'copying*' -o -iname 'license*' -o -iname 'copyright*' \) \
+        -exec cp -t "out/licenses/$name" {} +
+done < android/sources.lock
+
+cd "$build"
+source include/depinfo.sh
+ndk=${ANDROID_HOME:?}/ndk/$v_ndk_n
+grep -F "$v_ndk_n" "$ndk/source.properties"
+mkdir -p sdk/bin
+ln -s "$ndk" "sdk/android-ndk-$v_ndk"
+install -m755 "$root/work/gas-preprocessor/gas-preprocessor.pl" sdk/bin/
+cp "$ndk/source.properties" "$root/out/build/ndk.properties"
+meson --version > "$root/out/build/meson.txt"
+for arch in arm64 armv7l x86_64; do
+    ./buildall.sh --arch "$arch" mpv
+    cp "deps/ffmpeg/_build_$arch/config.h" "$root/out/build/ffmpeg-$arch.h"
+    cp "deps/mpv/_build_$arch/config.h" "$root/out/build/mpv-$arch.h"
+done
+PREFIX64="$build/prefix/arm64" PREFIX32="$build/prefix/armv7l" PREFIX_X64="$build/prefix/x86_64" \
+    "$ndk/ndk-build" -C "$src/app/src/main" -j"$(nproc)"
+cd "$root"
+export PATH="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+python3 android/package.py "$src/app/src/main/libs" out
+cd out
+find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
+sha256sum -c SHA256SUMS
