@@ -5,7 +5,7 @@ root=$PWD
 mkdir work out
 mkdir out/{runtime,sources,licenses,build}
 cp build.sh .github/workflows/windows.yml out/build/
-git rev-parse HEAD > out/build/recipe.txt
+echo "${GITHUB_SHA:-$(git rev-parse HEAD)}" > out/build/recipe.txt
 cd work
 fetch_source() {
     local dir=$1 url=$2 revision=$3
