@@ -16,7 +16,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y autoconf pkgconf libtool ninja-build gperf nasm
           python3 -m venv "$RUNNER_TEMP/meson"
-          "$RUNNER_TEMP/meson/bin/pip" install meson==1.9.1
+          echo 'meson==1.12.1 --hash=sha256:930bc7542cbd9f57009e182fd014eba48cf1a0180a7b9006d2d32d8f168d8b02' |
+            "$RUNNER_TEMP/meson/bin/pip" install --require-hashes --only-binary=:all: -r /dev/stdin
           echo "$RUNNER_TEMP/meson/bin" >> "$GITHUB_PATH"
           if [[ ! -x "$ANDROID_HOME/ndk/30.0.16248370/ndk-build" ]]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "ndk;30.0.16248370"
