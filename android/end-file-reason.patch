@@ -1,0 +1,22 @@
+diff --git a/app/src/main/jni/event.cpp b/app/src/main/jni/event.cpp
+--- a/app/src/main/jni/event.cpp
++++ b/app/src/main/jni/event.cpp
+@@ -98,6 +98,18 @@
+             mp_property = (mpv_event_property*)mp_event->data;
+             sendPropertyUpdateToJava(env, mp_property);
+             break;
++        case MPV_EVENT_END_FILE: {
++            // Deliver the reason on the same event thread immediately before
++            // END_FILE. Older clients ignore the extra property notification.
++            const auto *end = static_cast<const mpv_event_end_file *>(mp_event->data);
++            if (end) {
++                int64_t reason = end->reason;
++                mpv_event_property property{"rillframe/end-file-reason", MPV_FORMAT_INT64, &reason};
++                sendPropertyUpdateToJava(env, &property);
++            }
++            sendEventToJava(env, mp_event->event_id);
++            break;
++        }
+         default:
+             ALOGV("event: %s\n", mpv_event_name(mp_event->event_id));
+             sendEventToJava(env, mp_event->event_id);

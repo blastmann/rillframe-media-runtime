@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 root=$PWD
 mkdir work out
 mkdir out/{sources,licenses,build}
-cp android/{build.sh,package.py,sources.lock} .github/workflows/android.yml out/build/
+cp android/{build.sh,package.py,sources.lock,end-file-reason.patch} .github/workflows/android.yml out/build/
 cp LICENSE out/build/
 git rev-parse HEAD > out/build/recipe.txt
 src=$root/work/mpv-android
@@ -20,6 +20,9 @@ while read -r name pin url; do
         git -C "$dir" fetch --quiet --depth=1 "$url" "$pin" </dev/null
         git -C "$dir" checkout -q --detach FETCH_HEAD
         [[ $(git -C "$dir" rev-parse HEAD) == "$pin" ]]
+        if [[ $name == mpv-android ]]; then
+            git -C "$dir" apply --whitespace=error "$root/android/end-file-reason.patch"
+        fi
         if [[ $name == freetype2 || $name == libplacebo ]]; then
             git -C "$dir" remote add origin "$url"
             git -C "$dir" submodule update --init --recursive </dev/null
