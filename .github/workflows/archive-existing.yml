@@ -1,0 +1,70 @@
+name: Archive existing media runtime
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        type: choice
+        options: [windows, android]
+        required: true
+permissions:
+  actions: read
+  contents: write
+jobs:
+  archive:
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: runtime-release-${{ inputs.platform }}-0.1.0
+      cancel-in-progress: false
+    steps:
+      - name: Verify original artifact and archive without rebuilding
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          set -euo pipefail
+          case "$PLATFORM" in
+            windows)
+              run=48904794701
+              id=16585834676
+              revision=3201f9fbe92bbadd47304a61ebafdd2fbdb27912
+              digest=d4cc9661661c3ff21bcdf8afe67fdcbd8a03f8eb75f7fb84b4782f04ed5f3d30
+              flavor=windows-x64
+              workflow='Windows media runtime'
+              ;;
+            android)
+              run=49083525609
+              id=16663772776
+              revision=196f40184b2c2686a1dc66fce9a8f0d62cb6ac01
+              digest=06b66752b55687ecb7afbcb0fcfe3817454bcccc46daba89b4e7f54f8602e71f
+              flavor=android
+              workflow='Android media runtime'
+              ;;
+            *) exit 1 ;;
+          esac
+          tag="$PLATFORM-v0.1.0"
+          gh run view "$run" --repo "$GITHUB_REPOSITORY" --json conclusion,headSha,event,workflowName |
+            jq -e --arg rev "$revision" --arg wf "$workflow" '.conclusion == "success" and .headSha == $rev and .event == "workflow_dispatch" and .workflowName == $wf'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" |
+            jq -e --argjson run "$run" --arg name "rillframe-media-$flavor-$revision" --arg digest "sha256:$digest" '.workflow_run.id == $run and .name == $name and .digest == $digest and .expired == false'
+          mkdir release
+          asset="rillframe-media-$flavor-0.1.0.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "release/$asset"
+          (cd release && printf '%s  %s\n' "$digest" "$asset" > SHA256SUMS && sha256sum --strict -c SHA256SUMS)
+          unzip -tq "release/$asset"
+          unzip -q "release/$asset" -d checked
+          (cd checked && sha256sum --strict -c SHA256SUMS)
+          [[ "$(cat checked/build/recipe.txt)" == "$revision" ]]
+          if [[ "$PLATFORM" == windows ]]; then
+            echo '5d72e35aab1d13ca90d8a1b33663bbd17dabfa67784a315c0495faa3ed3aedcd  checked/SHA256SUMS' | sha256sum -c -
+          else
+            echo '5358779925749dcbb27ab70fcae1cb4a81965f708fb56beb5293a990fe2f29c2  checked/android-runtime.zip' | sha256sum -c -
+          fi
+          if git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag" >/dev/null; then
+            echo "Tag already exists: $tag" >&2
+            exit 1
+          else
+            status=$?
+            [[ "$status" == 2 ]] || exit "$status"
+          fi
+          gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" --target "$revision" --title "$tag" --prerelease --latest=false --notes "Original evaluation artifact $id from run $run at $revision. No rebuild. Review third-party redistribution obligations before shipping."
