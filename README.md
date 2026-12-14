@@ -12,7 +12,7 @@ The [JNI patch](android/end-file-reason.patch) forwards the libmpv end reason th
 
 Run `sha256sum -c SHA256SUMS` from the downloaded artifact root. The artifact includes `android-runtime.zip` with 30 shared libraries under `lib/<abi>/`, per-library hashes, source snapshots, available top-level license files and build records. The packaging check verifies ELF architecture, load segment alignment and 17 JNI exports. Device testing is separate.
 
-The Android recipe enables FFmpeg GPL and version3 options. Review all upstream licenses, source obligations and toolchain redistribution terms before shipping. The workflow produces evaluation artifacts only.
+The Android recipe enables FFmpeg GPL and version3 options. Review all upstream licenses, source obligations and toolchain redistribution terms before shipping. The workflow produces evaluation artifacts and optional evaluation pre-releases only.
 
 ## Windows x64
 
@@ -22,4 +22,26 @@ Run **Windows media runtime** manually in Actions. The workflow checks out exact
 
 For a local build on Linux, run the same image listed in the workflow with a clean checkout mounted at /src, working directory /src and command `bash build.sh`. Build output goes into out/. Use a new checkout for each build.
 
-Build artifacts are for evaluation. Before redistribution review the entire linked dependency set including prebuilt libraries in the container, corresponding sources and relinking requirements. This workflow does not publish a release or sign binaries.
+Build artifacts are for evaluation. Before redistribution review the entire linked dependency set including prebuilt libraries in the container, corresponding sources and relinking requirements. The workflow can optionally publish an evaluation pre-release; it does not sign binaries.
+
+## Versioned evaluation archives
+
+Both workflows retain their existing 14-day Actions artifacts. To additionally
+archive a successful build in GitHub Releases, manually dispatch the platform
+workflow with `publish_release=true` and `release_version=0.1.0` (replace with
+an unused numeric major.minor.patch version). The tags are independent:
+`windows-v0.1.0` and `android-v0.1.0`.
+
+The release contains `rillframe-media-windows-x64-0.1.0.zip` or
+`rillframe-media-android-0.1.0.zip` and an outer `SHA256SUMS`. The ZIP contains
+the complete original artifact, including its own SHA256SUMS, runtime,
+source snapshots, licenses and build records. Verify the outer checksum before
+extracting and run `sha256sum -c SHA256SUMS` again inside the extracted directory.
+The Android archive retains the existing inner android-runtime.zip.
+
+Releases are evaluation pre-releases, not production redistribution approval.
+The publish job runs only after a successful build, verifies the artifact,
+and rejects existing tags rather than overwriting assets. Use a new version
+for a new build. If a publish attempt leaves a tag or incomplete release,
+inspect it manually before retrying. Pin both the release version and the
+expected archive SHA256 in consuming builds; do not use a latest-release URL.
