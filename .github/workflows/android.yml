@@ -1,6 +1,15 @@
 name: Android media runtime
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish evaluation pre-release
+        type: boolean
+        default: false
+      release_version:
+        description: Version (e.g. 0.1.0), required when publishing
+        type: string
+        required: false
 permissions:
   contents: read
 jobs:
@@ -8,6 +17,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
+      - name: Validate requested release version
+        if: ${{ inputs.publish_release }}
+        shell: bash
+        env:
+          VERSION: ${{ inputs.release_version }}
+        run: |
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -30,3 +46,51 @@ jobs:
           path: out/
           if-no-files-found: error
           retention-days: 14
+
+  publish:
+    if: ${{ inputs.publish_release }}
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: runtime-release-android-${{ inputs.release_version }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rillframe-media-android-${{ github.sha }}
+          path: archive
+      - name: Verify and package complete build output
+        shell: bash
+        env:
+          VERSION: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          (cd archive && sha256sum --strict -c SHA256SUMS)
+          mkdir release
+          asset="rillframe-media-android-$VERSION.zip"
+          (cd archive && zip -q -r "../release/$asset" .)
+          (cd release && sha256sum "$asset" > SHA256SUMS)
+          unzip -t "release/$asset"
+      - name: Publish versioned evaluation archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          tag="android-v$VERSION"
+          # Reject existing tags, including tags without a release.
+          if git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag" > /dev/null; then
+            echo "Tag already exists: $tag" >&2
+            exit 1
+          else
+            status=$?
+            [[ "$status" == 2 ]] || exit "$status"
+          fi
+          gh release create "$tag" release/* \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$tag" --prerelease --latest=false \
+            --notes "Evaluation build from $GITHUB_SHA (run $GITHUB_RUN_ID). Review third-party licenses and redistribution obligations before shipping."
