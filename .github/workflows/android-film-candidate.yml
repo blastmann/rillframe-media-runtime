@@ -46,7 +46,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libssl-dev
-          for test in qualified-callback-v1 lease sealed-reader transport-v1; do
+          for test in qualified-callback-v1 lease sealed-reader transport-v1 canvas; do
             c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=undefined \
               "android/single-output/$test-test.cpp" -o "$RUNNER_TEMP/$test" -lcrypto
             "$RUNNER_TEMP/$test"
