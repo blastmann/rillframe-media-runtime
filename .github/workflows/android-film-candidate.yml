@@ -1,0 +1,61 @@
+name: Android Film independent dependency candidate
+on:
+  push:
+    branches: [codex/android-film-public-candidate]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  qualified:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Stage exact base archive and pinned upstream sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          stage="$RUNNER_TEMP/film-input"
+          mkdir "$stage"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16663772776" --jq \
+            '[.id,.workflow_run.id,.workflow_run.head_sha,.expired,.digest] | @tsv' > "$stage/receipt"
+          printf '%s\t%s\t%s\t%s\t%s\n' \
+            16663772776 49083525609 196f40184b2c2686a1dc66fce9a8f0d62cb6ac01 false \
+            sha256:06b66752b55687ecb7afbcb0fcfe3817454bcccc46daba89b4e7f54f8602e71f \
+            | diff - "$stage/receipt"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16663772776/zip" > "$stage/base-archive.zip"
+          echo "06b66752b55687ecb7afbcb0fcfe3817454bcccc46daba89b4e7f54f8602e71f  $stage/base-archive.zip" | sha256sum -c -
+          python3 android/single-output/unpack-base.py "$stage"
+          while read -r name pin url; do
+            case "$name" in mpv|ffmpeg) ;; *) continue ;; esac
+            dir="$stage/$name"
+            mkdir "$dir"
+            git -C "$dir" init -q
+            git -C "$dir" fetch -q --depth=1 "$url" "$pin"
+            git -C "$dir" checkout -q --detach FETCH_HEAD
+          done < android/sources.lock
+      - name: Install pinned NDK
+        run: |
+          if [[ ! -x "$ANDROID_HOME/ndk/30.0.16248370/ndk-build" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "ndk;30.0.16248370"
+          fi
+      - name: Validate host-side contracts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev
+          for test in qualified-callback-v1 lease sealed-reader transport-v1; do
+            c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=undefined \
+              "android/single-output/$test-test.cpp" -o "$RUNNER_TEMP/$test" -lcrypto
+            "$RUNNER_TEMP/$test"
+          done
+      - name: Build and verify exact qualified ABIs
+        run: bash android/single-output/build-independent-qualified.sh "$RUNNER_TEMP/film-input" out-film
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rillframe-film-qualified-v1-candidate-${{ github.sha }}
+          path: out-film/
+          if-no-files-found: error
+          retention-days: 14

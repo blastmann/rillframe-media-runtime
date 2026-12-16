@@ -1,0 +1,15 @@
+{
+  global:
+    rillframe_single_output_v1_start;
+    rillframe_single_output_v1_set_optics;
+    rillframe_single_output_v1_request_revoke;
+    rillframe_single_output_v1_status;
+    rillframe_single_output_v1_destroy;
+    rillframe_single_output_transport_v1_submit;
+    rillframe_single_output_transport_v1_status;
+    rillframe_single_output_v1_qualified_prepare;
+    rillframe_single_output_v1_qualified_start;
+    rillframe_single_output_v1_prepared_drop;
+    rillframe_single_output_v1_prepare_with_verifier;
+  local: *;
+};

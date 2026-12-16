@@ -1,0 +1,15 @@
+{
+  "ndk": "30.0.16248370",
+  "api": 30,
+  "base_actions_run": 49083525609,
+  "base_actions_artifact": 16663772776,
+  "base_actions_commit": "196f40184b2c2686a1dc66fce9a8f0d62cb6ac01",
+  "base_outer_sha256": "06b66752b55687ecb7afbcb0fcfe3817454bcccc46daba89b4e7f54f8602e71f",
+  "mpv": "55de5f1627c4a1b308fb08d420a34d09798a34ec",
+  "ffmpeg": "d32b387f2b0a484599d4587d651891f0c63c4238",
+  "media_archive_sha256": "5358779925749dcbb27ab70fcae1cb4a81965f708fb56beb5293a990fe2f29c2",
+  "abis": {
+    "arm64-v8a": {"machine": 183},
+    "x86_64": {"machine": 62}
+  }
+}
