@@ -1,6 +1,6 @@
 /* No window, no audio, no readback: exercise the actual libmpv D3D11 target.
  * argv[1] = exact DLL, argv[2] = isolated synthetic clip, argv[3] =
- * "stock", "clear-sdr" (audited fixture only), or "denied" (HDR/unknown).
+ * "stock", "clear-sdr", "clear-hdr" (both audited fixtures only), or "unknown".
  */
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
@@ -19,7 +19,8 @@
 
 int main(int argc, char **argv)
 {
-    if (argc != 4) return 1;
+    if (argc != 4 || (strcmp(argv[3], "stock") && strcmp(argv[3], "clear-sdr") &&
+        strcmp(argv[3], "clear-hdr") && strcmp(argv[3], "unknown"))) return 1;
     HMODULE lib = LoadLibraryExA(argv[1], NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!lib) return 2;
     LOAD(mpv_handle *, mpv_create, (void));
@@ -72,7 +73,7 @@ int main(int argc, char **argv)
     int no_block = 0;
     rillframe_render_receipt_v1 r = {
         .size = sizeof(r), .request_version = 1, .source_generation = 1,
-        .clear_input = strcmp(argv[3], "denied") != 0,
+        .clear_input = strcmp(argv[3], "unknown") != 0,
     };
     mpv_render_param draw[] = {
         {MPV_RENDER_PARAM_D3D11_FBO, &fbo},
@@ -103,6 +104,13 @@ int main(int argc, char **argv)
         }
         Sleep(2);
     }
+    // No draw can mint a receipt on an invalid target, even for an SDR fixture.
+    r.render_nonce++;
+    r.receipt_version = 0;
+    r.frame_id = r.target_identity = 0;
+    fbo.tex = NULL;
+    int invalid_target = mpv_render_context_render(ctx, draw);
+    if (invalid_target >= 0 || r.receipt_version || r.frame_id || r.target_identity) return 11;
     int expected = strcmp(argv[3], "clear-sdr") == 0;
     printf("draws=%u eligible=%u last_frame=%llu time=%.3f expected=%d\n",
            draws, eligible, (unsigned long long)last_frame, position, expected);
@@ -113,4 +121,3 @@ int main(int argc, char **argv)
     FreeLibrary(lib);
     return draws > 15 && position > 0.5 && (expected ? eligible > 0 : eligible == 0) ? 0 : 10;
 }
-

@@ -37,7 +37,7 @@ simulated producer calls only; it is not that GPU test.
 
 Compile windows/probe-d3d11-receipt-v1.c with MSVC /std:c11 and the pinned
 MPV include directory, link d3d11.lib, and invoke with absolute paths to the
-candidate DLL and an isolated clip, followed by stock, clear-sdr or denied.
+candidate DLL and an isolated clip, followed by stock, clear-sdr, clear-hdr or unknown.
 The probe uses libmpv/Direct3D11 with a private BGRA texture and null audio.
 Stock pinned DLL: 16 submitted draws, 0 receipts, playback advanced to
 0.583s. A valid cleared, tagged synthetic clip and a patched binary are
