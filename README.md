@@ -2,6 +2,21 @@
 
 Build native playback libraries independently of the Rillframe client. The repository's own scripts and documentation use the [MIT license](LICENSE). Third-party sources, binaries and toolchains retain their own licenses.
 
+## Versioned dependency releases
+
+1. Dispatch **Windows media runtime** or **Android media runtime** on `main`. Use a fresh successful run, not a retry of another run. Wait until it produces the platform artifact.
+2. Invoke **Promote versioned media runtime** from `main` with the platform, the run ID and a new `MAJOR.MINOR.PATCH`. Keep **publish** unchecked to validate without writing a tag or release.
+3. After reviewing the binary/source/license evidence, redispatch the same validated inputs with **publish** checked. The intentionally separate job checks the original Actions artifact and its embedded checksums again. It first creates and checks a new tag pointing to the verified build commit. Only then does it create a new draft, verify asset names and hashes on GitHub, and publish that draft. It does not rebuild or update an existing release. If verification fails after creating a draft, leave it unpublished for manual inspection; this workflow does not edit existing drafts or move tags.
+
+Stable tags and filenames:
+
+| Platform | Tag | Binary archive |
+| --- | --- | --- |
+| Windows x64 | `windows-vMAJOR.MINOR.PATCH` | `rillframe-media-windows-x64-MAJOR.MINOR.PATCH.zip` |
+| Android / TV | `android-vMAJOR.MINOR.PATCH` | `rillframe-media-android-MAJOR.MINOR.PATCH.zip` |
+
+The sibling `SHA256SUMS` covers the downloadable release archive; its own embedded checksum manifests cover contents. Consumers should pin a version, exact asset and checksum rather than use `latest`. Existing 0.1.0 tagged releases are unchanged. The original one-time archive workflow is historical. Film evaluation and attestation workflows are separate and are not accepted by this release workflow. Review any redistribution obligations before using the asset in a public application release.
+
 ## Android and Android TV
 
 Run **Android media runtime** manually in Actions, or use a fresh checkout on Ubuntu 24.04 x86_64 with the packages and Meson version in [android.yml](.github/workflows/android.yml). Set `ANDROID_HOME` to an absolute Android SDK path with NDK 30.0.16248370 installed. Run `bash android/build.sh` from the repository root.
