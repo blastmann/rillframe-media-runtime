@@ -1,5 +1,6 @@
 #include "runtime-v1.h"
 #include "lease.hpp"
+#include "canvas.hpp"
 #include "transport-v1.hpp"
 #include "sealed-reader.hpp"
 #ifdef RILLFRAME_QUALIFIED_EVAL
@@ -38,7 +39,6 @@ void av_free(void*);
 
 namespace {
 using namespace rillframe::single_output;
-constexpr int width=512,height=288;
 constexpr auto tag="RF-Single-Output-V1";
 constexpr ClearAsset fixture{{0x1c,0xe1,0x05,0x43,0x32,0xe5,0xb6,0x6d,0x1e,0xe8,0x8f,0xe0,0x70,0x51,0x4b,0x3d,
     0x86,0x93,0x28,0x99,0x60,0x48,0x13,0x96,0x3e,0xe6,0xf7,0xbe,0xae,0xb2,0x9d,0x77},826604};
@@ -91,7 +91,7 @@ struct Mpv {
         if(!h)return false;
         const char* opts[][2]={{"config","no"},{"load-scripts","no"},{"autoload-files","no"},
             {"load-unsafe-playlists","no"},{"hwdec","no"},{"vo","libmpv"},{"aid","no"},
-            {"keep-open","yes"},{"loop-file","no"},{"input-default-bindings","no"}};
+            {"keepaspect","yes"},{"keep-open","yes"},{"loop-file","no"},{"input-default-bindings","no"}};
         for(const auto& p:opts) if(mpv_set_option_string(h,p[0],p[1])<0)return false;
         if(mpv_initialize(h)<0)return false;
         reader.fd=sealed;
@@ -103,9 +103,9 @@ struct Mpv {
         const char* argv[]={"loadfile","rillframefixture://verified.mp4","replace",nullptr};
         return mpv_command_async(h,1,argv)>=0;
     }
-    bool draw(void* bytes) {
-        int size[2]={width,height};
-        std::size_t stride=width*4;
+    bool draw(void* bytes,Canvas canvas) {
+        int size[2]={canvas.width,canvas.height};
+        std::size_t stride=canvas.pitch*4;
         mpv_render_param p[]={{MPV_RENDER_PARAM_SW_SIZE,size},{MPV_RENDER_PARAM_SW_FORMAT,const_cast<char*>("rgb0")},
           {MPV_RENDER_PARAM_SW_STRIDE,&stride},{MPV_RENDER_PARAM_SW_POINTER,bytes},{}};
         return mpv_render_context_render(ctx,p)>=0;
@@ -149,18 +149,22 @@ struct Output {
         if(!eglQuerySurface(display,surface,EGL_WIDTH,&w)||!eglQuerySurface(display,surface,EGL_HEIGHT,&h)||w<=0||h<=0)return false;
         const auto vs=compile(GL_VERTEX_SHADER,"attribute vec2 p; varying vec2 uv; void main(){ uv=p*0.5+0.5; gl_Position=vec4(p,0.,1.); }");
         const auto fs=compile(GL_FRAGMENT_SHADER,R"GL(precision mediump float;
-varying vec2 uv; uniform sampler2D tex; uniform int lens; uniform vec4 rect; uniform float radius; uniform float ratio;
+varying vec2 uv; uniform sampler2D tex; uniform int lens; uniform vec4 rect; uniform float radius; uniform float ratio; uniform vec3 sampleLayout;
+vec3 stageSample(vec2 a){
+ vec2 p=clamp(a,sampleLayout.yz,vec2(1.)-sampleLayout.yz);
+ return texture2D(tex,vec2(p.x*sampleLayout.x,p.y)).rgb;
+}
 void main(){
  vec2 a=vec2(uv.x,1.0-uv.y);
  vec2 scale=vec2(1.,ratio);
  vec2 q=a-rect.xy;
  vec2 t=(abs(q)-rect.zw)*scale+vec2(radius);
  float d=length(max(t,0.))+min(max(t.x,t.y),0.)-radius;
- vec3 untouched=texture2D(tex,a).rgb;
+ vec3 untouched=stageSample(a);
  if(lens==0||d>=0.) {gl_FragColor=vec4(untouched,1.); return;}
  float weight=clamp((-d)/.018,0.,1.);
  vec2 off=vec2(q.x,q.y*1.9)*(-.096+.055*weight);
- vec3 refracted=texture2D(tex,a+off).rgb;
+ vec3 refracted=stageSample(a+off);
  gl_FragColor=vec4(mix(untouched,refracted,weight),1.);
 })GL");
         if(!vs||!fs)return false;
@@ -178,12 +182,24 @@ void main(){
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
         glUniform1i(uniform,0);glViewport(0,0,w,h);eglSwapInterval(display,1);return glGetError()==GL_NO_ERROR;
     }
+    Canvas canvas() const{return canvas_for(w,h);}
+    int refresh(){
+        EGLint nw=0,nh=0;
+        if(!eglQuerySurface(display,surface,EGL_WIDTH,&nw)||!eglQuerySurface(display,surface,EGL_HEIGHT,&nh)||
+           nw<=0||nh<=0)return -1;
+        if(nw==w&&nh==h)return 0;
+        w=nw;h=nh;glViewport(0,0,w,h);glUniform1f(ratio,static_cast<float>(h)/w);
+        return 1;
+    }
     bool draw(const void* bytes,bool filtered,bool clear,rillframe_single_output_geometry_v1 geo={}) {
         if(clear){glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);}
         else {
             static constexpr GLfloat vertices[]={-1,-1,1,-1,-1,1,1,1};
             glBindTexture(GL_TEXTURE_2D,texture);
-            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,width,height,0,GL_RGBA,GL_UNSIGNED_BYTE,bytes);
+            const auto frame=canvas();
+            glUniform3f(glGetUniformLocation(program,"sampleLayout"),static_cast<float>(frame.width)/frame.pitch,
+                .5f/frame.width,.5f/frame.height);
+            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,frame.pitch,frame.height,0,GL_RGBA,GL_UNSIGNED_BYTE,bytes);
             glUniform1i(optics,filtered?1:0);
             glUniform4f(rect,geo.x+geo.width*.5f,geo.y+geo.height*.5f,geo.width*.5f,geo.height*.5f);
             glUniform1f(radius,std::min(geo.radius,std::min(geo.width*.5f,geo.height*.5f*static_cast<float>(h)/w)));
@@ -248,7 +264,7 @@ struct rillframe_single_output_v1 {
             }
         }
         bool loaded=false,have=false,ok=true;
-        auto pixels=std::make_unique<std::uint8_t[]>(width*height*4+64);
+        auto pixels=std::make_unique<std::uint8_t[]>(canvas_limit*canvas_limit*4+64);
         auto* rgb=reinterpret_cast<void*>((reinterpret_cast<std::uintptr_t>(pixels.get())+63)&~std::uintptr_t{63});
         using Clock=std::chrono::steady_clock;
         auto issued=Clock::time_point::min();
@@ -308,9 +324,14 @@ struct rillframe_single_output_v1 {
                         next_sample=now+std::chrono::milliseconds(100);
                     }
                 }
-                if(loaded&&mpv.dirt.exchange(false)&&(mpv_render_context_update(mpv.ctx)&MPV_RENDER_UPDATE_FRAME)){
-                    if(!mpv.draw(rgb)){ok=false;break;}
-                    ++receipt.decoded_frames;have=true;
+                const int resized=output.refresh();
+                if(resized<0){ok=false;break;}
+                const bool update=loaded&&mpv.dirt.exchange(false)&&
+                    (mpv_render_context_update(mpv.ctx)&MPV_RENDER_UPDATE_FRAME);
+                if(update||(resized&&have)){
+                    if(!mpv.draw(rgb,output.canvas())){ok=false;break;}
+                    if(update)++receipt.decoded_frames;
+                    have=true;
                 }
                 // Repaint while active; each submit records a new buffer
                 // serial and uses only RGB belonging to this decoder.
