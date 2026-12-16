@@ -1,0 +1,45 @@
+name: Windows Film frame receipt evaluation
+on:
+  push:
+    branches: [codex/windows-film-attestation-validation]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-film-attestation-validation
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/codex/windows-film-attestation-validation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    container:
+      image: ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-lgpl@sha256:f6f70ebcec494c03999e923bd10755e359c7f33d43c7df827e9655a2dc809128
+      env:
+        WINEPREFIX: /tmp/wine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compile locked Windows evaluation runtime
+        shell: bash
+        run: bash build.sh
+        env:
+          CONTAINER_ID: ${{ job.container.id }}
+          RILLFRAME_WINDOWS_FRAME_RECEIPT_EVAL: '1'
+      - name: Check evaluation identity and retain only required verification inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f out/build/mpv-render-receipt-v1.patch
+          test -f out/build/render-receipt-v1.h
+          mkdir -p evaluation/runtime evaluation/build
+          cp out/runtime/libmpv-2.dll out/runtime/LICENSE.LGPL out/runtime/build-details.md evaluation/runtime/
+          install -m 644 out/build/mpv-render-receipt-v1.patch out/build/render-receipt-v1.h out/build/recipe.txt evaluation/build/
+          (cd evaluation && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-film-receipt-eval-${{ github.sha }}
+          path: evaluation/
+          if-no-files-found: error
+          retention-days: 3

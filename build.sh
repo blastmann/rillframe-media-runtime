@@ -20,6 +20,14 @@ fetch_source() {
 }
 fetch_source mpv https://github.com/mpv-player/mpv.git 97f1d50712d2f1256a6a99a5031a91ba9804e65b
 cd mpv
+# Explicit evaluation input only. The stable recipe remains unchanged.
+if [[ ${RILLFRAME_WINDOWS_FRAME_RECEIPT_EVAL:-0} == 1 ]]; then
+    git apply --check "$root/windows/mpv-render-receipt-v1.patch"
+    git apply "$root/windows/mpv-render-receipt-v1.patch"
+    install -m 644 "$root/windows/render-receipt-v1.h" video/out/rillframe_render_receipt.h
+    install -m 644 "$root/windows/mpv-render-receipt-v1.patch" "$root/out/build/"
+    install -m 644 "$root/windows/render-receipt-v1.h" "$root/out/build/"
+fi
 fetch_source ffmpeg https://github.com/FFmpeg/FFmpeg.git 6821e70fc6c4ed591f2772de32eb5f3796fe7dd7
 fetch_source LuaJIT https://github.com/LuaJIT/LuaJIT.git b82d612fe6d4d9901e63cb9fb9d7ddd201b03180
 fetch_source libsixel https://github.com/saitoha/libsixel.git c6df738c808e73d60ef641f9561c8158e3ec9543
