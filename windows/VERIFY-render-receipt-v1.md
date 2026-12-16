@@ -55,3 +55,21 @@ evaluation DLL back to Windows for local testing. No desktop setup change
 or public release is needed. A public Actions job with no artifact upload
 can prove compilation independently, but does not make that DLL available
 for the native D3D11 pass.
+
+## Evaluation-only runner replacement
+
+The first Actions run 49683908412 stopped before any compilation because the
+old digest above returned MANIFEST_UNKNOWN. A direct read from the official
+registry reproduced HTTP 404. The official latest index resolved at the
+time of this check to 3369186192a129982ee55ab44a8c4d0225817513ca90f58ad449127716c804ff
+and listed exactly one linux/amd64 child manifest:
+sha256:9f9b96591eaf314b896a72b244d7454c2610fa146295370e67a231edcb593282.
+That exact child manifest is pinned for this evaluation branch only. The
+registry also served its config
+sha256:9f1566a93a361e3307ee4d0c6b406d09b1899c7c3fb52c0fcb8dfb87210acbaf:
+Ubuntu 26.04, x86_64-w64-mingw32 GCC, x86_64-pc-windows-gnu Rust target,
+and VARIANT=lgpl. This is same publisher/variant/target, not proof of a
+byte-identical toolchain to the removed digest. The pinned MPV and FFmpeg
+sources and acceptance/license checks are unchanged. This cannot
+reproduce the previous production DLL byte-for-byte and is not a
+production pin change.

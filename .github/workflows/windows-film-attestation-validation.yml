@@ -14,7 +14,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     container:
-      image: ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-lgpl@sha256:f6f70ebcec494c03999e923bd10755e359c7f33d43c7df827e9655a2dc809128
+      # Evaluation pin only; the previously locked manifest was removed.
+      image: ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-lgpl@sha256:9f9b96591eaf314b896a72b244d7454c2610fa146295370e67a231edcb593282
       env:
         WINEPREFIX: /tmp/wine
     steps:
