@@ -1,0 +1,59 @@
+name: Promote versioned media runtime
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        type: choice
+        options: [windows, android]
+        required: true
+      version:
+        description: Release version (MAJOR.MINOR.PATCH)
+        type: string
+        required: true
+      run_id:
+        description: Successful independent media build Actions run ID on main
+        type: string
+        required: true
+      publish:
+        description: Create and publish a new release (unchecked verifies only)
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: media-release-${{ inputs.platform }}-${{ inputs.version }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main' && !inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ inputs.platform }}
+          VERSION: ${{ inputs.version }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: python3 -B release-tools/release-runtime.py --platform "$PLATFORM" --version "$VERSION" --run-id "$RUN_ID"
+  publish:
+    if: github.ref == 'refs/heads/main' && inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ inputs.platform }}
+          VERSION: ${{ inputs.version }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: python3 -B release-tools/release-runtime.py --platform "$PLATFORM" --version "$VERSION" --run-id "$RUN_ID" --publish
