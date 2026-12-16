@@ -75,14 +75,17 @@ int main(int argc, char **argv)
         .size = sizeof(r), .request_version = 1, .source_generation = 1,
         .clear_input = strcmp(argv[3], "unknown") != 0,
     };
+    uint32_t diagnostic = 0;
     mpv_render_param draw[] = {
         {MPV_RENDER_PARAM_D3D11_FBO, &fbo},
         {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &no_block},
         {(mpv_render_param_type)RILLFRAME_RENDER_RECEIPT_PARAM, &r},
+        {(mpv_render_param_type)0x52460002, &diagnostic},
         {0},
     };
     unsigned int draws = 0, eligible = 0;
     uint64_t last_frame = 0;
+    uint32_t diagnostic_any = 0, diagnostic_all = UINT32_MAX;
     double position = 0;
     ULONGLONG until = GetTickCount64() + 4000;
     while (GetTickCount64() < until) {
@@ -91,6 +94,8 @@ int main(int argc, char **argv)
             r.receipt_version = 0;
             r.frame_id = r.target_identity = 0;
             if (mpv_render_context_render(ctx, draw) < 0) return 8;
+            diagnostic_any |= diagnostic;
+            diagnostic_all &= diagnostic;
             if (r.receipt_version) {
                 if (r.receipt_version != 1 || r.frame_id <= last_frame ||
                     r.target_identity != (uint64_t)(uintptr_t)tex ||
@@ -114,6 +119,7 @@ int main(int argc, char **argv)
     int expected = strcmp(argv[3], "clear-sdr") == 0;
     printf("draws=%u eligible=%u last_frame=%llu time=%.3f expected=%d\n",
            draws, eligible, (unsigned long long)last_frame, position, expected);
+    printf("receipt_diag_all=0x%04x any=0x%04x\n", diagnostic_all, diagnostic_any);
     mpv_render_context_free(ctx);
     mpv_terminate_destroy(player);
     ID3D11Texture2D_Release(tex);

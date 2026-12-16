@@ -73,3 +73,28 @@ byte-identical toolchain to the removed digest. The pinned MPV and FFmpeg
 sources and acceptance/license checks are unchanged. This cannot
 reproduce the previous production DLL byte-for-byte and is not a
 production pin change.
+
+## Diagnostic follow-up for the compiled but non-affirmative backend
+
+The exact v1 DLL from run 49685191285 compiled and entered the private
+same-submit hook, as proved by resetting preseeded receipt output even
+on an invalid target (stock leaves those words untouched). Two moving
+clear SDR fixtures still yielded zero receipts. Keep all eligibility
+conditions. This optional incremental patch, applied **after** the v1
+patch, only writes a reason bitmask when requested by the evaluation
+probe. No ABI interpretation or grant changes. It is not in the current
+downloaded DLL. Probe shows which criteria appeared on any/all
+successful render calls:
+
+- 0 request recognized and clear caller proof;
+- 1 stable (not paused, resetting or reconfiguring);
+- 2 queued new frame; 3 not redraw/repeat/still;
+- 4 no display-sync interpolation; 5 single frame in queue;
+- 6 decoded image present; 7 original BT.709 primaries;
+- 8 original BT.1886 transfer; 9 original BT.709 matrix;
+- 10-12 effective primaries, transfer and matrix likewise;
+- 13 no Dolby Vision metadata; 14 renderer succeeded; 15 D3D target present.
+
+Do not infer source or frame eligibility from diagnostics, aggregate masks
+or asynchronous player properties. Use the native receipt only when it
+actually validates the current frame and target under the agreed proof.

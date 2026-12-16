@@ -1,0 +1,47 @@
+--- a/video/out/vo_libmpv.c
++++ b/video/out/vo_libmpv.c
+@@ -359,6 +359,10 @@
+         (mpv_render_param_type)RILLFRAME_RENDER_RECEIPT_PARAM, NULL);
+     if (!rillframe_receipt_begin(receipt))
+         receipt = NULL;
++    uint32_t *diagnostic = get_mpv_render_param(params,
++        (mpv_render_param_type)0x52460002, NULL);
++    if (diagnostic)
++        *diagnostic = receipt ? (1u << 0) : 0;
+     mpv_d3d11_fbo *target = get_mpv_render_param(params,
+         MPV_RENDER_PARAM_D3D11_FBO, NULL);
+     bool stable = !ctx->paused && !ctx->need_reconfig && !ctx->need_reset;
+@@ -415,6 +419,23 @@
+     struct vo_frame *frame = ctx->next_frame;
+ #if defined(_WIN32)
+     uint64_t clear_frame = 0;
++    if (diagnostic) {
++        const struct mp_image_params *p = frame && frame->current
++            ? &frame->current->params : NULL;
++        *diagnostic |= (stable ? 1u << 1 : 0) |
++            (frame ? 1u << 2 : 0) |
++            (frame && !frame->redraw && !frame->repeat && !frame->still ? 1u << 3 : 0) |
++            (frame && !frame->display_synced ? 1u << 4 : 0) |
++            (frame && frame->num_frames == 1 ? 1u << 5 : 0) |
++            (p ? 1u << 6 : 0) |
++            (p && p->primaries_orig == PL_COLOR_PRIM_BT_709 ? 1u << 7 : 0) |
++            (p && p->transfer_orig == PL_COLOR_TRC_BT_1886 ? 1u << 8 : 0) |
++            (p && p->sys_orig == PL_COLOR_SYSTEM_BT_709 ? 1u << 9 : 0) |
++            (p && p->color.primaries == PL_COLOR_PRIM_BT_709 ? 1u << 10 : 0) |
++            (p && p->color.transfer == PL_COLOR_TRC_BT_1886 ? 1u << 11 : 0) |
++            (p && p->repr.sys == PL_COLOR_SYSTEM_BT_709 ? 1u << 12 : 0) |
++            (p && !p->repr.dovi ? 1u << 13 : 0);
++    }
+     if (receipt && stable && frame && !frame->redraw && !frame->repeat &&
+         !frame->still && !frame->display_synced && frame->num_frames == 1 &&
+         frame->current)
+@@ -459,6 +480,9 @@
+         err = ctx->renderer->fns->render(ctx->renderer, params, frame);
+ 
+ #if defined(_WIN32)
++    if (diagnostic)
++        *diagnostic |= (do_render && err == 0 ? 1u << 14 : 0) |
++            (target && target->tex ? 1u << 15 : 0);
+     rillframe_receipt_finish(receipt, do_render && err == 0,
+         clear_frame, target ? (uint64_t)(uintptr_t)target->tex : 0);
+ #endif
