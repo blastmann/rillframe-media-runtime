@@ -1,0 +1,67 @@
+--- a/video/out/vo_libmpv.c
++++ b/video/out/vo_libmpv.c
+@@ -26,6 +26,11 @@
+ #include "player/client.h"
+ 
+ #include "libmpv.h"
++
++#if defined(_WIN32)
++#include "mpv/render_d3d11.h"
++#include "rillframe_render_receipt.h"
++#endif
+ 
+ #if HAVE_MACOS_COCOA_CB
+ #include "osdep/mac/app_bridge.h"
+@@ -349,6 +354,15 @@
+ {
+     mp_mutex_lock(&ctx->lock);
+ 
++#if defined(_WIN32)
++    rillframe_render_receipt_v1 *receipt = get_mpv_render_param(params,
++        (mpv_render_param_type)RILLFRAME_RENDER_RECEIPT_PARAM, NULL);
++    if (!rillframe_receipt_begin(receipt))
++        receipt = NULL;
++    mpv_d3d11_fbo *target = get_mpv_render_param(params,
++        MPV_RENDER_PARAM_D3D11_FBO, NULL);
++    bool stable = !ctx->paused && !ctx->need_reconfig && !ctx->need_reset;
++#endif
+     int do_render =
+         !GET_MPV_RENDER_PARAM(params, MPV_RENDER_PARAM_SKIP_RENDERING, int, 0);
+ 
+@@ -399,6 +413,24 @@
+     ctx->need_reset = false;
+ 
+     struct vo_frame *frame = ctx->next_frame;
++#if defined(_WIN32)
++    uint64_t clear_frame = 0;
++    if (receipt && stable && frame && !frame->redraw && !frame->repeat &&
++        !frame->still && !frame->display_synced && frame->num_frames == 1 &&
++        frame->current)
++    {
++        const struct mp_image_params *p = &frame->current->params;
++        // Original (pre-guess) metadata only. Dolby Vision or any
++        // proprietary metadata path does not qualify as baseline 709.
++        if (p->primaries_orig == PL_COLOR_PRIM_BT_709 &&
++            p->transfer_orig == PL_COLOR_TRC_BT_1886 &&
++            p->sys_orig == PL_COLOR_SYSTEM_BT_709 &&
++            p->color.primaries == PL_COLOR_PRIM_BT_709 &&
++            p->color.transfer == PL_COLOR_TRC_BT_1886 &&
++            p->repr.sys == PL_COLOR_SYSTEM_BT_709 && !p->repr.dovi)
++            clear_frame = frame->frame_id;
++    }
++#endif
+     int64_t wait_present_count = ctx->present_count;
+     if (frame) {
+         ctx->next_frame = NULL;
+@@ -425,6 +457,11 @@
+ 
+     if (do_render)
+         err = ctx->renderer->fns->render(ctx->renderer, params, frame);
++
++#if defined(_WIN32)
++    rillframe_receipt_finish(receipt, do_render && err == 0,
++        clear_frame, target ? (uint64_t)(uintptr_t)target->tex : 0);
++#endif
+ 
+     if (frame != &dummy)
+         talloc_free(frame);
