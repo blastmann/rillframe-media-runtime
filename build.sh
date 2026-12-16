@@ -24,9 +24,12 @@ cd mpv
 if [[ ${RILLFRAME_WINDOWS_FRAME_RECEIPT_EVAL:-0} == 1 ]]; then
     git apply --check "$root/windows/mpv-render-receipt-v1.patch"
     git apply "$root/windows/mpv-render-receipt-v1.patch"
+    git apply --check "$root/windows/mpv-render-receipt-diagnostic.patch"
+    git apply "$root/windows/mpv-render-receipt-diagnostic.patch"
     install -m 644 "$root/windows/render-receipt-v1.h" video/out/rillframe_render_receipt.h
     install -m 644 "$root/windows/mpv-render-receipt-v1.patch" "$root/out/build/"
     install -m 644 "$root/windows/render-receipt-v1.h" "$root/out/build/"
+    install -m 644 "$root/windows/mpv-render-receipt-diagnostic.patch" "$root/out/build/"
 fi
 fetch_source ffmpeg https://github.com/FFmpeg/FFmpeg.git 6821e70fc6c4ed591f2772de32eb5f3796fe7dd7
 fetch_source LuaJIT https://github.com/LuaJIT/LuaJIT.git b82d612fe6d4d9901e63cb9fb9d7ddd201b03180
@@ -39,6 +42,11 @@ fetch_source subrandr https://github.com/afishhh/subrandr.git d73d44a65e318580e6
 sed -i '/^\$gitclone /d' ci/build-mingw64-full.sh
 sed -i '/git clone .*subrandr.git/d' ci/build-common.sh
 sed -i '/^tar -xzf "cppwinrt/i echo "da75b7047f4615a3db582ed8c75ee327f228b05bb47750621593594d2d0459e1  cppwinrt-$cppwinrt_ver.tar.gz" | sha256sum -c -' ci/build-mingw64-full.sh
+if [[ ${RILLFRAME_WINDOWS_FRAME_RECEIPT_EVAL:-0} == 1 ]]; then
+    # Build the same pinned LGPL FFmpeg CLI only to generate synthetic fixtures.
+    grep -q 'doc,programs' ci/build-mingw64-full.sh
+    sed -i 's/--disable-{doc,programs}/--disable-doc/' ci/build-mingw64-full.sh
+fi
 ./ci/build-mingw64-full.sh
 [[ $(git -C windows-rs rev-parse HEAD) == 65c0c07b5b88ac031cf56acddd9f892efee1634a ]]
 grep -q '^#define CONFIG_GPL 0$' ffmpeg/config.h
@@ -49,6 +57,23 @@ git diff -- ci > "$root/out/build/mpv-build.patch"
 cp cppwinrt-*.tar.gz subprojects/packagecache/mujs* "$root/out/sources/"
 (cd artifact && wine ./mpv.com -v --no-config)
 meson test -C build --print-errorlogs
+if [[ ${RILLFRAME_WINDOWS_FRAME_RECEIPT_EVAL:-0} == 1 ]]; then
+    mkdir -p "$root/out/evaluation-inputs/include/mpv" "$root/out/evaluation-inputs/fixtures"
+    cp include/mpv/{client.h,render.h,render_d3d11.h} "$root/out/evaluation-inputs/include/mpv/"
+    cd "$root/out/evaluation-inputs/fixtures"
+    ffmpeg="$root/work/mpv/ffmpeg/ffmpeg.exe"
+    ffprobe="$root/work/mpv/ffmpeg/ffprobe.exe"
+    for trc in bt709 smpte2084; do
+        primaries=bt709; matrix=bt709
+        if [[ $trc == smpte2084 ]]; then primaries=bt2020; matrix=bt2020nc; fi
+        wine "$ffmpeg" -hide_banner -loglevel error -f lavfi -i 'testsrc2=size=320x180:rate=24:duration=3' \
+            -an -c:v mpeg2video -pix_fmt yuv420p -color_primaries "$primaries" -color_trc "$trc" \
+            -colorspace "$matrix" -f mpegts "$trc.ts"
+        wine "$ffprobe" -v error -select_streams v:0 \
+            -show_entries stream=color_space,color_transfer,color_primaries -of csv=p=0 "$trc.ts" \
+            | tr -d '\r' | grep -F "$matrix,$trc,$primaries"
+    done
+fi
 cd "$root/out"
 find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
 sha256sum -c SHA256SUMS

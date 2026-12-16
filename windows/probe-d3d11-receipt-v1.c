@@ -38,10 +38,12 @@ int main(int argc, char **argv)
     HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL,
         D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0, D3D11_SDK_VERSION,
         &device, NULL, NULL);
-    if (FAILED(hr)) hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL,
+    const char *driver = "hardware";
+    if (FAILED(hr)) { driver = "warp"; hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL,
         D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0, D3D11_SDK_VERSION,
-        &device, NULL, NULL);
+        &device, NULL, NULL); }
     if (FAILED(hr)) return 3;
+    printf("d3d_driver=%s\n", driver);
     D3D11_TEXTURE2D_DESC desc = {
         .Width = 640, .Height = 360, .MipLevels = 1, .ArraySize = 1,
         .Format = DXGI_FORMAT_B8G8R8A8_UNORM, .SampleDesc = {1,0},

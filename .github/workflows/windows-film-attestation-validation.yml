@@ -35,8 +35,9 @@ jobs:
           test -f out/build/mpv-render-receipt-v1.patch
           test -f out/build/render-receipt-v1.h
           mkdir -p evaluation/runtime evaluation/build
+          cp -R out/evaluation-inputs evaluation/
           cp out/runtime/libmpv-2.dll out/runtime/LICENSE.LGPL out/runtime/build-details.md evaluation/runtime/
-          install -m 644 out/build/mpv-render-receipt-v1.patch out/build/render-receipt-v1.h out/build/recipe.txt evaluation/build/
+          install -m 644 out/build/mpv-render-receipt-v1.patch out/build/render-receipt-v1.h out/build/mpv-render-receipt-diagnostic.patch out/build/recipe.txt evaluation/build/
           (cd evaluation && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -44,3 +45,47 @@ jobs:
           path: evaluation/
           if-no-files-found: error
           retention-days: 3
+  d3d11-diagnostic:
+    if: github.ref == 'refs/heads/codex/windows-film-attestation-validation'
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-film-receipt-eval-${{ github.sha }}
+          path: assembled
+      - name: Verify artifact and exercise no-window D3D11 predicate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Resolve-Path ./assembled).Path
+          if ((Get-Content "$root/build/recipe.txt" -Raw).Trim() -cne $env:GITHUB_SHA) { throw 'Wrong artifact revision' }
+          $allowed = @('build/recipe.txt','build/render-receipt-v1.h','build/mpv-render-receipt-v1.patch','build/mpv-render-receipt-diagnostic.patch','runtime/libmpv-2.dll','runtime/LICENSE.LGPL','runtime/build-details.md','evaluation-inputs/include/mpv/client.h','evaluation-inputs/include/mpv/render.h','evaluation-inputs/include/mpv/render_d3d11.h','evaluation-inputs/fixtures/bt709.ts','evaluation-inputs/fixtures/smpte2084.ts')
+          $seen = [System.Collections.Generic.HashSet[string]]::new()
+          foreach ($line in Get-Content "$root/SHA256SUMS") {
+            if ($line -cnotmatch '^([0-9a-f]{64})  \./(.+)$') { throw 'Bad manifest line' }
+            $digest = $Matches[1]; $path = $Matches[2]
+            if ($path -cnotin $allowed -or !$seen.Add($path)) { throw 'Unexpected artifact member' }
+            if ((Get-FileHash -LiteralPath "$root/$path").Hash -ine $digest) { throw "Hash mismatch $path" }
+          }
+          if ($seen.Count -ne $allowed.Count) { throw 'Incomplete artifact manifest' }
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Hosted MSVC toolchain unavailable' }
+          Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          cl /nologo /std:c11 /W3 "/I$root/evaluation-inputs/include" /Foprobe.obj /Feprobe.exe windows/probe-d3d11-receipt-v1.c d3d11.lib
+          if ($LASTEXITCODE) { throw 'Probe compile failed' }
+          $failed = $false
+          foreach ($test in @(@('bt709','clear-sdr'), @('smpte2084','clear-hdr'), @('bt709','unknown'))) {
+            $fixture=$test[0]; $mode=$test[1]
+            Write-Output "Hosted software/hardware driver diagnostic: $mode ($fixture)"
+            & ./probe.exe "$root/runtime/libmpv-2.dll" "$root/evaluation-inputs/fixtures/$fixture.ts" "$mode"
+            $code = $LASTEXITCODE
+            Write-Output "probe_exit=$code scenario=$mode"
+            if ($code) { $failed=$true }
+          }
+          if ($failed) { throw 'At least one native receipt predicate failed; inspect bitmasks above' }
