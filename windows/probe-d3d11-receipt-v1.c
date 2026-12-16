@@ -96,6 +96,7 @@ int main(int argc, char **argv)
             r.receipt_version = 0;
             r.frame_id = r.target_identity = 0;
             if (mpv_render_context_render(ctx, draw) < 0) return 8;
+            if (diagnostic) printf("draw=%u mask=0x%04x receipt=%u\n", draws, diagnostic, r.receipt_version);
             diagnostic_any |= diagnostic;
             diagnostic_all &= diagnostic;
             if (r.receipt_version) {
@@ -111,6 +112,20 @@ int main(int argc, char **argv)
         }
         Sleep(2);
     }
+    const char *pause[] = {"set", "pause", "yes", NULL};
+    if (mpv_command(player, pause) < 0) return 12;
+    // Settle in-flight VO updates, then explicitly redraw a paused frame.
+    r.render_nonce++;
+    mpv_render_context_update(ctx);
+    if (mpv_render_context_render(ctx, draw) < 0) return 13;
+    Sleep(100);
+    r.render_nonce++;
+    r.receipt_version = 0;
+    r.frame_id = r.target_identity = 0;
+    if (mpv_render_context_render(ctx, draw) < 0 || r.receipt_version ||
+        r.frame_id || r.target_identity) return 14;
+    printf("paused_redraw_denied=1 mask=0x%04x\n", diagnostic);
+
     // No draw can mint a receipt on an invalid target, even for an SDR fixture.
     r.render_nonce++;
     r.receipt_version = 0;

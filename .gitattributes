@@ -1,3 +1,4 @@
 * text=auto eol=lf
 windows/mpv-render-receipt-v1.patch whitespace=-blank-at-eol
 windows/mpv-render-receipt-diagnostic.patch whitespace=-blank-at-eol
+windows/mpv-render-receipt-homogeneous-queue.patch whitespace=-blank-at-eol

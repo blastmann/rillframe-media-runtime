@@ -26,10 +26,12 @@ if [[ ${RILLFRAME_WINDOWS_FRAME_RECEIPT_EVAL:-0} == 1 ]]; then
     git apply "$root/windows/mpv-render-receipt-v1.patch"
     git apply --check "$root/windows/mpv-render-receipt-diagnostic.patch"
     git apply "$root/windows/mpv-render-receipt-diagnostic.patch"
+    git apply --check "$root/windows/mpv-render-receipt-homogeneous-queue.patch"
+    git apply "$root/windows/mpv-render-receipt-homogeneous-queue.patch"
     install -m 644 "$root/windows/render-receipt-v1.h" video/out/rillframe_render_receipt.h
     install -m 644 "$root/windows/mpv-render-receipt-v1.patch" "$root/out/build/"
     install -m 644 "$root/windows/render-receipt-v1.h" "$root/out/build/"
-    install -m 644 "$root/windows/mpv-render-receipt-diagnostic.patch" "$root/out/build/"
+    install -m 644 "$root/windows/mpv-render-receipt-diagnostic.patch" "$root/windows/mpv-render-receipt-homogeneous-queue.patch" "$root/out/build/"
 fi
 fetch_source ffmpeg https://github.com/FFmpeg/FFmpeg.git 6821e70fc6c4ed591f2772de32eb5f3796fe7dd7
 fetch_source LuaJIT https://github.com/LuaJIT/LuaJIT.git b82d612fe6d4d9901e63cb9fb9d7ddd201b03180

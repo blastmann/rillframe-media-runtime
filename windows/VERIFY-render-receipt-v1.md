@@ -98,3 +98,14 @@ successful render calls:
 Do not infer source or frame eligibility from diagnostics, aggregate masks
 or asynchronous player properties. Use the native receipt only when it
 actually validates the current frame and target under the agreed proof.
+
+Latest hosted baseline interpretation (run 49696567154): on tagged clear SDR
+only bit 1 (stable lifecycle) and bit 5 (single queue entry) varied; all other
+known/provenance/render checks held, no draw accepted. MPV can retain normal
+decode lookahead with interpolation disabled. The new incremental patch
+checks every lookahead member for the same complete frame parameters and
+explicit original/effective BT.709 SDR; it still rejects HDR, unknown,
+mixed format, paused/redraw/reconfig/reset, or missing caller provenance.
+Bit 5 now means homogeneous fully qualified queue, not queue length one.
+A per-draw mask is printed so disjoint successful checks cannot be confused
+with one valid render. Do not use this revision until native tests pass.
