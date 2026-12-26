@@ -58,3 +58,23 @@ receipt on partial failure, bounded download without network, path/collision/lin
 refusals and bounded archive extensions. Actual hosted acquisition, actual crate
 vendor extraction, offline build, source correspondence, relink, notices and
 rights review, clean runtime and publication remain NOT_RUN in the source patch.
+
+## Vendor refusal classification (no retry or acceptance relaxation)
+
+A failed vendor partition now emits one fixed `direct-media-vendor-refusal-v1`
+JSON log record before the original nonzero refusal. The phase identifies
+partition setup/checkout, exact lock plan, download, tar inventory, aggregate
+bounds, archive rehash, final stage rehash or cleanup. The only package fields
+are ordinal and public name/version/checksum from the digest-verified lock;
+malformed diagnostic identities are omitted. Counters are bounded integers for
+completed crates, compressed/expanded bytes and entries so far (compressed
+bytes include a current successfully downloaded archive). The reason is a fixed
+allowlisted code, including HTTP/redirect/network, compressed or expanded
+cap/size, checksum, path/alias/collision, tar mode/type/header/longname/PAX,
+physical identity, lock and deadline refusals. Unknown error details are
+collapsed to a fixed category. No exception text, arbitrary path, URL, HTTP
+body, credential, raw archive bytes, source name from archive entries or
+traceback is printed. No partial digest artifact, altered cap/format acceptance,
+source fallback or retry is enabled. The prior observed vendor failure had no
+specific rejected-package evidence; these diagnostics intentionally do not
+speculate about its cause.
