@@ -10,6 +10,7 @@ import tarfile
 LIMITS={"libz.a":16*1024**2,"build.log":8*1024**2,"toolchain.txt":64*1024,
         "archive-members.txt":128*1024,"archive-architecture.txt":1024*1024,
         "stage-verification.json":64*1024}
+ZLIB_PREFIX_LIMITS={**LIMITS,"development-prefix.tar":18*1024**2,"prefix-mask.json":64*1024}
 ICONV_LIMITS={"generated-diff.json":8*1024**2,"bootstrap-log.json":64*1024,"component-guest.json":64*1024,
               "raw-libiconv.a":8*1024**2,"raw-libcharset.a":8*1024**2,
               "post-libiconv.a":8*1024**2,"post-libcharset.a":8*1024**2}
@@ -33,12 +34,13 @@ def unique_pairs(rows):
     return result
 
 
-def exact_boundary(rows, cid, image, user, stage, evidence, runner, digest, *, profile='zlib'):
+def exact_boundary(rows, cid, image, user, stage, evidence, runner, digest, *, profile='zlib', prefix_root=None):
     need(isinstance(rows,list) and len(rows)==1 and isinstance(rows[0],dict),"Container inspect cardinality")
     row=rows[0]; host=row["HostConfig"]; cfg=row["Config"]
     need(re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*",user), "Expected nonroot numeric user")
-    need(profile in ("zlib","libiconv"),"Unknown fixed component profile")
-    if profile=="zlib":
+    need(profile in ("zlib","libiconv","zlib_prefix"),"Unknown fixed component profile")
+    need((prefix_root is not None)==(profile=="zlib_prefix"),"Exact prefix mask profile required")
+    if profile in ("zlib","zlib_prefix"):
         entrypoint=["/bin/bash"]
         expected_cmd=["/runner/fresh_ffbuild_zlib_container.sh",digest]
     else:
@@ -63,6 +65,10 @@ def exact_boundary(rows, cid, image, user, stage, evidence, runner, digest, *, p
     expected={"/stage":str(Path(stage).resolve(strict=True)),
               "/evidence":str(Path(evidence).resolve(strict=True)),
               "/runner":str(Path(runner).resolve(strict=True))}
+    if profile=="zlib_prefix":
+        path=Path(prefix_root)
+        need(path.is_absolute() and path.is_dir() and not path.is_symlink() and not any(path.iterdir()),"Fresh empty prefix mask required")
+        expected["/opt/ffbuild"]=str(path.resolve(strict=True))
     binds={}; seen=set()
     for mount in row["Mounts"]:
         target=mount["Destination"]
@@ -113,8 +119,8 @@ def read_regular(path, max_bytes):
 
 
 def parse_output(raw, *, profile='zlib'):
-    need(profile in ('zlib','libiconv'),'Unknown fixed component profile')
-    limits=LIMITS if profile=='zlib' else ICONV_LIMITS
+    need(profile in ('zlib','libiconv','zlib_prefix'),'Unknown fixed component profile')
+    limits={'zlib':LIMITS,'libiconv':ICONV_LIMITS,'zlib_prefix':ZLIB_PREFIX_LIMITS}[profile]
     # The guest emits POSIX ustar, not a generic archive. Parse only literal
     # regular headers; tarfile's higher-level PAX/GNU extension processing is
     # intentionally not used. Entire bounded stream is checked before writes.

@@ -7,6 +7,8 @@ umask 022
 [[ "${FFBUILD_PREFIX:-}" == /opt/ffbuild && "${FFBUILD_CROSS_PREFIX:-}" == x86_64-w64-mingw32- ]]
 [[ $(ls -1 /sys/class/net) == lo && $(id -u) -gt 0 ]]
 export LC_ALL=C TZ=UTC HOME=/tmp
+export PKG_CONFIG_LIBDIR=/opt/ffbuild/lib/pkgconfig PKG_CONFIG_PATH=
+python3 -B /runner/fresh_ffbuild_zlib_prefix_guest.py pre "$1"
 export CC="${FFBUILD_CROSS_PREFIX}gcc" AR="${FFBUILD_CROSS_PREFIX}ar" RANLIB="${FFBUILD_CROSS_PREFIX}ranlib"
 [[ $("$CC" -dumpmachine) == x86_64-w64-mingw32 ]]
 ulimit -f 32768
@@ -26,7 +28,9 @@ cd /work/zlib
 export FFBUILD_DESTDIR=/work/install
 echo '6c5b86437a89edb3ee7399a441cc7c036d0a2108b9c94ed8cdf571a3d4ef3556  /stage/recipes/20-zlib.sh' | sha256sum -c - >&2
 source /stage/recipes/20-zlib.sh
+echo "RF_ZLIB_PREFIX_PHASE recipe" >&2
 (set -x; ffbuild_dockerbuild) > /out/build.log 2>&1
+echo "RF_ZLIB_PREFIX_PHASE recipe_ok" >&2
 archive=/work/install/opt/ffbuild/lib/libz.a
 [[ -f "$archive" && ! -L "$archive" ]]
 size=$(stat -c %s "$archive")
@@ -37,13 +41,14 @@ size=$(stat -c %s "$archive")
 [[ $(grep -c 'file format pe-x86-64' /out/archive-architecture.txt) == $(wc -l < /out/archive-members.txt) ]]
 if grep 'file format ' /out/archive-architecture.txt | grep -v 'file format pe-x86-64'; then exit 2; fi
 cp "$archive" /out/libz.a
+python3 -B /runner/fresh_ffbuild_zlib_prefix_guest.py post "$1"
 # Fixed, size-bounded regular USTAR stream, not arbitrary docker cp.
 python3 -B - <<'PY'
 import stat
 from pathlib import Path
 p=Path("/out")
 limits={"libz.a":16*1024**2,"build.log":8*1024**2,"toolchain.txt":64*1024,
-        "archive-members.txt":128*1024,"archive-architecture.txt":1024*1024,"stage-verification.json":64*1024}
+        "archive-members.txt":128*1024,"archive-architecture.txt":1024*1024,"stage-verification.json":64*1024,"development-prefix.tar":18*1024**2,"prefix-mask.json":64*1024}
 assert {x.name for x in p.iterdir()}==set(limits)
 total=0
 for name,maximum in limits.items():
@@ -52,4 +57,4 @@ for name,maximum in limits.items():
     total+=info.st_size
 assert total<=32*1024**2
 PY
-tar --format=ustar -C /out -cf - libz.a build.log toolchain.txt archive-members.txt archive-architecture.txt stage-verification.json
+tar --format=ustar -C /out -cf - libz.a build.log toolchain.txt archive-members.txt archive-architecture.txt stage-verification.json development-prefix.tar prefix-mask.json
