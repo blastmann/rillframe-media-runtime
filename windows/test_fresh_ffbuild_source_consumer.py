@@ -1,0 +1,165 @@
+import copy
+import datetime as dt
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+import fresh_ffbuild_source_consumer as c
+import fresh_ffbuild_source_stage as s
+
+def oid(b):return hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()
+def fixture_identity():
+    env={"GITHUB_ACTIONS":"true","RUNNER_OS":"Linux","GITHUB_REPOSITORY":s.REPOSITORY,
+         "GITHUB_EVENT_NAME":"workflow_dispatch","GITHUB_REF":s.PRODUCER_REF,
+         "GITHUB_RUN_ATTEMPT":"1","GITHUB_SHA":"a"*40,"GITHUB_RUN_ID":"42","RILLFRAME_CANDIDATE_VERSION":"0.2.0",
+         "SOURCE_ARTIFACT_ID":"99","SOURCE_ARTIFACT_DIGEST":"b"*64,
+         "SOURCE_ARTIFACT_NAME":"rillframe-media-windows-source-stage-0.2.0-"+"a"*40,"SOURCE_MANIFEST_SHA256":"c"*64}
+    return env,c.request_identity(env)
+
+def zip_bytes(files,extra=None):
+    out=io.BytesIO()
+    with zipfile.ZipFile(out,"w") as z:
+        for n,b in files.items():z.writestr(n,b)
+        if extra:z.writestr(*extra)
+    return out.getvalue()
+
+def synthetic_group():
+    _,(ident,pin)=fixture_identity()
+    cwd=Path(__file__).parent.parent
+    entries=[];data={};profiles=[];repos=[];tracked=0
+    for name,original,canonical,commit,_,dest in s.PROFILE:
+        b=(name+" fixture").encode();path=dest+"/a";blob=oid(b)
+        tree=s.tree_hash([("a","100644",blob)]);profiles.append((name,original,canonical,commit,tree,dest))
+        row={"path":"a","git_mode":"100644","git_blob":blob,"bytes":len(b),"sha256":c.sha(b)}
+        ref={"original":original,"canonical":canonical,"redirects_followed":False}
+        ref.update({"direct_https_fetch":True} if original==canonical else {"original_head_status":302,"canonical_head_status":200})
+        repos.append({"name":name,"reference":ref,"commit":commit,"tree":tree,"destination":dest,
+                      "tracked_blob_count":1,"tracked_bytes":len(b),"files":[row]})
+        data[path]=b;tracked+=len(b)
+    for component,n in zip(s.COMPONENTS,s.FIXED_COMPONENT_FILES,strict=True):
+        data[component["staged_recipe"]]=(cwd/"windows"/n).read_bytes()
+    for n in ("fresh_ffbuild_source_stage.py","staged_source_manifest.py"):
+        data["tools/"+n]=(cwd/"windows"/n).read_bytes()
+    from pathlib import PurePosixPath
+    dirs={str(parent) for n in data for parent in PurePosixPath(n).parents if str(parent)!="."}
+    for n in dirs:entries.append({"path":n,"role":n.split("/")[0],"kind":"directory","mode":0o755})
+    for n,b in data.items():entries.append({"path":n,"role":n.split("/")[0],"kind":"file","mode":0o644,"bytes":len(b),"sha256":c.sha(b)})
+    m=s.manifest.manifest_from_entries(ident["producer_revision"],entries);mf=s.manifest.canonical_json(m);pin["manifest_sha256"]=c.sha(mf)
+    tar=io.BytesIO()
+    with tarfile.open(fileobj=tar,mode="w",format=tarfile.USTAR_FORMAT) as t:
+        root=tarfile.TarInfo("stage");root.mode=0o755;root.type=tarfile.DIRTYPE;t.addfile(root)
+        for e in entries:
+            item=tarfile.TarInfo("stage/"+e["path"]);item.mode=e["mode"]
+            if e["kind"]=="directory":item.type=tarfile.DIRTYPE;t.addfile(item)
+            else:item.size=e["bytes"];t.addfile(item,io.BytesIO(data[e["path"]]))
+    compressed=gzip.compress(tar.getvalue(),mtime=0)
+    check=s.verify_tar(io.BytesIO(tar.getvalue()),mf,pin["manifest_sha256"])
+    files={"staged.json":mf,"full-git-trees.json":s.manifest.canonical_json({"schema":"fresh-ffbuild-full-git-trees-v1","repositories":repos}),
+           "staged-tree.tar.gz":compressed,"stage-verification.json":s.manifest.canonical_json({"fixture":True}),
+           "archive-verification.json":s.manifest.canonical_json(check)}
+    evidence={n:{"bytes":len(b),"sha256":c.sha(b)} for n,b in files.items()}
+    files["receipt.json"]=s.manifest.canonical_json(s.make_receipt(ident,pin["manifest_sha256"],tracked,evidence))
+    raw=zip_bytes(files);pin["digest"]=c.sha(raw)
+    return ident,pin,profiles,files,data,raw,cwd
+
+class Consumer(unittest.TestCase):
+    def test_bound_run_and_artifact_metadata(self):
+        env,(ident,pin)=fixture_identity()
+        run={"id":42,"run_attempt":1,"head_sha":"a"*40,"head_branch":s.PRODUCER_REF.removeprefix("refs/heads/"),
+             "event":"workflow_dispatch","repository":{"id":c.REPO_ID},"head_repository":{"id":c.REPO_ID},"status":"in_progress"}
+        c.validate_run(run,ident)
+        now=dt.datetime(2026,12,26,tzinfo=dt.timezone.utc)
+        d={"id":99,"name":pin["name"],"digest":"sha256:"+pin["digest"],"size_in_bytes":42,
+           "expired":False,"expires_at":"2026-12-27T00:00:00Z","workflow_run":{"id":42,"head_sha":"a"*40,
+           "head_branch":run["head_branch"],"repository_id":c.REPO_ID,"head_repository_id":c.REPO_ID}}
+        self.assertEqual(c.validate_artifact(d,ident,pin,now),42)
+        for k,v in (("id",41),("run_attempt",2),("head_sha","e"*40),("status","completed"),("event","push")):
+            with self.assertRaises(ValueError):c.validate_run({**run,k:v},ident)
+        for k,v in (("id",98),("expired",True),("size_in_bytes",c.ZIP_CAP+1),("digest","sha256:"+"f"*64),("name","forged")):
+            with self.assertRaises(ValueError):c.validate_artifact({**d,k:v},ident,pin,now)
+        for field,value in (("SOURCE_ARTIFACT_NAME","other"),("GITHUB_RUN_ATTEMPT","2"),("GITHUB_REF","refs/heads/other"),("SOURCE_ARTIFACT_ID","0")):
+            with self.assertRaises(ValueError):c.request_identity({**env,field:value})
+    def test_signed_url_only_approved_no_auth(self):
+        good="https://productionresultssa12.blob.core.windows.net/actions-results/fixture?sig=synthetic"
+        self.assertEqual(c.signed_url(good),good)
+        for bad in (good.replace("https:","http:"),good.replace("productionresultssa12","evil"),
+                    good.replace("/actions-results/","/other/"),good.replace("https://","https://user@"),good.replace(".net/",".net:443/")):
+            with self.assertRaises(ValueError):c.signed_url(bad)
+    def test_stage_receipt_and_safe_materialization(self):
+        ident,pin,profile,files,data,raw,cwd=synthetic_group()
+        with patch.object(s,"PROFILE",tuple(profile)),tempfile.TemporaryDirectory() as d:
+            self.assertEqual(c.unzip(raw,pin),files)
+            import time
+            m,blobs,_=c.verify_group(files,ident,pin,cwd,time.monotonic()+10)
+            dest=Path(d)/"stage";c.materialize(files["staged-tree.tar.gz"],m,blobs,dest,time.monotonic()+10)
+            for n,b in data.items():self.assertEqual((dest/n).read_bytes(),b)
+            bad=dict(blobs);bad[next(iter(bad))]="0"*40
+            with self.assertRaises(ValueError):c.materialize(files["staged-tree.tar.gz"],m,bad,Path(d)/"bad",time.monotonic()+10)
+            for key in ("release_authorized","same_run_build_consumed"):
+                changed=dict(files);receipt=json.loads(files["receipt.json"]);receipt[key]=True;changed["receipt.json"]=s.manifest.canonical_json(receipt)
+                with self.assertRaises(ValueError):c.verify_group(changed,ident,pin,cwd,time.monotonic()+10)
+            for n in ("staged.json","full-git-trees.json","staged-tree.tar.gz"):
+                changed=dict(files);changed[n]+=b"x"
+                with self.assertRaises((ValueError,json.JSONDecodeError)):c.verify_group(changed,ident,pin,cwd,time.monotonic()+10)
+    @unittest.skipUnless(os.name=="posix","Actual safe symlink materialization on hosted Linux")
+    def test_materialize_verified_internal_symlink_last(self):
+        import time
+        entries=[];data={}
+        for role in ("sources","recipes","tools"):
+            entries.append({"path":role,"role":role,"kind":"directory","mode":0o755})
+            n=role+"/a";data[n]=b"fixture"
+            entries.append({"path":n,"role":role,"kind":"file","mode":0o644,"bytes":7,"sha256":c.sha(data[n])})
+        entries.append({"path":"sources/link","role":"sources","kind":"symlink","mode":0o777,
+                        "target":"a","bytes":1,"sha256":c.sha(b"a")})
+        m=s.manifest.manifest_from_entries("a"*40,entries);mf=s.manifest.canonical_json(m)
+        t=io.BytesIO()
+        with tarfile.open(fileobj=t,mode="w",format=tarfile.USTAR_FORMAT) as tar:
+            root=tarfile.TarInfo("stage");root.type=tarfile.DIRTYPE;root.mode=0o755;tar.addfile(root)
+            for e in entries:
+                item=tarfile.TarInfo("stage/"+e["path"]);item.mode=e["mode"]
+                if e["kind"]=="directory":item.type=tarfile.DIRTYPE;tar.addfile(item)
+                elif e["kind"]=="symlink":item.type=tarfile.SYMTYPE;item.linkname=e["target"];tar.addfile(item)
+                else:item.size=e["bytes"];tar.addfile(item,io.BytesIO(data[e["path"]]))
+        s.verify_tar(io.BytesIO(t.getvalue()),mf,c.sha(mf))
+        archive=gzip.compress(t.getvalue(),mtime=0)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)/"stage"
+            c.materialize(archive,m,{"sources/a":oid(data["sources/a"]),"sources/link":oid(b"a")},root,time.monotonic()+10)
+            self.assertEqual(os.readlink(root/"sources/link"),"a")
+            self.assertEqual((root/"sources/link").read_bytes(),b"fixture")
+    def test_reject_zip_extra_duplicate_and_digest_mismatch(self):
+        _,pin,_,files,_,raw,_=synthetic_group()
+        with self.assertRaises(ValueError):c.unzip(raw,{**pin,"digest":"0"*64})
+        bad=zip_bytes(files,("extra",b"x"))
+        with self.assertRaises(ValueError):c.unzip(bad,{**pin,"digest":c.sha(bad)})
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore");bad=zip_bytes(files,("receipt.json",b"x"))
+        with self.assertRaises(ValueError):c.unzip(bad,{**pin,"digest":c.sha(bad)})
+    def test_zip_rejects_crafted_nul_filename_and_unsupported_compression(self):
+        _,pin,_,files,_,_,_=synthetic_group()
+        renamed=dict(files);renamed["receipt.jsonX"]=renamed.pop("receipt.json")
+        bad=zip_bytes(renamed).replace(b"receipt.jsonX",b"receipt.json\0")
+        with zipfile.ZipFile(io.BytesIO(bad)) as z:
+            member=next(r for r in z.infolist() if r.filename=="receipt.json")
+            self.assertNotEqual(member.orig_filename,member.filename)
+        with self.assertRaises(ValueError):c.unzip(bad,{**pin,"digest":c.sha(bad)})
+        out=io.BytesIO()
+        with zipfile.ZipFile(out,"w",compression=zipfile.ZIP_BZIP2) as z:
+            for n,b in files.items():z.writestr(n,b)
+        bad=out.getvalue()
+        with self.assertRaises(ValueError):c.unzip(bad,{**pin,"digest":c.sha(bad)})
+        # Both allowed formats still decode exact member bytes.
+        for fmt in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED):
+            out=io.BytesIO()
+            with zipfile.ZipFile(out,"w",compression=fmt) as z:
+                for n,b in files.items():z.writestr(n,b)
+            raw=out.getvalue();self.assertEqual(c.unzip(raw,{**pin,"digest":c.sha(raw)}),files)
+if __name__=="__main__":unittest.main()

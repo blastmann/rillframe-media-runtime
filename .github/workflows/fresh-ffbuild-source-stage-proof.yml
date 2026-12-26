@@ -12,6 +12,7 @@ on:
         required: true
 permissions:
   contents: read
+  actions: read
 jobs:
   request:
     runs-on: ubuntu-24.04
@@ -32,9 +33,19 @@ jobs:
     uses: ./.github/workflows/fresh-ffbuild-source-stage.yml
     with:
       candidate_version: ${{ inputs.candidate_version }}
-  observe:
-    name: Record source-stage validation identity (not runtime or release)
+  consume:
+    # Same exact caller run, never a previous-run artifact or a release.
     needs: stage
+    uses: ./.github/workflows/fresh-ffbuild-source-consumer.yml
+    with:
+      candidate_version: ${{ inputs.candidate_version }}
+      source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
+      source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
+      source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
+      source_manifest_sha256: ${{ needs.stage.outputs.stage_manifest_sha256 }}
+  observe:
+    name: Record source-stage and same-run intake validation (not runtime or release)
+    needs: [stage, consume]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -54,10 +65,10 @@ jobs:
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]{0,17}$ && "$ARTIFACT_DIGEST" =~ ^[0-9a-f]{64}$ && "$MANIFEST_SHA" =~ ^[0-9a-f]{64}$ ]]
           [[ "$ARTIFACT_NAME" == "rillframe-media-windows-source-stage-$VERSION-$GITHUB_SHA" ]]
           {
-            echo "### Source-stage validation only"
+            echo "### Source-stage and intake validation only"
             echo "Initial zlib + libiconv/gnulib staged input group. No runtime build or release."
             printf 'Candidate version: %s\nProducer ref: %s\nRevision: %s\nRun: %s (attempt 1)\n' "$VERSION" "$GITHUB_REF" "$GITHUB_SHA" "$GITHUB_RUN_ID"
             printf 'Artifact name: %s\nArtifact ID: %s\nArtifact archive SHA-256: %s\nStaged manifest SHA-256: %s\n' "$ARTIFACT_NAME" "$ARTIFACT_ID" "$ARTIFACT_DIGEST" "$MANIFEST_SHA"
-            echo "Artifact references observed; independent byte verification remains required before same-run offline consumption."
+            echo "Same-run source consumer verified ZIP bytes and materialized input; proof-only verification discarded the stage. No offline build or guest mount was performed."
             echo "Complete source, notice, toolchain, link/relink and release acceptance: NOT ESTABLISHED."
           } >> "$GITHUB_STEP_SUMMARY"
