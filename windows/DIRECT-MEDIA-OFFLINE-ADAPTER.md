@@ -85,6 +85,41 @@ independently approved output policy and corresponding-source/notice/relink
 requirements are satisfied. No raw source, archive, SDK, DLL, or logs are
 uploaded by this adapter.
 
+## Disconnected same-run whole-graph target
+
+After the exact fresh prefix image has been built, a separately reviewed
+Python caller can select `fresh_whole_prefix.run(direct_offline_runtime=True)`.
+The public workflow and command-line default deliberately still select the
+existing candidate path. This new path has not been dispatched or run in a
+native container. It must not be presented as an accepted offline runtime.
+
+The distinct hosted main/first-attempt identity retains all five authentic
+source partitions until after runtime verification and bounded copy-out. It
+reconstructs the exact producer and source trees in the same fresh-image
+container, reuses the retained adapter and vendored offline Cargo metadata
+check, verifies that the actual image has its pinned Windows GNU Rust target
+and cross linker/ar, and runs the derived build under `--network none` with
+a private writable container layer (zero writable host binds, no credentials).
+The original candidate, pointer and post-test link material checks remain in
+the derived script. Host reads only seven exact bounded quarantine files from
+the stopped container, verifying all copied digests; source acquisition is
+still network-enabled in the same job. No raw bytes are uploaded or released.
+
+This first detached path intentionally refuses simultaneously enabling the
+`local_handoff_review` hook. A combined raw local stage must first (1) extend
+`whole_candidate_handoff.checksum_set` with an exact opt-in allowlist for the
+derived producer, adapter receipt, forward patch, subrandr patch and pinned
+MuJS wrap (not the original producer allowlist), (2) invoke `runtime_stage`
+inside the offline guest with the actual `/work/producer/work/mpv/build`
+root (no reinterpretation of `/workspace/producer`), (3) retain and rehash
+all five original direct partition trees and the exact adapter/producer
+receipts before their context exits, alongside the graph/cache archives,
+(4) bounded-copy and revalidate the full local stage, then bind that stage to
+its exact graph receipt and callback, before removing any container or scratch.
+Do not route this mode through the old partial copy-out or public artifact
+upload API. This boundary is explicitly unimplemented, not a source, notice,
+relink or distribution gate pass.
+
 Unit tests are synthetic; exact actual retained small input derivation and
 `bash -n` syntax checks of all three output shells are source-only. Actual
 retained source, vendor extraction, network isolation, compiler/link/runtime,

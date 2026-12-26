@@ -618,11 +618,16 @@ def hosted(e):
     return Path(e["GITHUB_WORKSPACE"]).resolve(strict=True),Path(e["RUNNER_TEMP"]).resolve(strict=True)
 
 
-def run(*, local_handoff_review=None):
+def run(*, local_handoff_review=None, direct_offline_runtime=False):
     # The public CLI/workflow always calls run() without a hook. Only a future
     # protected Python caller may install this local scratch review callback;
     # no workflow input, environment flag or publish path is provided here.
     need(local_handoff_review is None or callable(local_handoff_review),"invalid local review hook")
+    # No public input or env flag enables the separately reviewed direct path.
+    # It currently copies only the bounded quarantine materials. The local
+    # raw-byte review hook still needs direct-stage retention integration.
+    need(type(direct_offline_runtime) is bool and not (direct_offline_runtime and local_handoff_review is not None),
+         "direct runtime/local byte handoff combination not implemented")
     e=os.environ;work,temp=hosted(e);clean=clean_env(e)
     need(shutil.which("docker") and shutil.which("git"),"hosted producer tooling")
     need(shutil.disk_usage(temp).free>=30*GIB,"whole-prefix scratch capacity insufficient")
@@ -697,36 +702,41 @@ def run(*, local_handoff_review=None):
         image=read(iid,80).decode().strip();need(IMAGE.fullmatch(image),"fresh local image ID")
         need(cmd(["docker","image","inspect","--format","{{.Id}}",image],capture=True).decode().strip()==image,"fresh image identity")
         need(shutil.disk_usage(temp).free>=5*GIB,"insufficient scratch before final runtime")
-        renv={k:e[k] for k in ("GITHUB_ACTIONS","GITHUB_REPOSITORY","GITHUB_REF","GITHUB_EVENT_NAME","GITHUB_RUN_ID",
-                               "GITHUB_RUN_ATTEMPT","GITHUB_SHA","RILLFRAME_CANDIDATE_VERSION","GITHUB_WORKFLOW_REF")}
-        renv.update(RILLFRAME_FRESH_PREFIX_IMAGE_ID=image,WINEPREFIX="/tmp/wine")
-        flags=[part for k,v in renv.items() for part in ("-e",f"{k}={v}")]
-        script="python3 -B windows/fresh_whole_prefix.py observe-prefix /opt/ffbuild prefix-before.json && bash build.sh && python3 -B windows/fresh_whole_prefix.py observe-prefix /opt/ffbuild prefix-after.json"
-        mounts=["--mount",f"type=bind,src={work},dst=/workspace/producer"]
-        expected_mounts={"/workspace/producer":str(work)}
-        handoff_root=top/"local-handoff"
-        if local_handoff_review is not None:
-            # No bytes leave this job or private runner-owned scratch here.
-            need(shutil.disk_usage(temp).free>=25*GIB,"insufficient local handoff scratch capacity")
-            handoff_root.mkdir()
-            mounts.extend(["--mount",f"type=bind,src={handoff_root},dst=/handoff-stage"])
-            expected_mounts["/handoff-stage"]=str(handoff_root)
-            script+=" && python3 -B windows/whole_candidate_handoff.py stage-runtime"
-        container=cmd(["docker","create","--name",f"rillframe-fresh-prefix-{e['GITHUB_RUN_ID']}",*mounts,
-                       "-w","/workspace/producer",*flags,image,"bash","-c",script],capture=True).decode().strip()
-        need(re.fullmatch(r"[0-9a-f]{64}",container),"owned final container ID")
-        try:
-            info=json.loads(cmd(["docker","inspect",container],capture=True))[0]
-            need(info["Image"]==image and len(info["Mounts"])==len(expected_mounts)
-                 and {m["Destination"]:m["Source"] for m in info["Mounts"]}==expected_mounts,
-                 "actual runtime image or mount mismatch")
-            cmd(["docker","start","-a",container],timeout=9000)
-            state=json.loads(cmd(["docker","inspect",container],capture=True))[0]["State"]
-            need(not state["Running"] and state["ExitCode"]==0,"whole runtime build failed")
-        finally:cmd(["docker","rm","-f",container])
-        before_raw=read(work/"prefix-before.json");after_raw=read(work/"prefix-after.json")
+        runtime_work=work;direct_runtime_receipt=None
+        if direct_offline_runtime:
+            from whole_direct_runtime import run as run_direct
+            runtime_work,direct_runtime_receipt=run_direct(work,temp,top,image)
+        else:
+            renv={k:e[k] for k in ("GITHUB_ACTIONS","GITHUB_REPOSITORY","GITHUB_REF","GITHUB_EVENT_NAME","GITHUB_RUN_ID",
+                                   "GITHUB_RUN_ATTEMPT","GITHUB_SHA","RILLFRAME_CANDIDATE_VERSION","GITHUB_WORKFLOW_REF")}
+            renv.update(RILLFRAME_FRESH_PREFIX_IMAGE_ID=image,WINEPREFIX="/tmp/wine")
+            flags=[part for k,v in renv.items() for part in ("-e",f"{k}={v}")]
+            script="python3 -B windows/fresh_whole_prefix.py observe-prefix /opt/ffbuild prefix-before.json && bash build.sh && python3 -B windows/fresh_whole_prefix.py observe-prefix /opt/ffbuild prefix-after.json"
+            mounts=["--mount",f"type=bind,src={work},dst=/workspace/producer"]
+            expected_mounts={"/workspace/producer":str(work)}
+            handoff_root=top/"local-handoff"
+            if local_handoff_review is not None:
+                # No bytes leave this job or private runner-owned scratch here.
+                need(shutil.disk_usage(temp).free>=25*GIB,"insufficient local handoff scratch capacity")
+                handoff_root.mkdir()
+                mounts.extend(["--mount",f"type=bind,src={handoff_root},dst=/handoff-stage"])
+                expected_mounts["/handoff-stage"]=str(handoff_root)
+                script+=" && python3 -B windows/whole_candidate_handoff.py stage-runtime"
+            container=cmd(["docker","create","--name",f"rillframe-fresh-prefix-{e['GITHUB_RUN_ID']}",*mounts,
+                           "-w","/workspace/producer",*flags,image,"bash","-c",script],capture=True).decode().strip()
+            need(re.fullmatch(r"[0-9a-f]{64}",container),"owned final container ID")
+            try:
+                info=json.loads(cmd(["docker","inspect",container],capture=True))[0]
+                need(info["Image"]==image and len(info["Mounts"])==len(expected_mounts)
+                     and {m["Destination"]:m["Source"] for m in info["Mounts"]}==expected_mounts,
+                     "actual runtime image or mount mismatch")
+                cmd(["docker","start","-a",container],timeout=9000)
+                state=json.loads(cmd(["docker","inspect",container],capture=True))[0]["State"]
+                need(not state["Running"] and state["ExitCode"]==0,"whole runtime build failed")
+            finally:cmd(["docker","rm","-f",container])
+        before_raw=read(runtime_work/"prefix-before.json");after_raw=read(runtime_work/"prefix-after.json")
         before=json.loads(before_raw);after=json.loads(after_raw)
-        out=work/"out";link=work/"review-evidence"
+        out=runtime_work/"out";link=runtime_work/"review-evidence"
         candidate=json.loads(read(out/"build/fresh-candidate.json"))
         material_raw=read(out/"build/link-material-preservation.json");material=json.loads(material_raw)
         binary=file_identity(out/"runtime/libmpv-2.dll")
@@ -777,6 +787,7 @@ def run(*, local_handoff_review=None):
             "graph_stage_recipes":recipe_records,"selected_source_cache_archives":sources,"source_cache_bytes":total,
             "source_acquisition_recipe_sha256":sha(acquisition.encode()),"variant_build_no_cache":True,"variant_build_run_network_none":True,
             "runtime_direct_source_acquisition_network_isolated":False,"base_toolchain_full_source_verified":False,
+            "runtime_build_network_none":direct_offline_runtime,"direct_runtime_receipt":direct_runtime_receipt,
             "base_prefix_observation":{"sha256":sha(base_raw),"payload_bytes":base_inventory["payload_bytes"],
                  "records":len(base_inventory["files"]),
                  "non_directory_records":sum(r["kind"]!="directory" for r in base_inventory["files"].values()),

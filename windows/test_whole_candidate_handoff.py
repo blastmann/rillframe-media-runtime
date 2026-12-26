@@ -330,7 +330,7 @@ class Fixtures(unittest.TestCase):
         self.assertNotIn("stage-runtime", workflow)
         script = (root / "windows/fresh_whole_prefix.py").read_text()
         self.assertIn('if args==["run"]:run()', script)
-        self.assertIn("def run(*, local_handoff_review=None):", script)
+        self.assertIn("def run(*, local_handoff_review=None, direct_offline_runtime=False):", script)
         self.assertLess(script.index('script+=" && python3 -B windows/whole_candidate_handoff.py stage-runtime"'),
                         script.index('finally:cmd(["docker","rm","-f",container])'))
         self.assertLess(script.index("local_stage=graph_stage("),

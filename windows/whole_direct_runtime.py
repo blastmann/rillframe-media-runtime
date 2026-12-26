@@ -1,0 +1,281 @@
+"""Disconnected whole-graph direct offline runtime; no public CLI switch or upload.
+
+The existing prefix producer may explicitly call this function from a reviewed
+Python caller. Direct acquisition still uses the network in that SAME hosted
+job; compilation happens in an owned fresh-image layer with network none and
+only readonly source mounts. Only the exact bounded metadata and packaged DLL
+needed by the existing quarantine verifier are copied out locally after exit.
+"""
+from contextlib import ExitStack, contextmanager
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import tomllib
+
+import direct_media_retained_driver as driver
+import direct_media_retained_handoff as handoff
+import direct_media_material_review as review
+import direct_media_profile as profile
+import fresh_ffbuild_source_stage as stage
+import fresh_ffbuild_component_host as host
+import fresh_whole_prefix as whole
+import staged_source_manifest as manifest
+
+need=whole.need
+WORK=Path("/work/producer")
+TARGETS=tuple("/stage/direct/"+p for p in profile.PARTITIONS)+("/stage/adapter","/stage/producer","/stage/evidence")
+ENTRY="/stage/producer/sources/producer/windows/whole_direct_runtime.py"
+ROOT_ENV=("GITHUB_ACTIONS","RUNNER_OS","RUNNER_ENVIRONMENT","GITHUB_REPOSITORY","GITHUB_REF","GITHUB_EVENT_NAME","GITHUB_RUN_ID",
+          "GITHUB_RUN_ATTEMPT","GITHUB_SHA","RILLFRAME_CANDIDATE_VERSION","GITHUB_WORKFLOW_REF","RILLFRAME_FRESH_WHOLE_PREFIX")
+CREDENTIALS={"GH_TOKEN","GITHUB_TOKEN","ACTIONS_RUNTIME_TOKEN","ACTIONS_ID_TOKEN_REQUEST_TOKEN","ACTIONS_ID_TOKEN_REQUEST_URL"}
+FILES={"prefix-before.json":whole.MAX_META,"prefix-after.json":whole.MAX_META,
+       "out/build/fresh-candidate.json":whole.MAX_META,"out/build/link-material-preservation.json":whole.MAX_META,
+       "out/runtime/libmpv-2.dll":2*whole.GIB,"out/SHA256SUMS":whole.MAX_META,
+       "review-evidence/producer-link-intake.json":whole.MAX_META}
+
+
+def env_map(values):
+    result={}
+    for row in values:
+        key,sep,val=row.partition("=")
+        need(bool(sep) and key not in result and key not in CREDENTIALS,"unexpected image/runtime environment")
+        result[key]=val
+    return result
+
+
+def direct_env(env,image):
+    handoff.expected_identity(env,whole=True)
+    need(whole.IMAGE.fullmatch(image),"fresh direct image identity")
+    return {**{k:env[k] for k in ROOT_ENV},"RILLFRAME_FRESH_PREFIX_IMAGE_ID":image,
+            "HOME":"/work/home","CARGO_HOME":"/work/cargo-home","CARGO_NET_OFFLINE":"true",
+            "RUSTUP_HOME":"/opt/rustup","WINEPREFIX":"/tmp/wine",
+            "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER":"x86_64-w64-mingw32-gcc",
+            "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_AR":"x86_64-w64-mingw32-gcc-ar","GIT_CONFIG_NOSYSTEM":"1",
+            "GIT_CONFIG_GLOBAL":"/dev/null","GIT_TERMINAL_PROMPT":"0","PYTHONDONTWRITEBYTECODE":"1"}
+
+
+@contextmanager
+def held_inputs(paths, deadline):
+    need(tuple(paths)==TARGETS,"fixed whole direct readonly roots")
+    with ExitStack() as stack:
+        entries={};keys={}
+        for target,root in paths.items():
+            fd,recheck=stack.enter_context(manifest.absolute_directory(manifest.absolute_parts(str(root)),deadline))
+            keys[target]=driver.root_key(os.fstat(fd));entries[target]=(fd,recheck)
+        need(len({(v["dev"],v["ino"]) for v in keys.values()})==len(keys),"direct physical root alias")
+        def verify():
+            need(time.monotonic()<deadline,"direct bound deadline")
+            for target,(fd,recheck) in entries.items():
+                recheck();need(driver.root_key(os.fstat(fd))==keys[target]==driver.root_key(paths[target].lstat()),"direct readonly root changed")
+        verify();yield keys,verify;verify()
+
+
+def inspect_boundary(info,cid,image,paths,env,digest,image_env):
+    need(info["Id"]==cid and info["Image"]==image and info["State"]["Status"]=="created" and not info["State"]["Running"],"fresh direct container identity")
+    cfg=info["Config"];h=info["HostConfig"]
+    need(cfg["Entrypoint"]==["/usr/bin/python3"] and cfg["Cmd"]==["-B",ENTRY,"guest",digest]
+         and cfg["WorkingDir"]=="/" and cfg["User"]=="0:0" and env_map(cfg["Env"])=={**image_env,**env},"direct command/env identity")
+    need(h["NetworkMode"]=="none" and not h["Privileged"] and not h["ReadonlyRootfs"] and h["CapDrop"]==["ALL"]
+         and h.get("CapAdd") in (None,[]) and h["SecurityOpt"] in (["no-new-privileges"],["no-new-privileges:true"])
+         and h["LogConfig"]["Type"]=="none" and h.get("Devices") in (None,[]) and h.get("DeviceRequests") in (None,[])
+         and h.get("PidMode") in ("","private") and h.get("IpcMode")=="private" and h.get("PortBindings") in (None,{})
+         and h.get("PublishAllPorts") is False and h["PidsLimit"]==1024,"direct private runtime boundary")
+    actual={}
+    for m in info["Mounts"]:
+        target=m["Destination"]
+        need(target in paths and target not in actual and m["Type"]=="bind" and not m["RW"] and m["Propagation"]=="rprivate","direct writable/extra bind")
+        actual[target]=m["Source"]
+    need(actual=={k:str(v.resolve(strict=True)) for k,v in paths.items()},"direct readonly input mount set")
+
+
+def guest_mounts(keys):
+    raw=Path("/proc/self/mountinfo").read_bytes();need(0<len(raw)<=4*1024**2,"direct guest mount table bound")
+    found={}
+    for line in raw.decode("utf-8").splitlines():
+        x=line.split();target=x[4];opts=set(x[5].split(","))
+        if target in keys:
+            need(target not in found and "ro" in opts and "rw" not in opts and x[2]==f'{os.major(keys[target]["dev"])}:{os.minor(keys[target]["dev"])}',"direct guest readonly identity")
+            found[target]=x[0]
+        else:need(not any(target.startswith(p+"/") for p in keys),"direct nested input mount")
+        need(target not in ("/work","/opt/ffbuild"),"direct work/prefix unexpectedly mounted")
+    need(set(found)==set(keys) and len(set(found.values()))==len(found),"direct guest mount coverage")
+    return found
+
+
+def copyout_identity(work,env):
+    stage.no_symlink_chain(work)
+    need(work.is_absolute() and work.resolve(strict=True)==work,"direct copyout root alias")
+    rows={}
+    for name,cap in FILES.items():
+        path=work/name;stage.no_symlink_chain(path.parent)
+        need(path.resolve(strict=True)==path,"direct copyout source alias")
+        rows[name]=whole.file_identity(path,cap)
+    need(all(row["bytes"]>0 for row in rows.values()),"direct output empty member")
+    return {"identity":handoff.expected_identity(env,whole=True),"image":env["RILLFRAME_FRESH_PREFIX_IMAGE_ID"],"members":rows}
+
+
+def validate_copyout(value,ident,image):
+    need(type(value) is dict and set(value)=={"identity","image","members"} and value["identity"]==ident and value["image"]==image,"direct output identity")
+    rows=value["members"];need(type(rows) is dict and set(rows)==set(FILES),"direct output member set")
+    for name,row in rows.items():
+        need(type(row) is dict and set(row)=={"bytes","sha256"} and type(row["bytes"]) is int and 0<row["bytes"]<=FILES[name]
+             and whole.SHA.fullmatch(row["sha256"]),"direct output member bound")
+    return rows
+
+
+def phase(label):
+    need(label in ("retained_acquisition","retained_reconstruction","cargo_metadata","runtime_build","runtime_posttest","copyout"),"fixed direct phase")
+    print("RF_WHOLE_DIRECT_PHASE "+label,file=sys.stderr,flush=True)
+
+
+def validate_materialization(m,doc):
+    need(set(m)=={"schema","plan_sha256","producer_tree","git","wraps","vendor","adapter_receipt_sha256","actual_guest_material_observed","actual_guest_binding_verified","prefix_ready_verified","cargo_vendor_validated","build_executed","source_complete","release_authorized"}
+         and m["schema"]=="direct-media-guest-material-observation-v2" and m["plan_sha256"]==doc["plan_sha256"]
+         and m["producer_tree"]==doc["producer"]["tree"] and m["actual_guest_material_observed"] is True
+         and all(m[k] is False for k in ("actual_guest_binding_verified","prefix_ready_verified","cargo_vendor_validated","build_executed","source_complete","release_authorized")),"direct materialization shape/scope")
+    need(len(m["git"])==len(profile.GIT),"direct Git observation count")
+    for row,pin in zip(m["git"],profile.GIT,strict=True):
+        need(set(row)=={"role","commit","tree","index_sha256","authentic_index_reconstructed"} and row["role"]==pin.role and row["commit"]==pin.commit and row["tree"]==pin.tree and row["authentic_index_reconstructed"] is True and whole.SHA.fullmatch(row["index_sha256"]),"direct Git observation")
+    parts={p["partition"]:p for p in doc["partitions"]};need(tuple(parts)==profile.PARTITIONS,"direct observed partition order")
+    v=parts[profile.VENDOR_PARTITION];handoff.validate_vendor_receipt(v)
+    need(m["wraps"]=={"assets_sha256":whole.sha(whole.canonical(parts[profile.ARCHIVE_PARTITION]["assets"])),"cppwinrt_extracted":True,"mujs_cache_verified":True},"direct wraps observation")
+    vendor=m["vendor"]
+    need(set(vendor)=={"crate_count","vendor_checksum_manifests_sha256","archive_inventory_sha256","vendor_inventory_policy","vendor_chunks","vendor_extracted","cargo_validated"}
+         and vendor["crate_count"]==255 and whole.SHA.fullmatch(vendor["vendor_checksum_manifests_sha256"])
+         and vendor["archive_inventory_sha256"]==v["crate_inventory_sha256"] and vendor["vendor_inventory_policy"]==review.VENDOR_POLICY
+         and vendor["vendor_chunks"]==v["chunks"] and vendor["vendor_extracted"] is True and vendor["cargo_validated"] is False,"direct vendor observation")
+    need(m["adapter_receipt_sha256"]==doc["adapter"]["adapter-receipt.json"]["sha256"],"direct adapter observation")
+
+
+def concrete_toolchain(env, cwd):
+    # Resolve the image's existing toolchain without installing anything.
+    # The base Dockerfile adds this target and cross linker/ar configuration.
+    config=tomllib.loads(review.read_exact_owned(Path("/opt/cargo/config.toml"),64*1024).decode("utf-8"))
+    linux=config.get("target",{}).get("x86_64-pc-windows-gnu",{})
+    need(linux=={"linker":env["CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER"],"ar":env["CARGO_TARGET_X86_64_PC_WINDOWS_GNU_AR"]},"fresh image cross Cargo config differs")
+    for name in linux.values():
+        need(shutil.which(name,path=env["PATH"]) is not None,"fresh image cross Rust linker/ar missing")
+    rustup=shutil.which("rustup",path=env["PATH"]);need(rustup is not None,"fresh image rustup missing")
+    found={}
+    for name in ("cargo","rustc"):
+        raw=subprocess.check_output([rustup,"which",name],cwd=cwd,env=env,timeout=15)
+        need(len(raw)<=8192,"Rust tool path bound");p=Path(raw.decode().strip())
+        need(p.is_absolute() and p.is_relative_to(Path("/opt/rustup/toolchains")) and p.name==name and p.is_file() and p.resolve(strict=True)==p and os.access(p,os.X_OK),"fresh image concrete Rust tool")
+        found[name]=p
+    need(found["cargo"].parent==found["rustc"].parent,"inconsistent fresh Rust toolchain")
+    raw=subprocess.check_output([rustup,"target","list","--installed"],cwd=cwd,env=env,timeout=15)
+    need(len(raw)<=8192 and b"x86_64-pc-windows-gnu" in raw.splitlines(),"fresh image Windows Rust target missing")
+    return found
+
+
+def guest(digest):
+    need(os.name=="posix" and os.getpid()==1 and os.getuid()==0 and not CREDENTIALS.intersection(os.environ)
+         and sorted(p.name for p in Path("/sys/class/net").iterdir())==["lo"],"direct guest namespace")
+    env=os.environ;ident=handoff.expected_identity(env,whole=True);image=env["RILLFRAME_FRESH_PREFIX_IMAGE_ID"]
+    need(whole.IMAGE.fullmatch(image),"direct guest image")
+    raw=review.read_exact_owned(Path("/stage/evidence/input.json"),driver.EVIDENCE_CAP);need(whole.sha(raw)==digest,"direct guest input digest")
+    doc=driver.strict(raw,driver.EVIDENCE_CAP);need(set(doc)=={"identity","image","plan_sha256","partitions","producer","adapter","root_keys"} and doc["identity"]==ident and doc["image"]==image,"direct guest input shape")
+    paths={p:Path(p) for p in TARGETS};deadline=time.monotonic()+8400
+    with held_inputs(paths,deadline) as (keys,verify):
+        need(keys==doc["root_keys"],"direct guest physical identity");mounts=guest_mounts(keys)
+        driver.exact_small_tree(Path("/stage/adapter"),doc["adapter"])
+        root=WORK.parent;root.mkdir(exist_ok=True);need(not any(root.iterdir()) and root.resolve(strict=True)==root,"direct work already used")
+        (root/"home").mkdir();scratch=root/"scratch";output=root/"scratch-out";scratch.mkdir();output.mkdir()
+        r=stage.Runner(scratch,output)
+        retained=handoff.Retained(ident,tuple(Path("/stage/direct")/n for n in profile.PARTITIONS),tuple(doc["partitions"]),doc["plan_sha256"])
+        phase("retained_reconstruction");driver.reconstruct_producer(Path("/stage/producer"),doc["producer"],ident,WORK,r)
+        observed=handoff.assemble_guest_material(retained,ident,doc["producer"]["tree"],r,whole=True)
+        validate_materialization(observed,doc)
+        verify();need(guest_mounts(keys)==mounts,"direct readonly mounts changed")
+        _,lock=handoff.verify_retained(retained,ident,whole=True)
+        phase("cargo_metadata");tools=concrete_toolchain(dict(env),WORK/"work/mpv/subrandr")
+        cargo=driver.cargo_metadata(r,True,lock,whole_tool=tools["cargo"])
+        need(cargo["metadata_verified"] is True and cargo["lock_unchanged"] is True,"direct Cargo metadata")
+        whole.prefix_inventory(Path("/opt/ffbuild"),WORK/"prefix-before.json")
+        # Real compiler uses the verified image's original env (not the older
+        # proof Runner's tiny command env) and the generated isolated Cargo home.
+        build_env={**env,"PATH":str(tools["cargo"].parent)+":"+env["PATH"],"RUSTC":str(tools["rustc"])}
+        phase("runtime_build")
+        with (root/"runtime-build.log").open("xb") as log:
+            proc=subprocess.Popen(["/bin/bash","/stage/adapter/producer/build-offline.sh"],cwd=WORK,env=build_env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+            unexpected_live=True
+            try:
+                while not driver.process.leader_exited(proc.pid):
+                    need(time.monotonic()<deadline and shutil.disk_usage(root).free>=2*whole.GIB and log.tell()<=512*1024**2,"direct runtime resource floor")
+                    time.sleep(5)
+                # Wine servers may outlive the shell; give only the owned
+                # private-prefix server a bounded drain before hashing output.
+                server=shutil.which("wineserver",path=build_env["PATH"])
+                if server is not None:
+                    subprocess.run([server,"-w"],env=build_env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,timeout=30,check=True)
+                unexpected_live=bool(driver.process.other_live_guest_processes())
+            finally:
+                driver.process.drain_owned_group(proc)
+            print("RF_WHOLE_DIRECT_EXIT "+str(proc.returncode),file=sys.stderr,flush=True)
+            need(proc.returncode==0 and log.tell()<=512*1024**2 and not unexpected_live and not driver.process.other_live_guest_processes(),"direct runtime compile/tests/drain failed")
+        phase("runtime_posttest");whole.prefix_inventory(Path("/opt/ffbuild"),WORK/"prefix-after.json")
+        # Bind actual source material and runtime outcome prior to container exit.
+        verify();need(guest_mounts(keys)==mounts and review.read_exact_owned(Path("/stage/evidence/input.json"),driver.EVIDENCE_CAP)==raw,"direct guest inputs changed")
+        handoff.verify_retained(retained,ident,whole=True)
+        driver.exact_small_tree(Path("/stage/adapter"),doc["adapter"])
+        result={"copyout":copyout_identity(WORK,env),"materialization":observed,"cargo_metadata":cargo,"input_sha256":digest}
+        sys.stdout.buffer.write(whole.canonical(result));sys.stdout.buffer.flush()
+
+
+def run(work,temp,top,image):
+    """Explicit same-run caller only; no workflow or public artifact path."""
+    env=direct_env(os.environ,image);ident=handoff.expected_identity(os.environ,whole=True)
+    need(os.name=="posix" and whole.hosted(os.environ)==(work,temp) and top.is_relative_to(temp)
+         and top.resolve(strict=True)==top and shutil.disk_usage(temp).free>=10*whole.GIB,"whole direct hosted scratch")
+    image_info=json.loads(whole.cmd(["docker","image","inspect",image],capture=True))
+    need(len(image_info)==1 and image_info[0]["Id"]==image and image_info[0]["Architecture"]=="amd64" and image_info[0]["Os"]=="linux","whole direct actual image")
+    image_env=env_map(image_info[0]["Config"]["Env"])
+    phase("retained_acquisition")
+    with handoff.acquire_and_retain(work,temp,ident,whole=True) as retained:
+        local=top/"direct-runtime";local.mkdir();scratch=local/"scratch";output=local/"scratch-out";scratch.mkdir();output.mkdir()
+        r=stage.Runner(scratch,output);prod=local/"producer";producer=driver.producer_stage(work,prod,ident,r)
+        derived=local/"adapter";out,_=handoff.derive_adapter_from_retained(retained,ident,whole=True);adapter=driver.put_tree(derived,out)
+        evidence=local/"evidence";evidence.mkdir()
+        paths={**{"/stage/direct/"+n:p for n,p in zip(profile.PARTITIONS,retained.roots,strict=True)},"/stage/adapter":derived,"/stage/producer":prod,"/stage/evidence":evidence}
+        with held_inputs(paths,time.monotonic()+9000) as (keys,verify):
+            doc={"identity":ident,"image":image,"plan_sha256":retained.plan_sha256,"partitions":list(retained.partitions),"producer":producer,"adapter":adapter,"root_keys":keys}
+            raw=whole.canonical(doc);need(len(raw)<=driver.EVIDENCE_CAP,"direct guest input cap");digest=whole.sha(raw);review.write_new(evidence/"input.json",raw)
+            flags=[v for k,val in env.items() for v in ("-e",f"{k}={val}")]
+            mounts=[v for k,p in paths.items() for v in ("--mount",host.bind(p,k))]
+            args=["docker","create","--pull","never","--platform","linux/amd64","--network","none","--cap-drop","ALL","--security-opt","no-new-privileges","--log-driver","none","--ipc","private","--user","0:0","--pids-limit","1024","--workdir","/",*flags,*mounts,"--entrypoint","/usr/bin/python3",image,"-B",ENTRY,"guest",digest]
+            cid=whole.cmd(args,capture=True).decode().strip();need(re.fullmatch("[0-9a-f]{64}",cid),"owned direct runtime container")
+            copy=local/"verified-output";copy.mkdir()
+            try:
+                info=json.loads(whole.cmd(["docker","inspect",cid],capture=True));need(len(info)==1,"direct inspect cardinality")
+                inspect_boundary(info[0],cid,image,paths,env,digest,image_env);verify()
+                raw_result=whole.cmd(["docker","start","-a",cid],capture=True,timeout=8700);need(len(raw_result)<=driver.EVIDENCE_CAP,"direct result bound")
+                result=driver.strict(raw_result,driver.EVIDENCE_CAP);need(set(result)=={"copyout","materialization","cargo_metadata","input_sha256"} and result["input_sha256"]==digest,"direct result identity")
+                observed=result["materialization"];validate_materialization(observed,doc)
+                cargo=result["cargo_metadata"];need(cargo["metadata_verified"] is True and cargo["status"]=="PASS" and cargo["lock_unchanged"] is True and whole.SHA.fullmatch(cargo["cargo_sha256"]) and whole.SHA.fullmatch(cargo["rustc_sha256"]),"direct Cargo metadata receipt")
+                state=json.loads(whole.cmd(["docker","inspect",cid],capture=True))[0]["State"];need(not state["Running"] and state["ExitCode"]==0,"direct guest exit")
+                phase("copyout");rows=validate_copyout(result["copyout"],ident,image)
+                for name,row in rows.items():
+                    dst=copy/name;dst.parent.mkdir(parents=True,exist_ok=True);stage.no_symlink_chain(dst.parent)
+                    whole.cmd(["docker","cp",cid+":"+str(WORK/name),str(dst)],timeout=180)
+                    need(whole.file_identity(dst,FILES[name])==row,"direct copyout bytes changed")
+            finally:whole.cmd(["docker","rm","-f",cid])
+            verify();need(review.read_exact_owned(evidence/"input.json",driver.EVIDENCE_CAP)==raw,"direct host input changed")
+            driver.exact_small_tree(derived,adapter);need(whole.sha(manifest.capture(str(prod),ident["revision"]))==producer["manifest_sha256"],"direct producer snapshot changed")
+            receipt={"schema":"whole-direct-runtime-local-v1","identity":ident,"image":image,"input_sha256":digest,"plan_sha256":retained.plan_sha256,
+                     "partitions":list(retained.partitions),"materialization":observed,"cargo_metadata":result["cargo_metadata"],"copyout":rows,"runtime_build_network_none":True,
+                     "readonly_host_inputs":True,"source_acquisition_network_isolated":False,"source_complete":False,"actual_link_closure_verified":False,
+                     "source_correspondence_verified":False,"notice_policy_approved":False,"relink_verified":False,
+                     "release_authorized":False,"raw_material_uploaded":False}
+    return copy,receipt
+
+
+if __name__=="__main__":
+    # No host CLI; only the fixed actual guest entry may execute this module.
+    if sys.argv[1:2]==["guest"] and len(sys.argv)==3 and whole.SHA.fullmatch(sys.argv[2]):guest(sys.argv[2])
+    else:raise SystemExit("unsupported whole direct runtime operation")
