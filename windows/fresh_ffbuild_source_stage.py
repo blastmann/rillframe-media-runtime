@@ -370,6 +370,7 @@ def verify_tar(stream,raw_manifest,manifest_sha,*,deadline=None,cap=RAW_CAP):
 
 
 def source_group(tmp,output,cwd,identity):
+    import fresh_libiconv_index as iconv_index
     r=Runner(tmp,output);stage=r.scratch/"stage";stage.mkdir();stage.chmod(0o755)
     commit=identity["producer_revision"]
     need(r.run(GIT+["rev-parse","HEAD"],cwd).strip().decode()==commit,"producer revision mismatch")
@@ -379,14 +380,14 @@ def source_group(tmp,output,cwd,identity):
         recipe=cwd/"windows"/local
         need(recipe.is_file() and not recipe.is_symlink() and sha_file(recipe)==component["recipe_sha256"],"exact recipe changed")
         shutil.copyfile(recipe,stage/component["staged_recipe"])
-    for name in ("fresh_ffbuild_source_stage.py","staged_source_manifest.py"):
+    for name in ("fresh_ffbuild_source_stage.py","staged_source_manifest.py","fresh_libiconv_index.py"):
         shutil.copyfile(cwd/"windows"/name,stage/"tools"/name)
     prep=[prepare(r,spec) for spec in PROFILE]
     nested_preflight(prep[1][2],"gnulib")
     need(sum(len(item[2]) for item in prep)<=BLOB_CAP,"aggregate rows")
     total=sum(sum(item[3][oid] for _,_,oid in item[2]) for item in prep)
     need(total<=RAW_CAP,"aggregate tracked bytes")
-    receipts=[]
+    receipts=[];commit_metadata=None
     for spec,(repo,reference,rows,sizes) in zip(PROFILE,prep,strict=True):
         name,original,canonical,ref,tree,dest=spec
         query=r.scratch/"oids";query.write_bytes(("\n".join(oid for _,_,oid in rows)+"\n").encode())
@@ -396,7 +397,13 @@ def source_group(tmp,output,cwd,identity):
         need(size(r.scratch)+size(output)+payload<=SCRATCH_CAP,"predicted materialization scratch bound")
         with spool.open("rb") as stream:
             files=materialize_stream(stream,rows,sizes,stage/dest,cap=RAW_CAP,check=lambda:need(time.monotonic()<r.deadline,"stage deadline"))
-        spool.unlink();shutil.rmtree(repo);r.check()
+        spool.unlink()
+        if name=="libiconv":
+            body,shallow,commit_metadata=iconv_index.capture_metadata(r,repo,ref,tree)
+            (output/"libiconv.commit-body").write_bytes(body)
+            (output/"libiconv.shallow").write_bytes(shallow)
+            (output/"libiconv-commit-metadata.json").write_bytes(manifest.canonical_json(commit_metadata))
+        shutil.rmtree(repo);r.check()
         receipts.append({"name":name,"reference":reference,"commit":ref,"tree":tree,"destination":dest,
                          "tracked_blob_count":len(rows),"tracked_bytes":payload,"files":files})
     raw=manifest.capture(str(stage),commit,deadline=r.deadline);need(len(raw)<=32*1024**2,"staged manifest bound")
@@ -418,13 +425,14 @@ def source_group(tmp,output,cwd,identity):
     verify=manifest.verify(str(stage),str(mf),digest)
     (output/"stage-verification.json").write_bytes(manifest.canonical_json(verify))
     evidence={f.name:{"sha256":sha_file(f),"bytes":f.stat().st_size} for f in sorted(output.iterdir())}
-    receipt=make_receipt(identity,digest,total,evidence)
+    need(commit_metadata is not None,"Actual libiconv Git metadata absent")
+    receipt=make_receipt(identity,digest,total,evidence,commit_metadata)
     (output/"receipt.json").write_bytes(manifest.canonical_json(receipt))
     need(size(output)<=ART_CAP,"aggregate artifact cap");r.check()
     return receipt
 
 
-def make_receipt(identity,stage_digest,tracked_bytes,evidence):
+def make_receipt(identity,stage_digest,tracked_bytes,evidence,commit_metadata):
     need(type(identity) is dict and set(identity)=={"producer_revision","producer_ref","candidate_version","run_id","run_attempt","source_stage_artifact_name"},"Invalid identity fields")
     version,revision,run=identity["candidate_version"],identity["producer_revision"],identity["run_id"]
     need(type(version) is str and VERSION.fullmatch(version) and type(revision) is str and re.fullmatch("[0-9a-f]{40}",revision)
@@ -432,10 +440,21 @@ def make_receipt(identity,stage_digest,tracked_bytes,evidence):
          and identity["producer_ref"]==PRODUCER_REF
          and identity["source_stage_artifact_name"]==f"rillframe-media-windows-source-stage-{version}-{revision}","Invalid candidate identity")
     need(type(tracked_bytes) is int and 0<tracked_bytes<=RAW_CAP and re.fullmatch("[0-9a-f]{64}",stage_digest),"Invalid staged source totals")
-    need(set(evidence)=={"staged.json","full-git-trees.json","staged-tree.tar.gz","stage-verification.json","archive-verification.json"},"Unexpected stage evidence set")
+    need(set(evidence)=={"staged.json","full-git-trees.json","staged-tree.tar.gz","stage-verification.json","archive-verification.json","libiconv.commit-body","libiconv.shallow","libiconv-commit-metadata.json"},"Unexpected stage evidence set")
     need(all(type(row) is dict and set(row)=={"bytes","sha256"} and type(row["bytes"]) is int and 0<row["bytes"]<=ART_CAP and re.fullmatch("[0-9a-f]{64}",row["sha256"]) for row in evidence.values()),"Invalid staged evidence identity")
     need(evidence["staged.json"]["sha256"]==stage_digest and sum(row["bytes"] for row in evidence.values())<ART_CAP,"Stage evidence digest/cap")
-    return {"schema":"rillframe-windows-fresh-source-group-v1",**identity,
+    need(type(commit_metadata) is dict and set(commit_metadata)=={"schema","commit_object","shallow_boundary","metadata_from_same_fetch","original_commit_body_reconstructed","index_reconstructed","release_authorized"}
+         and commit_metadata["schema"]=="fresh-libiconv-commit-metadata-v1"
+         and commit_metadata["commit_object"]["commit"]==PROFILE[1][3] and commit_metadata["commit_object"]["tree"]==PROFILE[1][4]
+         and commit_metadata["original_commit_body_reconstructed"] is False
+         and commit_metadata["metadata_from_same_fetch"] is True and commit_metadata["index_reconstructed"] is False
+         and commit_metadata["release_authorized"] is False,"Libiconv metadata claim mismatch")
+    need(evidence["libiconv.commit-body"]=={"bytes":commit_metadata["commit_object"]["body_bytes"],"sha256":commit_metadata["commit_object"]["body_sha256"]}
+         and evidence["libiconv.shallow"]=={"bytes":commit_metadata["shallow_boundary"]["shallow_file_bytes"],"sha256":commit_metadata["shallow_boundary"]["shallow_file_sha256"]}
+         and evidence["libiconv-commit-metadata.json"]=={"bytes":len(manifest.canonical_json(commit_metadata)),"sha256":hashlib.sha256(manifest.canonical_json(commit_metadata)).hexdigest()},
+         "Raw Git metadata/material binding mismatch")
+    return {"schema":"rillframe-windows-fresh-source-group-v2",**identity,
+            "libiconv_commit_metadata":commit_metadata,
             "upstream_recipe_revision":UPSTREAM_RECIPE_REVISION,"components":list(COMPONENTS),
             "source_repository_count":len(PROFILE),"tracked_blob_bytes":tracked_bytes,
             "stage_manifest_sha256":stage_digest,"files":evidence,

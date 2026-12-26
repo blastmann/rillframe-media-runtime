@@ -449,10 +449,19 @@ For a future same-job offline component builder, prepare_group returns the
 verified receipt and materializes the original-mode stage and its external
 manifest in caller-owned scratch. The builder must independently inspect and
 enforce a read-only guest bind plus network isolation and reverify the stage
-before/after; no mount or build verification is claimed here. The source
-artifact does NOT include original libiconv commit-body/shallow bytes required
-for its authentic Git/index bootstrap. A future source-stage acquisition must
-capture those exact public bytes during the same Git fetch and verify the Git
-object/tree and real shallow boundary before reconstructing any index. No
+before/after; no mount or build verification is claimed here. The source artifact v2 includes original libiconv commit-body/shallow bytes
+captured directly from the same actual depth-one Git fetch. The consumer
+verifies their pinned Git object/tree and parent list, reconstructs authentic
+objects, detached HEAD and the tracked index on a separate owned local copy,
+runs only local Git plumbing and diff checks with all external protocols,
+hooks, templates, global config and textconv disabled, and independently
+reverifies the original stage. No .git metadata is added to the immutable
+input tree. This local proof does not establish a network-isolated guest or
+any build; its temporary index copy is discarded after the proof. No
 invented Git metadata, previous-run proof artifact or historical digest may
-substitute for that input.
+substitute for the original same-fetch input. A future offline zlib build
+must verify the exact stage, toolchain and recipe before actual configure/
+make/install/postprocess; libiconv additionally needs this authentic index,
+then original autogen and verified generated inputs inside a pinned,
+network-none read-only-stage guest. Both must record fresh output identities
+and actual material use before replacing any opaque FFBuild inputs.

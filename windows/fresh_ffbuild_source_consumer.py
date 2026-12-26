@@ -17,11 +17,12 @@ import urllib.parse
 import urllib.request
 import zipfile
 import fresh_ffbuild_source_stage as stage
+import fresh_libiconv_index as iconv_index
 
 REPO_ID=1493325198
 API="https://api.github.com/repos/"+stage.REPOSITORY+"/actions/"
 ZIP_CAP=stage.ART_CAP+64*1024
-NAMES={"receipt.json","staged.json","full-git-trees.json","staged-tree.tar.gz","stage-verification.json","archive-verification.json"}
+NAMES={"receipt.json","staged.json","full-git-trees.json","staged-tree.tar.gz","stage-verification.json","archive-verification.json","libiconv.commit-body","libiconv.shallow","libiconv-commit-metadata.json"}
 
 def need(ok,msg):stage.need(ok,msg)
 def sha(b):return hashlib.sha256(b).hexdigest()
@@ -107,9 +108,10 @@ def unzip(raw,pin):
         need(sum(r.file_size for r in rows)<=stage.ART_CAP,"ZIP uncompressed cap")
         for r in rows:
             mode=r.external_attr>>16
+            cap=stage.ART_CAP if r.filename=="staged-tree.tar.gz" else (64*1024 if r.filename in {"libiconv.commit-body","libiconv-commit-metadata.json"} else 41 if r.filename=="libiconv.shallow" else 32*1024**2)
             need(r.orig_filename==r.filename and r.compress_type in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED)
                  and not r.is_dir() and not r.flag_bits&1 and stat.S_IFMT(mode) in (0,stat.S_IFREG)
-                 and 0<r.file_size<= (stage.ART_CAP if r.filename=="staged-tree.tar.gz" else 32*1024**2),"ZIP member type/size")
+                 and 0<r.file_size<=cap,"ZIP member type/size")
             with z.open(r) as f:b=f.read(r.file_size+1)
             need(len(b)==r.file_size,"ZIP member size mismatch")
             out[r.filename]=b
@@ -151,7 +153,7 @@ def source_index(raw,m,cwd):
         tracked+=total;need(tracked<=stage.RAW_CAP and rows_count<=stage.BLOB_CAP,"Aggregate source bound")
     need(set(git_blobs)=={n for n in expected if n.startswith("sources/")},"Unlisted source files")
     recipes={c["staged_recipe"]:c["recipe_sha256"] for c in stage.COMPONENTS}
-    tools={"tools/"+n:stage.sha_file(cwd/"windows"/n) for n in ("fresh_ffbuild_source_stage.py","staged_source_manifest.py")}
+    tools={"tools/"+n:stage.sha_file(cwd/"windows"/n) for n in ("fresh_ffbuild_source_stage.py","staged_source_manifest.py","fresh_libiconv_index.py")}
     need(set(expected)==set(git_blobs)|set(recipes)|set(tools),"Extra non-source stage files")
     dirs={e["path"] for e in m["entries"] if e["kind"]=="directory"}
     implied={str(parent) for n in expected for parent in PurePosixPath(n).parents if str(parent)!="."}
@@ -165,12 +167,15 @@ def verify_group(files,ident,pin,cwd,deadline):
     need(m["recipe_revision"]==ident["producer_revision"],"Stage producer revision mismatch")
     git_blobs,tracked=source_index(files["full-git-trees.json"],m,cwd)
     evidence={n:{"bytes":len(b),"sha256":sha(b)} for n,b in files.items() if n!="receipt.json"}
-    expected=stage.make_receipt(ident,pin["manifest_sha256"],tracked,evidence)
+    _,_,_,commit,tree,_=stage.PROFILE[1]
+    metadata=iconv_index.metadata(files["libiconv.commit-body"],files["libiconv.shallow"],commit,tree)
+    need(stage.manifest.canonical_json(metadata)==files["libiconv-commit-metadata.json"],"Same-fetch original Git metadata mismatch")
+    expected=stage.make_receipt(ident,pin["manifest_sha256"],tracked,evidence,metadata)
     need(stage.manifest.canonical_json(expected)==files["receipt.json"],"Stage receipt identity/claim mismatch")
     with gzip.GzipFile(fileobj=io.BytesIO(files["staged-tree.tar.gz"])) as stream:
         check=stage.verify_tar(stream,files["staged.json"],pin["manifest_sha256"],deadline=deadline)
     need(stage.manifest.canonical_json(check)==files["archive-verification.json"],"Producer archive verifier receipt mismatch")
-    return m,git_blobs,check
+    return m,git_blobs,check,metadata
 
 def materialize(archive,m,git_blobs,dest,deadline):
     """Second pass on already authenticated ZIP bytes. Never tar.extract."""
@@ -216,11 +221,27 @@ def materialize(archive,m,git_blobs,dest,deadline):
 
 def prepare_group(raw,ident,pin,cwd,work):
     files=unzip(raw,pin);deadline=time.monotonic()+300
-    m,blobs,archive=verify_group(files,ident,pin,cwd,deadline)
+    m,blobs,archive,metadata=verify_group(files,ident,pin,cwd,deadline)
     materialize(files["staged-tree.tar.gz"],m,blobs,work/"stage",deadline)
     manifest_path=work/"staged.json";manifest_path.write_bytes(files["staged.json"])
     verified=stage.manifest.verify(str(work/"stage"),str(manifest_path),pin["manifest_sha256"])
     need(stage.manifest.canonical_json(verified)==files["stage-verification.json"],"Materialized stage and producer witness differ")
+    # Reconstruct authentic Git objects/index only on a second owned copy.
+    # The verified materialized stage is never modified. Local Git protocols,
+    # hooks, templates, global configuration and external diff are disabled;
+    # no source code or generator executes and no network namespace claim.
+    index_copy=work/"iconv-index-copy";scratch=work/"index-scratch";out=work/"index-output"
+    scratch.mkdir();out.mkdir()
+    shutil.copytree(work/"stage/sources/iconv",index_copy,symlinks=True)
+    runner=stage.Runner(scratch,out)
+    records=load(files["full-git-trees.json"])["repositories"]
+    _,_,_,commit,tree,_=stage.PROFILE[1]
+    index_receipt=iconv_index.reconstruct(runner,index_copy,records[1]["files"],files["libiconv.commit-body"],files["libiconv.shallow"],commit,tree)
+    git=Path(shutil.which("git",path=runner.env["PATH"])).resolve(strict=True)
+    index_receipt["git_tool_sha256"]=stage.sha_file(git)
+    index_receipt["git_version"]=runner.run(iconv_index.LOCAL_GIT+["--version"],index_copy).strip().decode()
+    post=stage.manifest.verify(str(work/"stage"),str(manifest_path),pin["manifest_sha256"])
+    need(stage.manifest.canonical_json(post)==files["stage-verification.json"],"Immutable source stage changed after local index proof")
     # The original mode bits remain manifest-bound. A future same-job isolated
     # build must mount this path READ ONLY and reverify before/after; chmod is
     # not a container boundary. No build is performed in this consumer.
@@ -228,11 +249,12 @@ def prepare_group(raw,ident,pin,cwd,work):
             "source_artifact_id":pin["id"],"source_artifact_sha256":pin["digest"],"stage_manifest_sha256":pin["manifest_sha256"],
             "producer_receipt_sha256":sha(files["receipt.json"]),
             "archive_entries_verified":archive["verified_entry_count"],"git_blob_count_verified":len(blobs),
-            "status":"SOURCE_STAGE_INTAKE_VERIFIED_NOT_BUILT",
+            "status":"SOURCE_STAGE_AND_LOCAL_INDEX_VERIFIED_NOT_BUILT",
             "source_zip_bytes_verified":True,"source_group_materialized_verified":True,
             "readonly_guest_mount_verified":False,"same_run_build_consumed":False,
-            "libiconv_original_commit_body_and_shallow_available":False,
-            "libiconv_authentic_index_ready":False,
+            "libiconv_original_commit_body_and_shallow_available":True,
+            "libiconv_authentic_index_reconstruction_verified":True,"libiconv_commit_metadata":metadata,"libiconv_index":index_receipt,
+            "source_stage_unchanged_after_index":True,
             "all_required_inputs_verified":False,"source_assembly_verified":False,"opaque_ffbuild_inputs_replaced":False,
             "actual_complete_toolchain_source_verified":False,"actual_link_closure_verified":False,
             "notice_completeness_verified":False,"relink_verified":False,"release_authorized":False}
