@@ -539,7 +539,7 @@ def bind_direct_input(root, direct_receipt, runtime, run, expected):
 
 def graph_stage(root, up, sources, recipes, base_path, work, original,
                 generated_sha, acquisition_sha, prefix_shas, env, image, expected, runtime_roots,
-                upstream_recipe_archive, upstream_tree, producer_recipe_archive, producer_tree, *, direct_runtime_receipt=None):
+                upstream_recipe_archive, upstream_tree, producer_recipe_archive, producer_tree, *, direct_runtime_receipt=None, stage_observation=None):
     """Run on the host before source-cache scratch disappears; verify both parts."""
     run = same_run(env, image)
     runtime_root = root / "runtime"
@@ -619,11 +619,42 @@ def graph_stage(root, up, sources, recipes, base_path, work, original,
                         ("prefix-before.json", work / "prefix-before.json"),
                         ("prefix-after.json", work / "prefix-after.json")):
         stage.add("prefix-inventory/" + label, path, prefix_shas[label])
+    observation_sha=None
+    if stage_observation is not None:
+        from whole_stage_observer import CONTEXT,verify_context,collect_receipts,review_observation
+        import whole_stage_provenance as provenance
+        need(direct_sha is not None,"stage observation requires actual direct runtime")
+        evidence_root,summary=stage_observation
+        context=provenance.load(evidence_root/"context.json");plan=provenance.load(evidence_root/"stage-plan.json")
+        collection=provenance.load(evidence_root/"collection.json");resolution=provenance.load(evidence_root/"resolution.json")
+        frozen=provenance.load(evidence_root/"summary.json")
+        need(frozen==summary and summary["runtime_binary_sha256"]==runtime_binary_sha and summary["fresh_local_image_id"]==image
+             and all(summary[k]==v for k,v in run.items()) and all(summary[k] is False for k in provenance.NEGATIVE)
+             and summary["raw_bytes_uploaded"] is False and summary["context_sha256"]==provenance.canonical_sha(context)
+             and summary["collection_sha256"]==provenance.canonical_sha(collection) and summary["resolution_sha256"]==provenance.canonical_sha(resolution)
+             and summary["link_material_receipt_sha256"]==runtime["link_material_receipt_sha256"]
+             and all(summary[k]==prefix_shas[n] for k,n in (("base_prefix_sha256","base-prefix.json"),("before_runtime_prefix_sha256","prefix-before.json"),("after_runtime_prefix_sha256","prefix-after.json"))),"local observer summary binding")
+        verify_context(up,context)
+        receipts,observed=collect_receipts(evidence_root/"receipts",plan,context)
+        need(observed==collection,"local observed stage collection changed")
+        checked_summary,checked_resolution=review_observation(plan,receipts,context,observed,image,runtime_binary_sha,
+             whole.read(runtime_root/"out/build/link-material-preservation.json"),whole.read(base_path),
+             whole.read(work/"prefix-before.json"),whole.read(work/"prefix-after.json"))
+        need(checked_summary==summary and checked_resolution==resolution,"local observed resolution changed")
+        stage.add("stage-observer/instrumented.Dockerfile",up/"Dockerfile.rillframe-observed",summary["instrumented_graph_sha256"])
+        for name,value in (("context.json",context),("stage-plan.json",plan),("collection.json",collection),("resolution.json",resolution),("summary.json",summary)):
+            stage.add("stage-observer/"+name,evidence_root/name,provenance.canonical_sha(value))
+        for name,row in context["members"].items():
+            stage.add("stage-observer/context/"+name,up/CONTEXT/name,row["sha256"],row["bytes"])
+        for name,row in collection["stage_receipt_members"].items():
+            stage.add("stage-observer/receipts/"+name,evidence_root/"receipts"/name,row["sha256"],row["bytes"])
+        observation_sha=provenance.canonical_sha(summary)
     graph = stage.receipt(FINAL_RECEIPT, {
         "schema": SCHEMA, "part": "graph", **run, **NEGATIVE,
         "runtime_binary_sha256": runtime_binary_sha,
         "runtime_stage_sha256": file_identity(runtime_root / RUNTIME_RECEIPT)["sha256"],
         "direct_input_stage_sha256":direct_sha,
+        **({"stage_observation_summary_sha256":observation_sha} if observation_sha is not None else {}),
         "selected_graph_source_archives": len(sources),
         "effective_graph_recipe_files": len(recipes),
         "upstream_recipe_commit": whole.COMMIT, "upstream_recipe_tree": upstream_tree,
@@ -692,10 +723,16 @@ def review_direct_stage(root, result, *, env=None):
          and result["member_bytes"]==total and result["direct_input_member_bytes"]==direct["member_bytes"]
          and result["runtime_members"]==summaries["runtime"]["members"] and result["graph_members"]==summaries["graph"]["members"],
          "offline review cross-stage binding")
+    observer_sha=graph.get("stage_observation_summary_sha256")
+    if observer_sha is not None:
+        observer_name="stage-observer/summary.json"
+        need(graph["members"][observer_name]["sha256"]==observer_sha,"offline review stage observer digest")
+    else:need(not any(name.startswith("stage-observer/") for name in graph["members"]),"unexpected stage observer members")
     need(whole.read(ordinary(root/"local-handoff.json"))==handoff_raw,"offline review handoff changed")
     return {"schema":"windows-whole-local-inventory-review-v1",**run,**NEGATIVE,
             "status":"OBSERVED_LOCAL_MEMBER_INVENTORIES_REVERIFIED",
             "local_handoff_sha256":whole.sha(handoff_raw),"parts":summaries,"member_bytes":total,
+            **({"stage_observation_summary_sha256":observer_sha} if observer_sha is not None else {}),
             "runtime_binary_sha256":runtime["runtime_binary_sha256"],
             "runtime_build_network_none":True,"bytes_uploaded":False,
             "runtime_direct_source_acquisition_network_isolated":False,"base_toolchain_full_source_verified":False}

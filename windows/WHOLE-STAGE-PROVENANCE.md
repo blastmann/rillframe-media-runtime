@@ -1,7 +1,7 @@
 # Whole dependency graph: observed install-delta ownership
 
-This is a **disconnected, source-only** observer for the existing single whole
-fresh-prefix graph. It does not change or invoke any current workflow. It
+This is an **opt-in, source-reviewed** observer for the existing single whole
+fresh-prefix graph. It does not dispatch workflows. It
 neither builds libraries separately nor marks any source, notice, link-closure,
 relink or distribution gate complete. No production/native run has used it.
 
@@ -25,7 +25,7 @@ otherwise unique or base-inherited candidates are downgraded until the
 actual scope is measured. Known disjoint literal tool destinations (e.g.
 `/usr/bin/glslc`) do not target the prefix.
 
-When separately integrating this observer into the pinned whole graph, mount
+In the explicit observed mode of the pinned whole graph, mount
 each exact descriptor, acquisition receipt and observer script read-only.
 Around the existing one execution of each pinned `run_stage.sh` (not a second
 build), call `before_stage()` with the actual stage destination prefix, the
@@ -41,7 +41,7 @@ install inventory. Copy each exact stage receipt via an explicit alias/ordinal
 path into a separate final-image receipt directory, not into the dependency
 prefix. Reject unknown/missing receipts. Preserve BuildKit network isolation,
 the original and separately validated transformed graph identities and the
-existing acquisition/compile boundaries. This integration is still NOT_RUN.
+existing acquisition/compile boundaries. The actual native integration remains NOT_RUN until the observed hosted candidate succeeds.
 
 `resolve()` uses the complete ordered descriptor set, actual delta receipts,
 the three frozen base/before-runtime/after-runtime prefix inventories, and the
@@ -61,8 +61,18 @@ return `unique_observed_stage_output`. Even this status is evidence of a
 same-run install delta, not proof of selected individual archive occurrences
 or complete corresponding source. Other material domains remain explicit
 unresolved rows. Preserve these receipts in the local handoff with the actual
-DLL, archives, artifacts and unmodified link-input map. No current producer or
-release caller consumes this module.
+DLL, archives, artifacts and unmodified link-input map. The fixed observed producer mode consumes it locally; no release caller consumes it.
+
+The same existing manual workflow now has an additional default-false Boolean
+`enable_stage_ownership_observation`, which requires `enable_direct_offline_local_review`
+and selects one fixed `run-direct-offline-observed-review` invocation. The
+ordinary and prior offline modes are unchanged. BuildKit executes exactly once
+using a distinct instrumented Dockerfile. A stopped owned image container
+provides preflight-checked receipt bytes; they and the exact observer context,
+resolution and original/instrumented graph remain in local Stage scratch.
+The single existing JSON artifact receives only bound digests/count/status,
+not the raw receipts or candidate assets. No release, rights or consumer lock
+authorization is added.
 
 ## Remaining engineering before a release review
 

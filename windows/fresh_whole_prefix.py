@@ -618,7 +618,7 @@ def hosted(e):
     return Path(e["GITHUB_WORKSPACE"]).resolve(strict=True),Path(e["RUNNER_TEMP"]).resolve(strict=True)
 
 
-def run(*, local_handoff_review=None, direct_offline_runtime=False):
+def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stages=False):
     # The default CLI/workflow calls run() without a hook. The explicit
     # reviewed offline CLI mode installs one fixed local scratch callback;
     # no workflow input can select arbitrary commands, hooks or publish paths.
@@ -626,6 +626,8 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False):
     # Direct local retention is reachable through an explicit Python hook
     # or the fixed, opt-in CLI mode, never a free-form environment selector.
     need(type(direct_offline_runtime) is bool,"direct runtime option must be explicit Boolean")
+    need(type(observe_stages) is bool and (not observe_stages or (direct_offline_runtime and local_handoff_review is not None)),
+         "observed whole-stage graph requires direct offline local review")
     e=os.environ;work,temp=hosted(e);clean=clean_env(e)
     need(shutil.which("docker") and shutil.which("git"),"hosted producer tooling")
     need(shutil.disk_usage(temp).free>=30*GIB,"whole-prefix scratch capacity insufficient")
@@ -691,15 +693,31 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False):
             validate_submodule_witness(name,m)
             sources.append({**m,"cache_archive":archive.name,**row})
         need(shutil.disk_usage(temp).free>=15*GIB,"insufficient scratch after source acquisition")
+        observer_context=None;observer_plan=None;observer_collection=None;observer_receipts=None;observer_summary=None
+        observer_bundle=None;graph_filename="Dockerfile"
+        if observe_stages:
+            from whole_stage_observer import prepare_context,verify_context
+            run_identity={"recipe_revision":e["GITHUB_SHA"],"run_id":int(e["GITHUB_RUN_ID"]),"run_attempt":1,"candidate_version":e["RILLFRAME_CANDIDATE_VERSION"]}
+            instrumented,observer_plan,observer_context=prepare_context(up,work,original,generated,recipe_records,sources,run_identity)
+            graph_filename="Dockerfile.rillframe-observed"
+            with (up/graph_filename).open("xb") as stream:stream.write(instrumented.encode("utf-8"))
+            need(file_identity(up/graph_filename,4*1024**2)["sha256"]==observer_context["instrumented_graph_sha256"],"instrumented graph identity")
+            verify_context(up,observer_context)
         iid=top/"image-id"
         cmd(["docker","buildx","build","--builder","default","--platform","linux/amd64","--no-cache","--network","none","--load",
-             "--progress","plain","--iidfile",str(iid),"-f","Dockerfile","."],cwd=up,timeout=12600)
+             "--progress","plain","--iidfile",str(iid),"-f",graph_filename,"."],cwd=up,timeout=12600)
         for row in sources:
             actual=file_identity(cache_root/row["cache_archive"])
             need(actual["bytes"]==row["bytes"] and actual["sha256"]==row["sha256"],"fresh download archive changed during graph build")
         image=read(iid,80).decode().strip();need(IMAGE.fullmatch(image),"fresh local image ID")
         need(cmd(["docker","image","inspect","--format","{{.Id}}",image],capture=True).decode().strip()==image,"fresh image identity")
         need(shutil.disk_usage(temp).free>=5*GIB,"insufficient scratch before final runtime")
+        if observe_stages:
+            from whole_stage_observer import collect_image,verify_context
+            verify_context(up,observer_context)
+            need(file_identity(up/graph_filename,4*1024**2)["sha256"]==observer_context["instrumented_graph_sha256"],"instrumented graph changed during build")
+            observer_bundle=top/"observer-evidence";observer_bundle.mkdir()
+            observer_receipts,observer_collection=collect_image(up,image,observer_plan,observer_context,observer_bundle/"receipts")
         runtime_work=work;direct_runtime_receipt=None
         handoff_root=top/"local-handoff"
         if direct_offline_runtime:
@@ -744,6 +762,12 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False):
              and candidate["producer_link_intake_sha256"]==file_identity(link/"producer-link-intake.json")["sha256"]
              ==material["producer_link_intake_sha256"],"actual runtime candidate binding")
         consumption=bind_prefix(before,after,material,base_inventory)
+        if observe_stages:
+            from whole_stage_observer import review_observation
+            observer_summary,resolution=review_observation(observer_plan,observer_receipts,observer_context,observer_collection,image,binary["sha256"],material_raw,base_raw,before_raw,after_raw)
+            for name,value in (("context.json",observer_context),("stage-plan.json",observer_plan),("collection.json",observer_collection),
+                               ("resolution.json",resolution),("summary.json",observer_summary)):
+                write(observer_bundle/name,value)
         # The existing producer has already verified its complete SHA256SUMS
         # set. Bind that exact manifest and the candidate JSON without another
         # large scan on the default metadata-only lane.
@@ -768,7 +792,8 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False):
                     "producer_link_intake_sha256":candidate["producer_link_intake_sha256"]},
                 {"direct_build":Path("/work/producer/work/mpv/build" if direct_offline_runtime else "/workspace/producer/work/mpv/build"),
                     "opaque_ffbuild_prefix":Path("/opt/ffbuild"),"cross_toolchain":Path("/opt/ct-ng")},
-                original_recipe_archive,tree,producer_recipe_archive,producer_tree,direct_runtime_receipt=direct_runtime_receipt)
+                original_recipe_archive,tree,producer_recipe_archive,producer_tree,direct_runtime_receipt=direct_runtime_receipt,
+                stage_observation=(observer_bundle,observer_summary) if observe_stages else None)
             # The hook receives the local byte tree before scratch cleanup.
             # Only the fixed reviewed callback can contribute uploaded metadata.
             # This module does not transfer underlying staged bytes.
@@ -778,6 +803,9 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False):
                 need(type(review_result) is dict and review_result.get("status")=="OBSERVED_LOCAL_MEMBER_INVENTORIES_REVERIFIED",
                      "fixed local inventory review did not complete")
                 local_review=review_result
+                if observe_stages:
+                    need(local_review.get("stage_observation_summary_sha256")==sha(canonical(observer_summary)),
+                         "fixed local observer summary was not reverified")
             need(read(handoff_root/"local-handoff.json")==frozen_stage,
                  "local handoff receipt changed during review")
         write(temp/"rillframe-whole-fresh-prefix-review.json",{
@@ -802,25 +830,30 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False):
             "producer_output_checksums_sha256":producer_checksums_sha,"candidate_manifest_sha256":candidate_manifest_sha,
             "local_observed_byte_stage":local_stage,
             **({"local_stage_inventory_review":local_review} if local_review is not None else {}),
+            **({"stage_ownership_observation":observer_summary} if observer_summary is not None else {}),
             "source_archive_bytes_uploaded":False,"prefix_bytes_uploaded":False,"runtime_bytes_uploaded":False,"relink_material_uploaded":False,
             "complete_corresponding_source_verified":False,"actual_link_closure_verified":False,"notice_completeness_verified":False,
             "distribution_rights_reviewed":False,"relink_verified":False,"release_authorized":False})
         print("whole prefix and actual runtime quarantine metadata completed")
 
 
-def run_direct_offline_review():
+def run_direct_offline_review(*, observe_stages=False):
     from whole_candidate_handoff import review_direct_stage
     # Reject unexpected hosted environment before expensive acquisition.
     hosted(os.environ)
     need(os.environ.get("RUNNER_OS")=="Linux" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
          "direct local review requires GitHub-hosted Linux")
-    run(local_handoff_review=review_direct_stage,direct_offline_runtime=True)
+    if observe_stages:
+        run(local_handoff_review=review_direct_stage,direct_offline_runtime=True,observe_stages=True)
+    else:
+        run(local_handoff_review=review_direct_stage,direct_offline_runtime=True)
 
 
 if __name__=="__main__":
     args=sys.argv[1:]
     if args==["run"]:run()
     elif args==["run-direct-offline-review"]:run_direct_offline_review()
+    elif args==["run-direct-offline-observed-review"]:run_direct_offline_review(observe_stages=True)
     elif len(args)==4 and args[0]=="observe-download":source_observation(Path(args[1]),args[2],args[3])
     elif len(args)==3 and args[0]=="observe-prefix":prefix_inventory(Path(args[1]),Path(args[2]))
     elif len(args)==3 and args[0]=="observe-base-prefix":prefix_inventory(Path(args[1]),Path(args[2]),True)

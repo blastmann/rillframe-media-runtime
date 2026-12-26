@@ -1,4 +1,4 @@
-"""Disconnected, exact whole-graph stage observation wiring.
+"""Exact whole-graph stage observation wiring.
 
 Prepare a private BuildKit context for one existing pinned graph, instrument
 only its recognized stage invocations, and collect stage receipt bytes from
@@ -6,6 +6,7 @@ that same final image. No build, workflow dispatch, transfer or release here.
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -314,9 +315,96 @@ def collect_receipts(root, plan, context_receipt):
                       "stage_receipt_member_bytes": total, **provenance.NEGATIVE}
 
 
+def final_inventory(root):
+    """Bound the exact final image receipt tree before host copy-out."""
+    rows={};total=0
+    for name in sorted(members(root)):
+        need(re.fullmatch(r"[A-Za-z0-9_.+-]+/[0-9]{3}\.json",name),"unexpected final receipt path")
+        row=file_identity(root.joinpath(*PurePosixPath(name).parts),cap=whole.MAX_META)
+        total+=row["bytes"];need(total<=provenance.MAX_RECEIPT_METADATA and len(rows)<provenance.MAX_STAGES,"final receipt inventory cap")
+        rows[name]=row
+    need(rows,"empty final receipt inventory")
+    return {"members":rows,"member_bytes":total}
+
+
+def collect_image(upstream, image, plan, context_receipt, dest):
+    """Run only the bounded inventory reader in the exact fresh image, then copy receipts."""
+    need(whole.IMAGE.fullmatch(image),"observer image identity")
+    verify_context(upstream,context_receipt)
+    module_root=upstream/CONTEXT/"modules"
+    ordinary(dest.parent,True);need(not dest.exists(),"observer receipt output already exists")
+    args=["docker","create","--pull","never","--platform","linux/amd64","--network","none","--read-only",
+          "--cap-drop","ALL","--security-opt","no-new-privileges","--log-driver","none","--ipc","private","--pids-limit","64",
+          "--user","0:0","--workdir","/","--entrypoint","/usr/bin/python3",
+          "--mount",f"type=bind,src={module_root},dst={MODULE_MOUNT},readonly",image,
+          "-B","-E","-s",MODULE_MOUNT+"/whole_stage_observer.py","inventory-final",context_receipt["module_index_sha256"],context_receipt["recipe_revision"]]
+    cid=whole.cmd(args,capture=True).decode().strip();need(re.fullmatch(r"[0-9a-f]{64}",cid),"owned observer inventory container")
+    try:
+        values=json.loads(whole.cmd(["docker","inspect",cid],capture=True));need(len(values)==1,"observer container cardinality")
+        info=values[0];hc=info["HostConfig"];mounts=info["Mounts"];cfg=info["Config"]
+        need(info["Id"]==cid and info["Image"]==image and hc["NetworkMode"]=="none" and hc["ReadonlyRootfs"] is True
+             and hc["CapDrop"]==["ALL"] and hc["Privileged"] is False and len(mounts)==1
+             and hc.get("CapAdd") in (None,[]) and hc["SecurityOpt"] in (["no-new-privileges"],["no-new-privileges:true"])
+             and hc["LogConfig"]["Type"]=="none" and hc.get("Devices") in (None,[]) and hc.get("DeviceRequests") in (None,[])
+             and hc.get("PortBindings") in (None,{}) and hc["PublishAllPorts"] is False and hc["IpcMode"]=="private"
+             and hc.get("PidMode") in ("","private") and hc["PidsLimit"]==64
+             and cfg["Entrypoint"]==["/usr/bin/python3"] and cfg["Cmd"]==args[-7:] and cfg["User"]=="0:0" and cfg["WorkingDir"]=="/"
+             and info["State"]["Status"]=="created" and not info["State"]["Running"]
+             and mounts[0]["Type"]=="bind" and mounts[0]["Propagation"]=="rprivate" and mounts[0]["Source"]==str(module_root) and mounts[0]["Destination"]==MODULE_MOUNT and mounts[0]["RW"] is False,
+             "observer inventory isolation")
+        raw=whole.cmd(["docker","start","-a",cid],capture=True,timeout=180)
+        value=json.loads(raw,object_pairs_hook=whole.unique_json_object);need(whole.canonical(value)==raw,"observer inventory canonical receipt")
+        state=json.loads(whole.cmd(["docker","inspect",cid],capture=True))[0]["State"]
+        need(not state["Running"] and state["ExitCode"]==0,"observer inventory exit")
+        rows=value["members"]
+        need(set(value)=={"members","member_bytes"} and type(rows) is dict and set(rows)=={receipt_name(d) for d in plan},"observer inventory exact membership")
+        total=0
+        for name,row in rows.items():
+            need(type(row) is dict and set(row)=={"bytes","sha256"} and type(row["bytes"]) is int
+                 and 0<row["bytes"]<=whole.MAX_META and whole.SHA.fullmatch(row["sha256"]),"observer inventory member identity")
+            total+=row["bytes"];need(total<=provenance.MAX_RECEIPT_METADATA,"observer copyout cap")
+        need(value["member_bytes"]==total,"observer inventory total")
+        whole.cmd(["docker","cp",cid+":"+RECEIPT_ROOT,str(dest)],timeout=180)
+        need(final_inventory(dest)==value,"copied observer receipt bytes changed")
+        receipts,summary=collect_receipts(dest,plan,context_receipt)
+        need(summary["stage_receipt_members"]==rows,"observed receipt collection changed")
+    finally:whole.cmd(["docker","rm","-f",cid])
+    verify_context(upstream,context_receipt)
+    return receipts,summary
+
+
+def review_observation(plan,receipts,context,collection,image,binary_sha,material_raw,base_raw,before_raw,after_raw):
+    """Resolve actual same-run linkage while raw local observations still exist."""
+    need(whole.IMAGE.fullmatch(image) and whole.SHA.fullmatch(binary_sha),"observed runtime identity")
+    need(collection["context_sha256"]==provenance.canonical_sha(context)
+         and collection["stage_plan_sha256"]==provenance.canonical_sha(plan),"observed context binding")
+    values=[json.loads(raw,object_pairs_hook=whole.unique_json_object) for raw in (material_raw,base_raw,before_raw,after_raw)]
+    need(values[0]["runtime_binary_sha256"]==binary_sha,"observed material DLL identity")
+    resolved=provenance.resolve(plan,receipts,*values[1:],values[0])
+    need(resolved["material_receipt_sha256"]==whole.sha(material_raw) and resolved["base_prefix_sha256"]==whole.sha(base_raw)
+         and resolved["before_runtime_prefix_sha256"]==whole.sha(before_raw) and resolved["after_runtime_prefix_sha256"]==whole.sha(after_raw),
+         "observed frozen producer receipts differ")
+    summary={"schema":"windows-whole-stage-observation-summary-v1","status":"ACTUAL_SAME_RUN_INSTALL_DELTA_OBSERVED_ONLY",
+             **{k:context[k] for k in ("recipe_revision","run_id","run_attempt","candidate_version","pinned_generated_graph_sha256","instrumented_graph_sha256","stage_plan_sha256","module_index_sha256")},
+             "fresh_local_image_id":image,"runtime_binary_sha256":binary_sha,"context_sha256":collection["context_sha256"],
+             "collection_sha256":provenance.canonical_sha(collection),"resolution_sha256":provenance.canonical_sha(resolved),
+             "ordered_stage_receipt_sha256":resolved["ordered_stage_receipt_sha256"],"stage_count":resolved["stage_count"],
+             "stage_receipt_member_bytes":collection["stage_receipt_member_bytes"],"material_status_counts":resolved["material_status_counts"],
+             "unverified_prefix_copy_operation_count":len(resolved["unverified_prefix_copy_operations"]),
+             "link_material_receipt_sha256":whole.sha(material_raw),"base_prefix_sha256":whole.sha(base_raw),
+             "before_runtime_prefix_sha256":whole.sha(before_raw),"after_runtime_prefix_sha256":whole.sha(after_raw),
+             "raw_bytes_uploaded":False,**provenance.NEGATIVE}
+    return summary,resolved
+
+
 def main(argv):
     # Explicit fixed POSIX stage-side entry points only. No build command,
     # host upload or workflow activation. Args are only literal SHA values.
+    if os.name=="posix" and len(argv)==3 and argv[0]=="inventory-final":
+        need(whole.SHA.fullmatch(argv[1]) and whole.HEX.fullmatch(argv[2]),"final observer inventory arguments")
+        verify_module_mount(Path(MODULE_MOUNT),argv[1],argv[2])
+        sys.stdout.buffer.write(whole.canonical(final_inventory(Path(RECEIPT_ROOT))))
+        return
     need(os.name == "posix" and len(argv) in (3,4) and argv[0] in ("before", "after")
          and (argv[0] == "before") == (len(argv) == 3), "unsupported stage observer operation")
     phase, desc_sha, module_sha = argv[:3]
