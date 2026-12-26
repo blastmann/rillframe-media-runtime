@@ -48,6 +48,7 @@ FIXED_COMPONENT_FILES=("zlib_ffbuild_recipe.sh","libiconv_ffbuild_recipe.sh")
 BASE_GROUP="base"
 LIBPNG_GROUP="base-libpng"
 XZ_GROUP="base-xz"
+FOUNDATION_GROUP="foundation-v1"
 # Verified original official GitHub exact commit/tree (nontruncated metadata,
 # no gitlinks/symlinks; this is a fresh fetch pin, not a historical byte claim).
 LIBPNG_SPEC=("libpng","https://github.com/glennrp/libpng.git","https://github.com/glennrp/libpng.git",
@@ -70,9 +71,10 @@ XZ_COMPONENT={"component":"xz","recipe":"scripts.d/25-xz.sh","staged_recipe":"re
 def source_profile(group=BASE_GROUP):
     # Fixed internal profile only: no caller-injected repository/recipe or
     # artifact-driven selection. Existing three-source group stays default.
-    need(type(group) is str and group in (BASE_GROUP,LIBPNG_GROUP,XZ_GROUP),"Unknown fixed source group")
+    need(type(group) is str and group in (BASE_GROUP,LIBPNG_GROUP,XZ_GROUP,FOUNDATION_GROUP),"Unknown fixed source group")
     if group==BASE_GROUP:return PROFILE,COMPONENTS,FIXED_COMPONENT_FILES
     if group==LIBPNG_GROUP:return PROFILE+(LIBPNG_SPEC,),COMPONENTS+(LIBPNG_COMPONENT,),FIXED_COMPONENT_FILES+("libpng_ffbuild_recipe.sh",)
+    if group==FOUNDATION_GROUP:return PROFILE+(LIBPNG_SPEC,XZ_SPEC),COMPONENTS+(LIBPNG_COMPONENT,XZ_COMPONENT),FIXED_COMPONENT_FILES+("libpng_ffbuild_recipe.sh","xz_ffbuild_recipe.sh")
     return PROFILE+(XZ_SPEC,),COMPONENTS+(XZ_COMPONENT,),FIXED_COMPONENT_FILES+("xz_ffbuild_recipe.sh",)
 
 def source_group_from_env(env):
@@ -611,6 +613,7 @@ def make_receipt(identity,stage_digest,tracked_bytes,evidence,commit_metadata,*,
             "historical_binary_correspondence_verified":False,"release_authorized":False}
     if group==LIBPNG_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_LIBPNG_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     elif group==XZ_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_XZ_SOURCE_GROUP_STAGED_NOT_CONSUMED")
+    elif group==FOUNDATION_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="FOUNDATION_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     return result
 
 

@@ -10,6 +10,10 @@ on:
         description: Fresh candidate version (MAJOR.MINOR.PATCH); source-stage validation only
         type: string
         required: true
+      foundation:
+        description: Build and merge four fixed same-run foundation components (candidate only)
+        type: boolean
+        default: false
       build_zlib:
         description: Also build a fresh raw zlib component (candidate only)
         type: boolean
@@ -56,6 +60,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ inputs.candidate_version }}
+          FOUNDATION: ${{ inputs.foundation }}
           STAGE_LIBPNG: ${{ inputs.stage_libpng }}
           BUILD_ZLIB: ${{ inputs.build_zlib }}
           BUILD_ICONV: ${{ inputs.build_iconv }}
@@ -65,6 +70,7 @@ jobs:
           BUILD_XZ: ${{ inputs.build_xz }}
         run: |
           set -euo pipefail
+          [[ "$FOUNDATION" == false || ( "$FOUNDATION" == true && "$STAGE_LIBPNG" == false && "$BUILD_LIBPNG" == false && "$STAGE_XZ" == false && "$BUILD_XZ" == false && "$BUILD_ZLIB" == false && "$BUILD_ICONV" == false && "$CAPTURE_ICONV_PREFIX" == false ) ]]
           [[ "$CAPTURE_ICONV_PREFIX" == false || ( "$CAPTURE_ICONV_PREFIX" == true && "$BUILD_ICONV" == true ) ]]
           [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/feat/windows-link-evidence-20261226 ]]
           [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,17}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -83,31 +89,31 @@ jobs:
     uses: ./.github/workflows/fresh-ffbuild-source-stage.yml
     with:
       candidate_version: ${{ inputs.candidate_version }}
-      source_group: ${{ inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
+      source_group: ${{ inputs.foundation && 'foundation-v1' || inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
   consume:
     # Same exact caller run, never a previous-run artifact or a release.
     needs: stage
     uses: ./.github/workflows/fresh-ffbuild-source-consumer.yml
     with:
       candidate_version: ${{ inputs.candidate_version }}
-      source_group: ${{ inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
+      source_group: ${{ inputs.foundation && 'foundation-v1' || inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
       source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
       source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
       source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
       source_manifest_sha256: ${{ needs.stage.outputs.stage_manifest_sha256 }}
   component:
-    if: inputs.build_zlib
+    if: inputs.foundation || inputs.build_zlib
     needs: stage
     uses: ./.github/workflows/fresh-ffbuild-zlib-component.yml
     with:
       candidate_version: ${{ inputs.candidate_version }}
-      source_group: ${{ inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
+      source_group: ${{ inputs.foundation && 'foundation-v1' || inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
       source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
       source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
       source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
       source_manifest_sha256: ${{ needs.stage.outputs.stage_manifest_sha256 }}
   component-observe:
-    if: inputs.build_zlib
+    if: inputs.foundation || inputs.build_zlib
     needs: component
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -130,19 +136,19 @@ jobs:
             echo 'No full runtime build, release, promotion or linkage acceptance.'
           } >> "$GITHUB_STEP_SUMMARY"
   iconv-component:
-    if: inputs.build_iconv
+    if: inputs.foundation || inputs.build_iconv
     needs: stage
     uses: ./.github/workflows/fresh-ffbuild-iconv-component.yml
     with:
-      capture_prefix: ${{ inputs.capture_iconv_prefix }}
-      source_group: ${{ inputs.stage_xz && 'base-xz' || 'base' }}
+      capture_prefix: ${{ inputs.foundation || inputs.capture_iconv_prefix }}
+      source_group: ${{ inputs.foundation && 'foundation-v1' || inputs.stage_xz && 'base-xz' || 'base' }}
       candidate_version: ${{ inputs.candidate_version }}
       source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
       source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
       source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
       source_manifest_sha256: ${{ needs.stage.outputs.stage_manifest_sha256 }}
   iconv-component-observe:
-    if: inputs.build_iconv
+    if: inputs.foundation || inputs.build_iconv
     needs: iconv-component
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -165,10 +171,11 @@ jobs:
             echo 'No full runtime build, release, promotion, postprocess semantic-equivalence or linkage acceptance.'
           } >> "$GITHUB_STEP_SUMMARY"
   libpng-component:
-    if: inputs.build_libpng
+    if: inputs.foundation || inputs.build_libpng
     needs: [stage, consume, component]
     uses: ./.github/workflows/fresh-ffbuild-libpng-component.yml
     with:
+      source_group: ${{ inputs.foundation && 'foundation-v1' || 'base-libpng' }}
       candidate_version: ${{ inputs.candidate_version }}
       source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
       source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
@@ -177,7 +184,7 @@ jobs:
       zlib_artifact_id: ${{ needs.component.outputs.candidate_artifact_id }}
       zlib_artifact_digest: ${{ needs.component.outputs.candidate_artifact_digest }}
   libpng-component-observe:
-    if: inputs.build_libpng
+    if: inputs.foundation || inputs.build_libpng
     needs: libpng-component
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -200,10 +207,11 @@ jobs:
             echo 'No runtime build, release, promotion, complete-source or full link-closure claim.'
           } >> "$GITHUB_STEP_SUMMARY"
   xz-component:
-    if: inputs.build_xz
+    if: inputs.foundation || inputs.build_xz
     needs: [stage, consume, component, iconv-component]
     uses: ./.github/workflows/fresh-ffbuild-xz-component.yml
     with:
+      source_group: ${{ inputs.foundation && 'foundation-v1' || 'base-xz' }}
       candidate_version: ${{ inputs.candidate_version }}
       source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
       source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
@@ -214,7 +222,7 @@ jobs:
       iconv_artifact_id: ${{ needs.iconv-component.outputs.candidate_artifact_id }}
       iconv_artifact_digest: ${{ needs.iconv-component.outputs.candidate_artifact_digest }}
   xz-observe:
-    if: inputs.build_xz
+    if: inputs.foundation || inputs.build_xz
     needs: xz-component
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -250,7 +258,7 @@ jobs:
           ARTIFACT_DIGEST: ${{ needs.stage.outputs.source_stage_artifact_digest }}
           MANIFEST_SHA: ${{ needs.stage.outputs.stage_manifest_sha256 }}
           ARTIFACT_NAME: ${{ needs.stage.outputs.source_stage_artifact_name }}
-          SOURCE_GROUP: ${{ inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
+          SOURCE_GROUP: ${{ inputs.foundation && 'foundation-v1' || inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/feat/windows-link-evidence-20261226 ]]
@@ -266,3 +274,49 @@ jobs:
             echo "The same-run intake-only job verified ZIP bytes, materialized input and reconstructed the original local libiconv Git index; that job discarded the stage and copy. Any opt-in zlib or libiconv/libcharset builds are reported separately by their component jobs."
             echo "Complete source, notice, toolchain, link/relink and release acceptance: NOT ESTABLISHED."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  foundation-merge:
+    if: inputs.foundation
+    needs: [stage, consume, component, iconv-component, libpng-component, xz-component]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify foundation source-only fixtures
+        run: python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_foundation.py
+      - name: Independently authenticate the four same-run candidate archives and merge canonical files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+          RILLFRAME_SOURCE_GROUP: foundation-v1
+          SOURCE_ARTIFACT_ID: ${{ needs.stage.outputs.source_stage_artifact_id }}
+          SOURCE_ARTIFACT_DIGEST: ${{ needs.stage.outputs.source_stage_artifact_digest }}
+          SOURCE_ARTIFACT_NAME: ${{ needs.stage.outputs.source_stage_artifact_name }}
+          SOURCE_MANIFEST_SHA256: ${{ needs.stage.outputs.stage_manifest_sha256 }}
+          ZLIB_ARTIFACT_ID: ${{ needs.component.outputs.candidate_artifact_id }}
+          ZLIB_ARTIFACT_DIGEST: ${{ needs.component.outputs.candidate_artifact_digest }}
+          ICONV_ARTIFACT_ID: ${{ needs.iconv-component.outputs.candidate_artifact_id }}
+          ICONV_ARTIFACT_DIGEST: ${{ needs.iconv-component.outputs.candidate_artifact_digest }}
+          LIBPNG_ARTIFACT_ID: ${{ needs.libpng-component.outputs.candidate_artifact_id }}
+          LIBPNG_ARTIFACT_DIGEST: ${{ needs.libpng-component.outputs.candidate_artifact_digest }}
+          XZ_ARTIFACT_ID: ${{ needs.xz-component.outputs.candidate_artifact_id }}
+          XZ_ARTIFACT_DIGEST: ${{ needs.xz-component.outputs.candidate_artifact_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/feat/windows-link-evidence-20261226 ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && $(git rev-parse HEAD) == "$GITHUB_SHA" && -z $(git status --porcelain) ]]
+          python3 -B windows/fresh_ffbuild_foundation.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rillframe-media-windows-foundation-candidate-${{ inputs.candidate_version }}-${{ github.sha }}
+          path: |
+            fresh-ffbuild-foundation-out/foundation-prefix.tar
+            fresh-ffbuild-foundation-out/foundation-manifest.json
+            fresh-ffbuild-foundation-out/receipt.json
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: false
+          compression-level: 0

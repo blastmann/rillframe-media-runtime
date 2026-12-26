@@ -54,7 +54,7 @@ jobs:
           from pathlib import Path
           d=json.loads(Path("fresh-ffbuild-source-stage-out/receipt.json").read_bytes())
           group=os.environ["RILLFRAME_SOURCE_GROUP"]
-          statuses={"base":"INITIAL_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-libpng":"BASE_LIBPNG_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-xz":"BASE_XZ_SOURCE_GROUP_STAGED_NOT_CONSUMED"}
+          statuses={"base":"INITIAL_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-libpng":"BASE_LIBPNG_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-xz":"BASE_XZ_SOURCE_GROUP_STAGED_NOT_CONSUMED","foundation-v1":"FOUNDATION_SOURCE_GROUP_STAGED_NOT_CONSUMED"}
           assert group in statuses and d["release_authorized"] is False and d["status"]==statuses[group]
           if group=="base":
               assert d["schema"]=="rillframe-windows-fresh-source-group-v2" and "source_group" not in d

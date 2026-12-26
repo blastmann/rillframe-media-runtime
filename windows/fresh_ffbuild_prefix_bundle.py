@@ -15,6 +15,7 @@ import fresh_ffbuild_source_stage as stage
 # These are proposed explicit component profiles, not an observed current
 # install inventory. Extra development paths or absent required paths fail.
 BASE_COMPONENTS={"zlib","libiconv"}
+FOUNDATION_COMPONENTS=BASE_COMPONENTS|{"libpng","xz"}
 XZ_HEADERS=("base","bcj","block","check","container","delta","filter","hardware","index","index_hash","lzma12","stream_flags","version","vli")
 XZ_DEVELOPMENT={"include/lzma.h","lib/liblzma.a","lib/pkgconfig/liblzma.pc"}|{"include/lzma/"+name+".h" for name in XZ_HEADERS}
 PROFILES={
@@ -25,6 +26,7 @@ PROFILES={
     "libiconv":({"include/iconv.h","include/libcharset.h","include/localcharset.h","lib/libiconv.a","lib/libcharset.a"},
                 set(),
                 {"lib/libiconv.a","lib/libcharset.a"}),
+    "libpng":({"include/libpng18/png.h","include/libpng18/pngconf.h","include/libpng18/pnglibconf.h","lib/libpng18.a","lib/pkgconfig/libpng18.pc"},set(),{"lib/libpng18.a"}),
     "xz":(XZ_DEVELOPMENT,set(),{"lib/liblzma.a"}),
 }
 MAX_FILES=256
@@ -236,6 +238,12 @@ def capture(prefix,component):
 
 def merge_base(validated,ident):
     """Merge only zlib+iconv raw development inputs from same exact stage."""
+    return merge_components(validated,ident,BASE_COMPONENTS,"fresh-ffbuild-merged-base-prefix-v1")
+
+def merge_foundation(validated,ident):
+    return merge_components(validated,ident,FOUNDATION_COMPONENTS,"fresh-ffbuild-foundation-prefix-v1")
+
+def merge_components(validated,ident,required,schema):
     identity(ident);combined={};components=set()
     for m,files in validated:
         c=m["component"];need(c not in components and m["identity"]==ident,"duplicate or cross-run prefix")
@@ -245,8 +253,8 @@ def merge_base(validated,ident):
             need(n.casefold() not in {p.casefold() for p in combined},"cross-component prefix path collision")
             combined[n]=b
         components.add(c)
-    need(components==BASE_COMPONENTS and sum(map(len,combined.values()))<=MAX_PAYLOAD,"exact base prefix set or cap")
-    return {"schema":"fresh-ffbuild-merged-base-prefix-v1","identity":ident,"components":sorted(components),
+    need(components==required and sum(map(len,combined.values()))<=MAX_PAYLOAD,"exact base prefix set or cap")
+    return {"schema":schema,"identity":ident,"components":sorted(components),
             "files":{n:record(b) for n,b in sorted(combined.items())},"readonly_mount_verified":False,
             "downstream_component_link_proof_verified":False,"release_authorized":False},combined
 
@@ -288,8 +296,8 @@ def verify_materialized(root,expected):
     """Host/guest rehash of one exact allowed prefix; not a mount proof."""
     need(os.name=="posix","Linux prefix verification required")
     own_dir(root)
-    need(type(expected) is dict and expected.get("schema") in ("fresh-ffbuild-merged-base-prefix-v1","fresh-ffbuild-zlib-dependency-prefix-v1") and
-         expected.get("components")==(sorted(BASE_COMPONENTS) if expected["schema"]=="fresh-ffbuild-merged-base-prefix-v1" else ["zlib"]) and expected.get("readonly_mount_verified") is False and
+    need(type(expected) is dict and expected.get("schema") in ("fresh-ffbuild-merged-base-prefix-v1","fresh-ffbuild-zlib-dependency-prefix-v1","fresh-ffbuild-foundation-prefix-v1") and
+         expected.get("components")==(sorted(BASE_COMPONENTS) if expected["schema"]=="fresh-ffbuild-merged-base-prefix-v1" else sorted(FOUNDATION_COMPONENTS) if expected["schema"]=="fresh-ffbuild-foundation-prefix-v1" else ["zlib"]) and expected.get("readonly_mount_verified") is False and
          expected.get("downstream_component_link_proof_verified") is False and expected.get("release_authorized") is False,"invalid merged prefix witness")
     identity(expected["identity"])
     rows=expected["files"];need(type(rows) is dict and 0<len(rows)<=MAX_FILES,"merged file count")
