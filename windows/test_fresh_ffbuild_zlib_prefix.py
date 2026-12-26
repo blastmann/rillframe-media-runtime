@@ -54,6 +54,13 @@ class PrefixWiring(unittest.TestCase):
                 "libiconv_authentic_index_reconstruction_verified":True,"libiconv_original_commit_body_and_shallow_available":True,
                 "source_stage_unchanged_after_index":True,"source_zip_bytes_verified":True,"source_group_materialized_verified":True}
         receipt=C.build_receipt(ident,pin,source,files,b"oci","a"*64,host,profile="zlib_prefix")
+        extended={**source,"source_group":C.intake.stage.LIBPNG_GROUP}
+        ext=C.build_receipt(ident,pin,extended,files,b"oci","a"*64,host,profile="zlib_prefix",group=C.intake.stage.LIBPNG_GROUP)
+        self.assertEqual(ext["source_group"],C.intake.stage.LIBPNG_GROUP)
+        with self.assertRaisesRegex(ValueError,"source group selection mismatch"):
+            C.build_receipt(ident,pin,source,files,b"oci","a"*64,host,profile="zlib_prefix",group=C.intake.stage.LIBPNG_GROUP)
+        with self.assertRaisesRegex(ValueError,"source group selection mismatch"):
+            C.build_receipt(ident,pin,extended,files,b"oci","a"*64,host,profile="zlib_prefix")
         self.assertTrue(receipt["original_ffbuild_prefix_masked_for_zlib"])
         self.assertFalse(receipt["opaque_ffbuild_inputs_replaced"])
         self.assertFalse(receipt["release_authorized"])

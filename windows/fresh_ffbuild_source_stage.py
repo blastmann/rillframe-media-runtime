@@ -45,6 +45,29 @@ COMPONENTS=(
      "sources":["libiconv","gnulib"],"planned_output_names":["libcharset.a","libiconv.a"]},
 )
 FIXED_COMPONENT_FILES=("zlib_ffbuild_recipe.sh","libiconv_ffbuild_recipe.sh")
+BASE_GROUP="base"
+LIBPNG_GROUP="base-libpng"
+# Verified original official GitHub exact commit/tree (nontruncated metadata,
+# no gitlinks/symlinks; this is a fresh fetch pin, not a historical byte claim).
+LIBPNG_SPEC=("libpng","https://github.com/glennrp/libpng.git","https://github.com/glennrp/libpng.git",
+             "cd08bc1a156bbea2a981977936c7405d985a06f6","3137b85cd39507443a082b17cec1f0fa7ee13e13","sources/libpng")
+LIBPNG_COMPONENT={"component":"libpng","recipe":"scripts.d/25-libpng.sh","staged_recipe":"recipes/25-libpng.sh",
+                  "recipe_sha256":"7535392dee42f8f6fa68031a349598681a8277c34c93f85772bee5ad44f7d5b9",
+                  "sources":["libpng"],"planned_output_names":["libpng18.a"],
+                  "declared_source_version":"1.8.0.git","required_development_prefix":["zlib"]}
+
+def source_profile(group=BASE_GROUP):
+    # Fixed internal profile only: no caller-injected repository/recipe or
+    # artifact-driven selection. Existing three-source group stays default.
+    need(type(group) is str and group in (BASE_GROUP,LIBPNG_GROUP),"Unknown fixed source group")
+    if group==BASE_GROUP:return PROFILE,COMPONENTS,FIXED_COMPONENT_FILES
+    return PROFILE+(LIBPNG_SPEC,),COMPONENTS+(LIBPNG_COMPONENT,),FIXED_COMPONENT_FILES+("libpng_ffbuild_recipe.sh",)
+
+def source_group_from_env(env):
+    group=env.get("RILLFRAME_SOURCE_GROUP",BASE_GROUP)
+    source_profile(group)
+    return group
+
 OUTPUT="fresh-ffbuild-source-stage-out"
 FILE_CAP = 384 * 1024**2
 RAW_CAP = 384 * 1024**2
@@ -464,7 +487,8 @@ def verify_tar(stream,raw_manifest,manifest_sha,*,deadline=None,cap=RAW_CAP):
             "verified_file_bytes":payload,"raw_tar_bytes":used,"all_manifest_entries_match":True}
 
 
-def source_group(tmp,output,cwd,identity):
+def source_group(tmp,output,cwd,identity,*,group=BASE_GROUP):
+    profile,components,recipe_files=source_profile(group)
     import fresh_libiconv_index as iconv_index
     global SOURCE_ROLE
     phase("producer_identity")
@@ -474,13 +498,13 @@ def source_group(tmp,output,cwd,identity):
     need(not r.run(GIT+["status","--porcelain","--untracked-files=no"],cwd),"tracked producer files changed")
     for role in ("sources","recipes","tools"):(stage/role).mkdir()
     phase("recipe_pins")
-    for component,local in zip(COMPONENTS,FIXED_COMPONENT_FILES,strict=True):
+    for component,local in zip(components,recipe_files,strict=True):
         recipe=cwd/"windows"/local
         need(recipe.is_file() and not recipe.is_symlink() and sha_file(recipe)==component["recipe_sha256"],"exact recipe changed")
         shutil.copyfile(recipe,stage/component["staged_recipe"])
     for name in ("fresh_ffbuild_source_stage.py","staged_source_manifest.py","fresh_libiconv_index.py"):
         shutil.copyfile(cwd/"windows"/name,stage/"tools"/name)
-    prep=[prepare(r,spec) for spec in PROFILE]
+    prep=[prepare(r,spec) for spec in profile]
     SOURCE_ROLE=None
     phase("aggregate_preflight")
     nested_preflight(prep[1][2],"gnulib")
@@ -488,7 +512,7 @@ def source_group(tmp,output,cwd,identity):
     total=sum(sum(item[3][oid] for _,_,oid in item[2]) for item in prep)
     need(total<=RAW_CAP,"aggregate tracked bytes")
     receipts=[];commit_metadata=None
-    for spec,(repo,reference,rows,sizes) in zip(PROFILE,prep,strict=True):
+    for spec,(repo,reference,rows,sizes) in zip(profile,prep,strict=True):
         name,original,canonical,ref,tree,dest=spec
         SOURCE_ROLE=name
         phase("materialize")
@@ -533,13 +557,14 @@ def source_group(tmp,output,cwd,identity):
     (output/"stage-verification.json").write_bytes(manifest.canonical_json(verify))
     evidence={f.name:{"sha256":sha_file(f),"bytes":f.stat().st_size} for f in sorted(output.iterdir())}
     need(commit_metadata is not None,"Actual libiconv Git metadata absent")
-    receipt=make_receipt(identity,digest,total,evidence,commit_metadata)
+    receipt=make_receipt(identity,digest,total,evidence,commit_metadata,group=group)
     (output/"receipt.json").write_bytes(manifest.canonical_json(receipt))
     need(size(output)<=ART_CAP,"aggregate artifact cap");r.check()
     return receipt
 
 
-def make_receipt(identity,stage_digest,tracked_bytes,evidence,commit_metadata):
+def make_receipt(identity,stage_digest,tracked_bytes,evidence,commit_metadata,*,group=BASE_GROUP):
+    profile,components,_=source_profile(group)
     need(type(identity) is dict and set(identity)=={"producer_revision","producer_ref","candidate_version","run_id","run_attempt","source_stage_artifact_name"},"Invalid identity fields")
     version,revision,run=identity["candidate_version"],identity["producer_revision"],identity["run_id"]
     need(type(version) is str and VERSION.fullmatch(version) and type(revision) is str and re.fullmatch("[0-9a-f]{40}",revision)
@@ -552,7 +577,7 @@ def make_receipt(identity,stage_digest,tracked_bytes,evidence,commit_metadata):
     need(evidence["staged.json"]["sha256"]==stage_digest and sum(row["bytes"] for row in evidence.values())<ART_CAP,"Stage evidence digest/cap")
     need(type(commit_metadata) is dict and set(commit_metadata)=={"schema","commit_object","shallow_boundary","metadata_from_same_fetch","original_commit_body_reconstructed","index_reconstructed","release_authorized"}
          and commit_metadata["schema"]=="fresh-libiconv-commit-metadata-v1"
-         and commit_metadata["commit_object"]["commit"]==PROFILE[1][3] and commit_metadata["commit_object"]["tree"]==PROFILE[1][4]
+         and commit_metadata["commit_object"]["commit"]==profile[1][3] and commit_metadata["commit_object"]["tree"]==profile[1][4]
          and commit_metadata["original_commit_body_reconstructed"] is False
          and commit_metadata["metadata_from_same_fetch"] is True and commit_metadata["index_reconstructed"] is False
          and commit_metadata["release_authorized"] is False,"Libiconv metadata claim mismatch")
@@ -560,10 +585,10 @@ def make_receipt(identity,stage_digest,tracked_bytes,evidence,commit_metadata):
          and evidence["libiconv.shallow"]=={"bytes":commit_metadata["shallow_boundary"]["shallow_file_bytes"],"sha256":commit_metadata["shallow_boundary"]["shallow_file_sha256"]}
          and evidence["libiconv-commit-metadata.json"]=={"bytes":len(manifest.canonical_json(commit_metadata)),"sha256":hashlib.sha256(manifest.canonical_json(commit_metadata)).hexdigest()},
          "Raw Git metadata/material binding mismatch")
-    return {"schema":"rillframe-windows-fresh-source-group-v2",**identity,
+    result={"schema":"rillframe-windows-fresh-source-group-v2",**identity,
             "libiconv_commit_metadata":commit_metadata,
-            "upstream_recipe_revision":UPSTREAM_RECIPE_REVISION,"components":list(COMPONENTS),
-            "source_repository_count":len(PROFILE),"tracked_blob_bytes":tracked_bytes,
+            "upstream_recipe_revision":UPSTREAM_RECIPE_REVISION,"components":list(components),
+            "source_repository_count":len(profile),"tracked_blob_bytes":tracked_bytes,
             "stage_manifest_sha256":stage_digest,"files":evidence,
             "status":"INITIAL_SOURCE_GROUP_STAGED_NOT_CONSUMED",
             "source_group_bytes_verified":True,"archive_entries_verified_against_stage_manifest":True,"same_run_build_consumed":False,
@@ -572,10 +597,12 @@ def make_receipt(identity,stage_digest,tracked_bytes,evidence,commit_metadata):
             "build_performed":False,"actual_link_closure_verified":False,
             "notice_completeness_verified":False,"relink_verified":False,
             "historical_binary_correspondence_verified":False,"release_authorized":False}
+    if group==LIBPNG_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_LIBPNG_SOURCE_GROUP_STAGED_NOT_CONSUMED")
+    return result
 
 
 def main():
-    identity=candidate_identity(os.environ)
+    identity=candidate_identity(os.environ);group=source_group_from_env(os.environ)
     cwd=Path.cwd();output=cwd/OUTPUT
     need(not output.exists() and not output.is_symlink(),"output already exists")
     scratch_parent=Path(os.environ["RUNNER_TEMP"]);no_symlink_chain(scratch_parent)
@@ -583,7 +610,7 @@ def main():
     output.mkdir()
     try:
         with tempfile.TemporaryDirectory(prefix="fresh-ffbuild-source-",dir=scratch_parent) as temp:
-            result=source_group(Path(temp),output,cwd,identity)
+            result=source_group(Path(temp),output,cwd,identity,group=group)
     except BaseException:
         shutil.rmtree(output);raise
     print(manifest.canonical_json({"status":result["status"],"stage_manifest_sha256":result["stage_manifest_sha256"],"candidate_version":result["candidate_version"]}).decode().strip())
