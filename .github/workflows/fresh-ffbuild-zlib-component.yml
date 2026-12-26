@@ -43,8 +43,10 @@ jobs:
           python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_zlib_component.py
           python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_source_consumer.py
           python3 -B -m unittest discover -s windows -p test_archive_compare.py
+          python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_prefix_bundle.py
+          python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_zlib_prefix.py
           bash -n windows/fresh_ffbuild_zlib_container.sh
-      - name: Intake exact same-run source and build only zlib offline
+      - name: Intake exact same-run source and build zlib development prefix offline
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
