@@ -77,6 +77,8 @@ python3 -B "$root/windows/link_evidence.py" verify-pointer \
     --linked "$PWD/build/libmpv-2.dll" --packaged "$root/out/runtime/libmpv-2.dll" \
     --evidence "$root/review-evidence" --pointer "$root/out/build/link-evidence-identity.json"
 if [[ -n "${RILLFRAME_CANDIDATE_VERSION:-}" ]]; then
+    cp "$root/windows/link_material_preservation.py" "$root/out/build/"
+    python3 -B "$root/windows/link_material_preservation.py" "$root/out" "$root/review-evidence" "$PWD/build" "$FFBUILD_PREFIX"
     python3 -B "$root/windows/candidate_manifest.py" "$root/out" "$root/review-evidence"
 fi
 cd "$root/out"

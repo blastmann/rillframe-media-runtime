@@ -9,7 +9,7 @@ cp LICENSE out/build/
 git rev-parse HEAD > out/build/recipe.txt
 candidate=${RILLFRAME_CANDIDATE_VERSION:-}
 if [[ -n "$candidate" ]]; then
-    cp android/{source_cache.py,candidate_manifest.py} .github/workflows/build-runtime-candidate.yml out/build/
+    cp android/{source_cache.py,candidate_manifest.py,source_evidence.py} .github/workflows/build-runtime-candidate.yml out/build/
     python3 -B android/source_cache.py validate
 fi
 src=$root/work/mpv-android
@@ -25,7 +25,7 @@ while read -r name pin url; do
         git -C "$dir" fetch --quiet --depth=1 "$url" "$pin" </dev/null
         git -C "$dir" checkout -q --detach FETCH_HEAD
         [[ $(git -C "$dir" rev-parse HEAD) == "$pin" ]]
-        if [[ $name == mpv-android ]]; then
+        if [[ $name == mpv-android && -z "$candidate" ]]; then
             git -C "$dir" apply --whitespace=error "$root/android/end-file-reason.patch"
         fi
         if [[ $name == freetype2 || $name == libplacebo ]]; then
@@ -42,12 +42,27 @@ while read -r name pin url; do
             curl -fsSL --retry 3 "$url" -o "$archive"
         fi
         echo "$pin  $archive" | sha256sum -c -
+        if [[ -n "$candidate" ]]; then
+            python3 -B android/source_evidence.py preflight "$name"
+        fi
         tar -xf "$archive" --strip-components=1 -C "$dir"
     fi
-    mkdir "out/licenses/$name"
-    find "$dir" -maxdepth 1 -type f \( -iname 'copying*' -o -iname 'license*' -o -iname 'copyright*' \) \
-        -exec cp -t "out/licenses/$name" {} +
+    if [[ -n "$candidate" ]]; then
+        python3 -B android/source_evidence.py record "$name"
+        if [[ $name == mpv-android ]]; then
+            git -C "$dir" apply --check --whitespace=error "$root/android/end-file-reason.patch"
+            git -C "$dir" apply --whitespace=error "$root/android/end-file-reason.patch"
+            python3 -B android/source_evidence.py patch
+        fi
+    else
+        mkdir "out/licenses/$name"
+        find "$dir" -maxdepth 1 -type f \( -iname 'copying*' -o -iname 'license*' -o -iname 'copyright*' \) \
+            -exec cp -t "out/licenses/$name" {} +
+    fi
 done < android/sources.lock
+if [[ -n "$candidate" ]]; then
+    python3 -B android/source_evidence.py finalize
+fi
 
 cd "$build"
 source include/depinfo.sh
@@ -62,6 +77,9 @@ for arch in arm64 armv7l x86_64; do
     ./buildall.sh --arch "$arch" mpv
     cp "deps/ffmpeg/_build_$arch/config.h" "$root/out/build/ffmpeg-$arch.h"
     cp "deps/mpv/_build_$arch/config.h" "$root/out/build/mpv-$arch.h"
+    if [[ -n "$candidate" ]]; then
+        (cd "$root"; python3 -B android/source_evidence.py generated "$arch")
+    fi
 done
 PREFIX64="$build/prefix/arm64" PREFIX32="$build/prefix/armv7l" PREFIX_X64="$build/prefix/x86_64" \
     "$ndk/ndk-build" -C "$src/app/src/main" -j"$(nproc)"
@@ -70,6 +88,8 @@ export PATH="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
 python3 android/package.py "$src/app/src/main/libs" out
 if [[ -n "$candidate" ]]; then
     python3 -B android/source_cache.py validate-complete
+    python3 -B android/source_evidence.py native-link
+    python3 -B android/source_evidence.py validate-output
     python3 -B android/candidate_manifest.py out "$ndk"
 fi
 cd out
