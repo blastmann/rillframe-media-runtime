@@ -39,6 +39,44 @@ For a local build on Linux, run the same image listed in the workflow with a cle
 
 Build artifacts are for evaluation. Before redistribution review the entire linked dependency set including prebuilt libraries in the container, corresponding sources and relinking requirements. The workflow can optionally publish an evaluation pre-release; it does not sign binaries.
 
+### Proof-only replacement of unavailable container digest
+
+The prior Windows producer pin was
+`ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-lgpl@sha256:f6f70ebcec494c03999e923bd10755e359c7f33d43c7df827e9655a2dc809128`.
+On 2026-12-26 public GHCR HEAD and GET returned HTTP 404 / MANIFEST_UNKNOWN;
+producer run [51885654088](https://github.com/blastmann/rillframe-media-runtime/actions/runs/51885654088)
+failed before checkout on that pull. This is not a retry of the old environment.
+
+The replacement pin is the exact Linux amd64 **manifest**, not a mutable tag:
+
+- Manifest `sha256:dab52ef55a953011d2b476462d16ca5948f982fad4f9c4cca2662b441ee6bedf`.
+- Image config `sha256:8618bd6ba164ac73f566c1dd08914802943498e20ad1f5cdb33f489891e41f42`.
+- Observed upstream index `sha256:5f6bea9ff6e81afcdda22c6d82f546d3a1aeec22260ed0794b01e2dc6c7e6716` selected that same sole amd64 manifest.
+- Upstream recipe commit [a205323295fe2ab7b3b7c459c73cd5b025fdce48](https://github.com/FFmpeg-Builds/FFmpeg-Builds/commit/a205323295fe2ab7b3b7c459c73cd5b025fdce48),
+  [run 51782610304, win64 LGPL image job 160087936341](https://github.com/FFmpeg-Builds/FFmpeg-Builds/actions/runs/51782610304/job/160087936341),
+  logged these exact manifest/config SHA-256 values and the image push on
+  2026-12-25 12:17:43 UTC. Registry response bytes matched both digests.
+
+The replacement config reports Ubuntu 26.04, `TARGET=win64`, `VARIANT=lgpl`,
+`FFBUILD_TOOLCHAIN=x86_64-w64-mingw32`, `FFBUILD_PREFIX=/opt/ffbuild`,
+`FFBUILD_CROSS_PREFIX=x86_64-w64-mingw32-`, and MinGW GCC/AR tool names as
+expected by the recipe. Its configure environment does not enable GPL or
+nonfree; the actual FFmpeg configure checks and producer tests still must pass.
+The unavailable previous config cannot be compared byte-for-byte. The changed
+image identity means base/toolchain/dependency version equivalence to the old
+producer is unproved, even if all in-repository source pins remain unchanged.
+This is a new proof candidate, not reproduction of a prior runtime binary.
+
+The upstream daily workflow rotates tags and deletes untagged images, and
+sets `provenance: false` / `sbom: false`. Digest pinning therefore does not
+establish permanent availability or full source provenance. Preserve the
+exact OCI image in an independently authorized, immutable retention mechanism
+before relying on long-term reconstruction. This patch does not mirror it,
+change a consumer pin, approve dependency closure, or authorize a release.
+Dispatch this candidate with `publish_release=false` and retain the separate
+review artifact. Actual compatibility, source/notice/relink completeness,
+binary identity and distribution review remain open until evidence is reviewed.
+
 ### Separate Windows producer link evidence
 
 The Windows recipe instruments only the pinned upstream libmpv Meson target
