@@ -4,7 +4,7 @@ set -euo pipefail
 root=$PWD
 mkdir work out
 mkdir out/{runtime,sources,licenses,build}
-cp build.sh .github/workflows/windows.yml out/build/
+cp build.sh .github/workflows/windows.yml windows/link_evidence.py out/build/
 echo "${GITHUB_SHA:-$(git rev-parse HEAD)}" > out/build/recipe.txt
 cd work
 fetch_source() {
@@ -31,16 +31,29 @@ fetch_source subrandr https://github.com/afishhh/subrandr.git d73d44a65e318580e6
 sed -i '/^\$gitclone /d' ci/build-mingw64-full.sh
 sed -i '/git clone .*subrandr.git/d' ci/build-common.sh
 sed -i '/^tar -xzf "cppwinrt/i echo "da75b7047f4615a3db582ed8c75ee327f228b05bb47750621593594d2d0459e1  cppwinrt-$cppwinrt_ver.tar.gz" | sha256sum -c -' ci/build-mingw64-full.sh
-./ci/build-mingw64-full.sh
+python3 -B "$root/windows/link_evidence.py" prepare .
+LC_ALL=C ./ci/build-mingw64-full.sh 2>&1 | tee "$root/work/producer-verbose.log"
 [[ $(git -C windows-rs rev-parse HEAD) == 65c0c07b5b88ac031cf56acddd9f892efee1634a ]]
 grep -q '^#define CONFIG_GPL 0$' ffmpeg/config.h
 grep -q '^#define CONFIG_NONFREE 0$' ffmpeg/config.h
 cp artifact-libmpv/{libmpv-2.dll,LICENSE.LGPL,build-details.md} "$root/out/runtime/"
 cp ffmpeg/config.h build/meson-info/intro-dependencies.json "$root/out/build/"
-git diff -- ci > "$root/out/build/mpv-build.patch"
+git diff -- ci meson.build > "$root/out/build/mpv-build.patch"
 cp cppwinrt-*.tar.gz subprojects/packagecache/mujs* "$root/out/sources/"
+python3 -B "$root/windows/link_evidence.py" collect \
+    --source "$PWD" --packaged "$root/out/runtime/libmpv-2.dll" \
+    --log "$root/work/producer-verbose.log" --output "$root/review-evidence" \
+    --recipe "$root/out/build/recipe.txt" --pointer "$root/out/build/link-evidence-identity.json" \
+    --ffbuild-prefix "$FFBUILD_PREFIX" --ar "$AR" \
+    --strip "${FFBUILD_CROSS_PREFIX}strip" --objdump "${FFBUILD_CROSS_PREFIX}objdump"
+# Freeze link command/map/response bytes before tests are allowed to rebuild.
+# The final packaged binary and linked binary must both still match the
+# captured hashes after upstream tests.
 (cd artifact && wine ./mpv.com -v --no-config)
 meson test -C build --print-errorlogs
+python3 -B "$root/windows/link_evidence.py" verify-pointer \
+    --linked "$PWD/build/libmpv-2.dll" --packaged "$root/out/runtime/libmpv-2.dll" \
+    --evidence "$root/review-evidence" --pointer "$root/out/build/link-evidence-identity.json"
 cd "$root/out"
 find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
 sha256sum -c SHA256SUMS
