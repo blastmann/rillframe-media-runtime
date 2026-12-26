@@ -188,6 +188,9 @@ class LeafCRunner(unittest.TestCase):
         self.assertIn("    needs: [stage, consume, zlib, iconv]\n    uses: ./.github/workflows/fresh-ffbuild-libxml2-component.yml",f)
         self.assertIn("    needs: [stage, consume, zlib, iconv, lcms2, libxml2]",f)
         self.assertIn("      capture_prefix: true",f)
+        self.assertIn("  lcms2:\n    if: inputs.leaf_c || inputs.lcms2_diagnostic",f)
+        self.assertIn("      diagnostic_only: "+chr(36)+"{{ inputs.lcms2_diagnostic }}",f)
+        for job in ("zlib","iconv","libxml2","aggregate"):self.assertIn("  "+job+":\n    if: inputs.leaf_c\n",f)
         self.assertEqual(f.count("source_group: base-leaf-c"),6)
         for role in ("lcms2","libxml2"):
             wf=(root/(".github/workflows/fresh-ffbuild-"+role+"-component.yml")).read_text()
@@ -197,14 +200,17 @@ class LeafCRunner(unittest.TestCase):
                 upload=wf.split("path: |",1)[1].split("retention-days:",1)[0]
                 self.assertEqual({Path(line.strip()).name for line in upload.splitlines() if line.strip()},set(lcms.PUBLIC_LIMITS))
                 self.assertNotIn(".a",upload);self.assertNotIn(".tar",upload)
+                self.assertIn("if: "+chr(36)+"{{ !inputs.diagnostic_only }}",wf)
         request=f.split("      - name: Validate proof-only request",1)[1].split("\n  stage:",1)[0]
         shell=textwrap.dedent(request.split("        run: |\n",1)[1])
         import shutil
         bash=str(Path("C:/Program Files/Git/bin/bash.exe")) if os.name=="nt" else shutil.which("bash")
         if not bash or not Path(bash).is_file():self.skipTest("native Bash unavailable")
-        e={**os.environ,**env(),"VERSION":"0.2.9","ENABLED":"true"}
+        e={**os.environ,**env(),"VERSION":"0.2.9","ENABLED":"true","LCMS2_DIAGNOSTIC":"false"}
         def run(v):return subprocess.run([bash,"--noprofile","--norc","-c",shell],env=v,capture_output=True,timeout=10).returncode
         self.assertEqual(run(e),0)
+        self.assertEqual(run({**e,"ENABLED":"false","LCMS2_DIAGNOSTIC":"true"}),0)
+        self.assertNotEqual(run({**e,"ENABLED":"true","LCMS2_DIAGNOSTIC":"true"}),0)
         for k,v in (("ENABLED","false"),("GITHUB_REF","refs/heads/main"),("GITHUB_RUN_ATTEMPT","2")):
             self.assertNotEqual(run({**e,k:v}),0)
 if __name__=="__main__":unittest.main()

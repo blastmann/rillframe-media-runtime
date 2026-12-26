@@ -11,6 +11,10 @@ on:
         description: Explicitly build the fixed LCMS2 and libxml2 matrix
         type: boolean
         default: false
+      lcms2_diagnostic:
+        description: Explicitly diagnose only LCMS2 (no artifact upload or aggregate)
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -24,9 +28,10 @@ jobs:
         env:
           VERSION: ${{ inputs.candidate_version }}
           ENABLED: ${{ inputs.leaf_c }}
+          LCMS2_DIAGNOSTIC: ${{ inputs.lcms2_diagnostic }}
         run: |
           set -euo pipefail
-          [[ "$ENABLED" == true ]]
+          [[ ( "$ENABLED" == true && "$LCMS2_DIAGNOSTIC" == false ) || ( "$ENABLED" == false && "$LCMS2_DIAGNOSTIC" == true ) ]]
           [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/feat/windows-link-evidence-20261226 ]]
           [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,17}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]]
@@ -70,10 +75,11 @@ jobs:
       source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
       source_manifest_sha256: ${{ needs.stage.outputs.stage_manifest_sha256 }}
   lcms2:
-    if: inputs.leaf_c
+    if: inputs.leaf_c || inputs.lcms2_diagnostic
     needs: [stage, consume]
     uses: ./.github/workflows/fresh-ffbuild-lcms2-component.yml
     with:
+      diagnostic_only: ${{ inputs.lcms2_diagnostic }}
       source_group: base-leaf-c
       candidate_version: ${{ inputs.candidate_version }}
       source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
