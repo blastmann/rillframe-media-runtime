@@ -7,6 +7,7 @@ import tarfile
 import unittest
 from unittest import mock
 import fresh_ffbuild_source_stage as p
+import fresh_libiconv_index as idx
 
 def oid(b):return hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()
 def row(name,b,mode="100644"):return (name,mode,oid(b))
@@ -96,7 +97,16 @@ class FullStageTests(unittest.TestCase):
                     ("GITHUB_REF","refs/tags/v1"),("GITHUB_REF","refs/heads/other")):
             with self.subTest(field=k),self.assertRaises(ValueError):p.candidate_identity({**env,k:v})
         ev={n:{"bytes":10,"sha256":"1"*64} for n in ("staged.json","full-git-trees.json","staged-tree.tar.gz","stage-verification.json","archive-verification.json")}
-        out=p.make_receipt(ident,"1"*64,100,ev)
+        tree="2"*40;body=b"tree "+tree.encode()+b"\nparent "+b"3"*40+b"\n\nsynthetic fixture\n"
+        commit=hashlib.sha1(idx.raw_object("commit",body)).hexdigest()
+        meta=idx.metadata(body,commit.encode()+b"\n",commit,tree)
+        ev.update({"libiconv.commit-body":{"bytes":len(body),"sha256":idx.sha(body)},
+                   "libiconv.shallow":{"bytes":41,"sha256":idx.sha(commit.encode()+b"\n")},
+                   "libiconv-commit-metadata.json":{"bytes":len(p.manifest.canonical_json(meta)),"sha256":idx.sha(p.manifest.canonical_json(meta))}})
+        profile=list(p.PROFILE);profile[1]=(*profile[1][:3],commit,tree,profile[1][5])
+        def receipt(*args):
+            with mock.patch.object(p,"PROFILE",tuple(profile)):return p.make_receipt(*args,meta)
+        out=receipt(ident,"1"*64,100,ev)
         self.assertEqual(out["status"],"INITIAL_SOURCE_GROUP_STAGED_NOT_CONSUMED")
         self.assertEqual(out["source_repository_count"],3)
         self.assertEqual([c["component"] for c in out["components"]],["zlib","libiconv"])
@@ -108,10 +118,10 @@ class FullStageTests(unittest.TestCase):
             self.assertIs(out[flag],False)
         for bad in ({**ident,"run_attempt":2},{**ident,"run_id":True},{**ident,"source_stage_artifact_name":"forged"},{**ident,"producer_ref":"refs/heads/other"},
                     {**ident,"release_authorized":True}):
-            with self.assertRaises(ValueError):p.make_receipt(bad,"1"*64,100,ev)
-        with self.assertRaises(ValueError):p.make_receipt(ident,"2"*64,100,ev)
-        with self.assertRaises(ValueError):p.make_receipt(ident,"1"*64,100,{**ev,"private.txt":{"bytes":1,"sha256":"1"*64}})
-        with self.assertRaises(ValueError):p.make_receipt(ident,"1"*64,p.RAW_CAP+1,ev)
+            with self.assertRaises(ValueError):receipt(bad,"1"*64,100,ev)
+        with self.assertRaises(ValueError):receipt(ident,"2"*64,100,ev)
+        with self.assertRaises(ValueError):receipt(ident,"1"*64,100,{**ev,"private.txt":{"bytes":1,"sha256":"1"*64}})
+        with self.assertRaises(ValueError):receipt(ident,"1"*64,p.RAW_CAP+1,ev)
     @staticmethod
     def archive_fixture():
         rows=[];files={}
