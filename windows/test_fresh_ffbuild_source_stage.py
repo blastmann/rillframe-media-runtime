@@ -220,6 +220,21 @@ class FullStageTests(unittest.TestCase):
             self.assertTrue(original.startswith("https://"));self.assertTrue(canonical.startswith("https://"))
             self.assertRegex(commit,r"^[0-9a-f]{40}$");self.assertRegex(tree,r"^[0-9a-f]{40}$")
         self.assertEqual(p.PROFILE[0][1],p.PROFILE[0][2])
+    def test_leaf_b_exact_pins_and_unchanged_legacy_profiles(self):
+        sources,components,recipes=p.source_profile(p.LEAF_B_GROUP)
+        self.assertEqual(sources[:3],p.PROFILE)
+        self.assertEqual(components[:2],p.COMPONENTS)
+        self.assertEqual(recipes[:2],p.FIXED_COMPONENT_FILES)
+        self.assertEqual([x[0] for x in sources[3:]],["ogg","gmp","libsamplerate"])
+        self.assertEqual([x["planned_output_names"] for x in components[2:]],[["libogg.a"],["libgmp.a"],["libsamplerate.a"]])
+        self.assertEqual([x[3:5] for x in sources[3:]],[('06a5e0262cdc28aa4ae6797627a783b5010440f0', '64942becdcbd17cf063a72027b89f71f94accbb8'), ('f9095918ead819c0a2340232891b5acac24b8085', '9487f9bc0086cf7d05de22c322c74431b2a63ff5'), ('0844c208f683527c08ea8a80acc13b398aa9c8bf', 'aaeafa8675eca452a6b38dfa1918290e0e495137')])
+        for component,local in zip(components[2:],recipes[2:],strict=True):
+            self.assertEqual(hashlib.sha256((Path(__file__).parent/local).read_bytes()).hexdigest(),component["recipe_sha256"])
+        for group,count in ((p.BASE_GROUP,3),(p.LIBPNG_GROUP,4),(p.XZ_GROUP,4),(p.FOUNDATION_GROUP,5)):
+            self.assertEqual(len(p.source_profile(group)[0]),count)
+        for bad in ("base-leaf", "base-leaf-b,base-xz", "leaf-b"):
+            with self.assertRaises(ValueError):p.source_profile(bad)
+
 class WorkflowReceiptGate(unittest.TestCase):
     def test_actual_workflow_poststage_heredoc_exact_fixed_group(self):
         # Execute the actual inline validator, not a duplicate implementation.
@@ -228,7 +243,7 @@ class WorkflowReceiptGate(unittest.TestCase):
         workflow=(Path(__file__).resolve().parent.parent/".github/workflows/fresh-ffbuild-source-stage.yml").read_text(encoding="utf8")
         start=workflow.index("          python3 -B - <<'PY'\n")+len("          python3 -B - <<'PY'\n")
         end=workflow.index("          PY\n",start);code=textwrap.dedent(workflow[start:end])
-        cases={"base":"INITIAL_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-libpng":"BASE_LIBPNG_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-xz":"BASE_XZ_SOURCE_GROUP_STAGED_NOT_CONSUMED"}
+        cases={"base":"INITIAL_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-libpng":"BASE_LIBPNG_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-xz":"BASE_XZ_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-leaf-b":"BASE_LEAF_B_SOURCE_GROUP_STAGED_NOT_CONSUMED","foundation-v1":"FOUNDATION_SOURCE_GROUP_STAGED_NOT_CONSUMED"}
         for group,status in cases.items():
             with tempfile.TemporaryDirectory() as td:
                 root=Path(td);out=root/"fresh-ffbuild-source-stage-out";out.mkdir();receipt=out/"receipt.json"

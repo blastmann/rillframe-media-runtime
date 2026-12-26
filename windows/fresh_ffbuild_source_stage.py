@@ -68,14 +68,40 @@ XZ_COMPONENT={"component":"xz","recipe":"scripts.d/25-xz.sh","staged_recipe":"re
               "declared_source_version":"5.8.5","required_development_prefix":["libiconv","zlib"]}
 
 
+# Fixed first leaf tranche; exact official nontruncated full Git trees, no
+# gitlinks/symlinks. Source-only pins; not a verified build/install profile.
+LEAF_B_GROUP="base-leaf-b"
+LEAF_B_SPECS=(
+    ("ogg","https://github.com/xiph/ogg.git","https://github.com/xiph/ogg.git",
+     "06a5e0262cdc28aa4ae6797627a783b5010440f0","64942becdcbd17cf063a72027b89f71f94accbb8","sources/ogg"),
+    ("gmp","https://github.com/BtbN/gmplib.git","https://github.com/BtbN/gmplib.git",
+     "f9095918ead819c0a2340232891b5acac24b8085","9487f9bc0086cf7d05de22c322c74431b2a63ff5","sources/gmp"),
+    ("libsamplerate","https://github.com/libsndfile/libsamplerate.git","https://github.com/libsndfile/libsamplerate.git",
+     "0844c208f683527c08ea8a80acc13b398aa9c8bf","aaeafa8675eca452a6b38dfa1918290e0e495137","sources/libsamplerate"),
+)
+LEAF_B_COMPONENTS=(
+    {"component":"ogg","recipe":"scripts.d/25-libogg.sh","staged_recipe":"recipes/25-libogg.sh",
+     "recipe_sha256":"f72086b3d86824174bacb8ee4fd4f966c9e13fd8a8242821f429252c77b6e585",
+     "sources":["ogg"],"planned_output_names":["libogg.a"]},
+    {"component":"gmp","recipe":"scripts.d/25-gmp.sh","staged_recipe":"recipes/25-gmp.sh",
+     "recipe_sha256":"9f984dc1f9e153d8ea10a6a163396f116cbad44e5b5048837a85c46502fbd9ec",
+     "sources":["gmp"],"planned_output_names":["libgmp.a"]},
+    {"component":"libsamplerate","recipe":"scripts.d/45-libsamplerate.sh","staged_recipe":"recipes/45-libsamplerate.sh",
+     "recipe_sha256":"628de3f8d1f8f71a375bf743f103e5583802f946cf82a2d1474e125f6891dc1f",
+     "sources":["libsamplerate"],"planned_output_names":["libsamplerate.a"]},
+)
+LEAF_B_RECIPE_FILES=("ogg_ffbuild_recipe.sh","gmp_ffbuild_recipe.sh","libsamplerate_ffbuild_recipe.sh")
+
+
 def source_profile(group=BASE_GROUP):
     # Fixed internal profile only: no caller-injected repository/recipe or
     # artifact-driven selection. Existing three-source group stays default.
-    need(type(group) is str and group in (BASE_GROUP,LIBPNG_GROUP,XZ_GROUP,FOUNDATION_GROUP),"Unknown fixed source group")
+    need(type(group) is str and group in (BASE_GROUP,LIBPNG_GROUP,XZ_GROUP,FOUNDATION_GROUP,LEAF_B_GROUP),"Unknown fixed source group")
     if group==BASE_GROUP:return PROFILE,COMPONENTS,FIXED_COMPONENT_FILES
     if group==LIBPNG_GROUP:return PROFILE+(LIBPNG_SPEC,),COMPONENTS+(LIBPNG_COMPONENT,),FIXED_COMPONENT_FILES+("libpng_ffbuild_recipe.sh",)
     if group==FOUNDATION_GROUP:return PROFILE+(LIBPNG_SPEC,XZ_SPEC),COMPONENTS+(LIBPNG_COMPONENT,XZ_COMPONENT),FIXED_COMPONENT_FILES+("libpng_ffbuild_recipe.sh","xz_ffbuild_recipe.sh")
-    return PROFILE+(XZ_SPEC,),COMPONENTS+(XZ_COMPONENT,),FIXED_COMPONENT_FILES+("xz_ffbuild_recipe.sh",)
+    if group==XZ_GROUP:return PROFILE+(XZ_SPEC,),COMPONENTS+(XZ_COMPONENT,),FIXED_COMPONENT_FILES+("xz_ffbuild_recipe.sh",)
+    return PROFILE+LEAF_B_SPECS,COMPONENTS+LEAF_B_COMPONENTS,FIXED_COMPONENT_FILES+LEAF_B_RECIPE_FILES
 
 def source_group_from_env(env):
     group=env.get("RILLFRAME_SOURCE_GROUP",BASE_GROUP)
@@ -614,6 +640,7 @@ def make_receipt(identity,stage_digest,tracked_bytes,evidence,commit_metadata,*,
     if group==LIBPNG_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_LIBPNG_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     elif group==XZ_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_XZ_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     elif group==FOUNDATION_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="FOUNDATION_SOURCE_GROUP_STAGED_NOT_CONSUMED")
+    elif group==LEAF_B_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_LEAF_B_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     return result
 
 
