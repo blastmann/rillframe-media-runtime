@@ -69,6 +69,6 @@ jobs:
             echo "Initial zlib + libiconv/gnulib staged input group. No runtime build or release."
             printf 'Candidate version: %s\nProducer ref: %s\nRevision: %s\nRun: %s (attempt 1)\n' "$VERSION" "$GITHUB_REF" "$GITHUB_SHA" "$GITHUB_RUN_ID"
             printf 'Artifact name: %s\nArtifact ID: %s\nArtifact archive SHA-256: %s\nStaged manifest SHA-256: %s\n' "$ARTIFACT_NAME" "$ARTIFACT_ID" "$ARTIFACT_DIGEST" "$MANIFEST_SHA"
-            echo "Same-run source consumer verified ZIP bytes and materialized input; proof-only verification discarded the stage. No offline build or guest mount was performed."
+            echo "Same-run source consumer verified ZIP bytes and materialized input, then reconstructed the original local libiconv Git index; proof-only verification discarded the stage and copy. No offline build, guest mount or network-isolation claim."
             echo "Complete source, notice, toolchain, link/relink and release acceptance: NOT ESTABLISHED."
           } >> "$GITHUB_STEP_SUMMARY"

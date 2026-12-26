@@ -13,6 +13,7 @@ from unittest.mock import patch
 import zipfile
 import fresh_ffbuild_source_consumer as c
 import fresh_ffbuild_source_stage as s
+import fresh_libiconv_index as idx
 
 def oid(b):return hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()
 def fixture_identity():
@@ -33,10 +34,15 @@ def zip_bytes(files,extra=None):
 def synthetic_group():
     _,(ident,pin)=fixture_identity()
     cwd=Path(__file__).parent.parent
-    entries=[];data={};profiles=[];repos=[];tracked=0
+    entries=[];data={};profiles=[];repos=[];tracked=0;commit_body=None;shallow=None;metadata=None
     for name,original,canonical,commit,_,dest in s.PROFILE:
         b=(name+" fixture").encode();path=dest+"/a";blob=oid(b)
-        tree=s.tree_hash([("a","100644",blob)]);profiles.append((name,original,canonical,commit,tree,dest))
+        tree=s.tree_hash([("a","100644",blob)])
+        if name=="libiconv":
+            commit_body=b"tree "+tree.encode()+b"\nparent "+b"3"*40+b"\n\nsynthetic fixture\n"
+            commit=hashlib.sha1(idx.raw_object("commit",commit_body)).hexdigest()
+            shallow=commit.encode()+b"\n";metadata=idx.metadata(commit_body,shallow,commit,tree)
+        profiles.append((name,original,canonical,commit,tree,dest))
         row={"path":"a","git_mode":"100644","git_blob":blob,"bytes":len(b),"sha256":c.sha(b)}
         ref={"original":original,"canonical":canonical,"redirects_followed":False}
         ref.update({"direct_https_fetch":True} if original==canonical else {"original_head_status":302,"canonical_head_status":200})
@@ -45,7 +51,7 @@ def synthetic_group():
         data[path]=b;tracked+=len(b)
     for component,n in zip(s.COMPONENTS,s.FIXED_COMPONENT_FILES,strict=True):
         data[component["staged_recipe"]]=(cwd/"windows"/n).read_bytes()
-    for n in ("fresh_ffbuild_source_stage.py","staged_source_manifest.py"):
+    for n in ("fresh_ffbuild_source_stage.py","staged_source_manifest.py","fresh_libiconv_index.py"):
         data["tools/"+n]=(cwd/"windows"/n).read_bytes()
     from pathlib import PurePosixPath
     dirs={str(parent) for n in data for parent in PurePosixPath(n).parents if str(parent)!="."}
@@ -63,9 +69,11 @@ def synthetic_group():
     check=s.verify_tar(io.BytesIO(tar.getvalue()),mf,pin["manifest_sha256"])
     files={"staged.json":mf,"full-git-trees.json":s.manifest.canonical_json({"schema":"fresh-ffbuild-full-git-trees-v1","repositories":repos}),
            "staged-tree.tar.gz":compressed,"stage-verification.json":s.manifest.canonical_json({"fixture":True}),
-           "archive-verification.json":s.manifest.canonical_json(check)}
+           "archive-verification.json":s.manifest.canonical_json(check),
+           "libiconv.commit-body":commit_body,"libiconv.shallow":shallow,"libiconv-commit-metadata.json":s.manifest.canonical_json(metadata)}
     evidence={n:{"bytes":len(b),"sha256":c.sha(b)} for n,b in files.items()}
-    files["receipt.json"]=s.manifest.canonical_json(s.make_receipt(ident,pin["manifest_sha256"],tracked,evidence))
+    with patch.object(s,"PROFILE",tuple(profiles)):
+        files["receipt.json"]=s.manifest.canonical_json(s.make_receipt(ident,pin["manifest_sha256"],tracked,evidence,metadata))
     raw=zip_bytes(files);pin["digest"]=c.sha(raw)
     return ident,pin,profiles,files,data,raw,cwd
 
@@ -97,7 +105,7 @@ class Consumer(unittest.TestCase):
         with patch.object(s,"PROFILE",tuple(profile)),tempfile.TemporaryDirectory() as d:
             self.assertEqual(c.unzip(raw,pin),files)
             import time
-            m,blobs,_=c.verify_group(files,ident,pin,cwd,time.monotonic()+10)
+            m,blobs,_,_=c.verify_group(files,ident,pin,cwd,time.monotonic()+10)
             dest=Path(d)/"stage";c.materialize(files["staged-tree.tar.gz"],m,blobs,dest,time.monotonic()+10)
             for n,b in data.items():self.assertEqual((dest/n).read_bytes(),b)
             bad=dict(blobs);bad[next(iter(bad))]="0"*40
@@ -105,7 +113,7 @@ class Consumer(unittest.TestCase):
             for key in ("release_authorized","same_run_build_consumed"):
                 changed=dict(files);receipt=json.loads(files["receipt.json"]);receipt[key]=True;changed["receipt.json"]=s.manifest.canonical_json(receipt)
                 with self.assertRaises(ValueError):c.verify_group(changed,ident,pin,cwd,time.monotonic()+10)
-            for n in ("staged.json","full-git-trees.json","staged-tree.tar.gz"):
+            for n in ("staged.json","full-git-trees.json","staged-tree.tar.gz","libiconv.commit-body","libiconv.shallow","libiconv-commit-metadata.json"):
                 changed=dict(files);changed[n]+=b"x"
                 with self.assertRaises((ValueError,json.JSONDecodeError)):c.verify_group(changed,ident,pin,cwd,time.monotonic()+10)
     @unittest.skipUnless(os.name=="posix","Actual safe symlink materialization on hosted Linux")
