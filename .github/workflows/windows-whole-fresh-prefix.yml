@@ -25,7 +25,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify full graph and receipt boundaries
-        run: python3 -B windows/test_fresh_whole_prefix.py
+        run: |
+          python3 -B windows/test_fresh_whole_prefix.py
+          python3 -B windows/test_whole_candidate_handoff.py
       - name: Build entire source dependency graph and existing full runtime
         shell: bash
         env:

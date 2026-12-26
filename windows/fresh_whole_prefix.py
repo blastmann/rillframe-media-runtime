@@ -593,7 +593,11 @@ def hosted(e):
     return Path(e["GITHUB_WORKSPACE"]).resolve(strict=True),Path(e["RUNNER_TEMP"]).resolve(strict=True)
 
 
-def run():
+def run(*, local_handoff_review=None):
+    # The public CLI/workflow always calls run() without a hook. Only a future
+    # protected Python caller may install this local scratch review callback;
+    # no workflow input, environment flag or publish path is provided here.
+    need(local_handoff_review is None or callable(local_handoff_review),"invalid local review hook")
     e=os.environ;work,temp=hosted(e);clean=clean_env(e)
     need(shutil.which("docker") and shutil.which("git"),"hosted producer tooling")
     need(shutil.disk_usage(temp).free>=30*GIB,"whole-prefix scratch capacity insufficient")
@@ -673,13 +677,24 @@ def run():
         renv.update(RILLFRAME_FRESH_PREFIX_IMAGE_ID=image,WINEPREFIX="/tmp/wine")
         flags=[part for k,v in renv.items() for part in ("-e",f"{k}={v}")]
         script="python3 -B windows/fresh_whole_prefix.py observe-prefix /opt/ffbuild prefix-before.json && bash build.sh && python3 -B windows/fresh_whole_prefix.py observe-prefix /opt/ffbuild prefix-after.json"
-        container=cmd(["docker","create","--name",f"rillframe-fresh-prefix-{e['GITHUB_RUN_ID']}","--mount",f"type=bind,src={work},dst=/workspace/producer",
+        mounts=["--mount",f"type=bind,src={work},dst=/workspace/producer"]
+        expected_mounts={"/workspace/producer":str(work)}
+        handoff_root=top/"local-handoff"
+        if local_handoff_review is not None:
+            # No bytes leave this job or private runner-owned scratch here.
+            need(shutil.disk_usage(temp).free>=25*GIB,"insufficient local handoff scratch capacity")
+            handoff_root.mkdir()
+            mounts.extend(["--mount",f"type=bind,src={handoff_root},dst=/handoff-stage"])
+            expected_mounts["/handoff-stage"]=str(handoff_root)
+            script+=" && python3 -B windows/whole_candidate_handoff.py stage-runtime"
+        container=cmd(["docker","create","--name",f"rillframe-fresh-prefix-{e['GITHUB_RUN_ID']}",*mounts,
                        "-w","/workspace/producer",*flags,image,"bash","-c",script],capture=True).decode().strip()
         need(re.fullmatch(r"[0-9a-f]{64}",container),"owned final container ID")
         try:
             info=json.loads(cmd(["docker","inspect",container],capture=True))[0]
-            need(info["Image"]==image and len(info["Mounts"])==1 and info["Mounts"][0]["Destination"]=="/workspace/producer"
-                 and info["Mounts"][0]["Source"]==str(work),"actual runtime image or mount mismatch")
+            need(info["Image"]==image and len(info["Mounts"])==len(expected_mounts)
+                 and {m["Destination"]:m["Source"] for m in info["Mounts"]}==expected_mounts,
+                 "actual runtime image or mount mismatch")
             cmd(["docker","start","-a",container],timeout=9000)
             state=json.loads(cmd(["docker","inspect",container],capture=True))[0]["State"]
             need(not state["Running"] and state["ExitCode"]==0,"whole runtime build failed")
@@ -696,6 +711,37 @@ def run():
              and candidate["producer_link_intake_sha256"]==file_identity(link/"producer-link-intake.json")["sha256"]
              ==material["producer_link_intake_sha256"],"actual runtime candidate binding")
         consumption=bind_prefix(before,after,material,base_inventory)
+        # The existing producer has already verified its complete SHA256SUMS
+        # set. Bind that exact manifest and the candidate JSON without another
+        # large scan on the default metadata-only lane.
+        producer_checksums_sha=file_identity(out/"SHA256SUMS")["sha256"]
+        candidate_manifest_sha=file_identity(out/"build/fresh-candidate.json")["sha256"]
+        local_stage=None
+        if local_handoff_review is not None:
+            from whole_candidate_handoff import graph_stage
+            original_recipe_archive=top/"original-upstream-recipe.tar"
+            git("archive","--format=tar","--prefix=ffbuild-recipe/","--output="+str(original_recipe_archive),COMMIT)
+            producer_recipe_archive=top/"original-producer-recipe.tar"
+            producer_tree=cmd(["git","-C",str(work),"rev-parse",e["GITHUB_SHA"]+"^{tree}"],capture=True).decode().strip()
+            need(HEX.fullmatch(producer_tree),"producer recipe tree identity")
+            cmd(["git","-C",str(work),"archive","--format=tar","--prefix=producer-recipe/",
+                "--output="+str(producer_recipe_archive),e["GITHUB_SHA"]],timeout=180)
+            local_stage=graph_stage(handoff_root,up,sources,recipe_records,base_evidence/"base-prefix.json",
+                work,original,sha(generated.encode()),sha(acquisition.encode()),
+                {"base-prefix.json":sha(base_raw),"prefix-before.json":sha(before_raw),"prefix-after.json":sha(after_raw)},
+                e,image,{"runtime_binary_sha256":binary["sha256"],"producer_output_checksums_sha256":producer_checksums_sha,
+                    "candidate_manifest_sha256":candidate_manifest_sha,
+                    "link_material_receipt_sha256":sha(material_raw),
+                    "producer_link_intake_sha256":candidate["producer_link_intake_sha256"]},
+                {"direct_build":Path("/workspace/producer/work/mpv/build"),"opaque_ffbuild_prefix":Path("/opt/ffbuild"),
+                    "cross_toolchain":Path("/opt/ct-ng")},original_recipe_archive,tree,producer_recipe_archive,producer_tree)
+            # The hook receives the local byte tree before scratch cleanup.
+            # No hook is currently supplied; adding one requires a separate
+            # reviewed policy and workflow. This module does not transfer bytes.
+            frozen_stage=canonical(local_stage)
+            local_handoff_review(handoff_root,json.loads(frozen_stage))
+            need(read(handoff_root/"local-handoff.json")==frozen_stage,
+                 "local handoff receipt changed during review")
         write(temp/"rillframe-whole-fresh-prefix-review.json",{
             "schema":"rillframe-windows-whole-fresh-prefix-review-v1","status":"ACTUAL_WHOLE_PREFIX_AND_RUNTIME_QUARANTINE_METADATA_ONLY",
             "recipe_revision":e["GITHUB_SHA"],"run_id":int(e["GITHUB_RUN_ID"]),"run_attempt":1,"candidate_version":e["RILLFRAME_CANDIDATE_VERSION"],
@@ -714,6 +760,8 @@ def run():
             "prefix_after_runtime":{"sha256":sha(after_raw),"payload_bytes":after["payload_bytes"],"records":len(after["files"])},
             "actual_runtime_binary":binary,"producer_link_intake_sha256":candidate["producer_link_intake_sha256"],
             "link_material_receipt_sha256":sha(material_raw),"actual_prefix_consumption":consumption,
+            "producer_output_checksums_sha256":producer_checksums_sha,"candidate_manifest_sha256":candidate_manifest_sha,
+            "local_observed_byte_stage":local_stage,
             "source_archive_bytes_uploaded":False,"prefix_bytes_uploaded":False,"runtime_bytes_uploaded":False,"relink_material_uploaded":False,
             "complete_corresponding_source_verified":False,"actual_link_closure_verified":False,"notice_completeness_verified":False,
             "distribution_rights_reviewed":False,"relink_verified":False,"release_authorized":False})
