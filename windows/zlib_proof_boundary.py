@@ -14,6 +14,8 @@ ZLIB_PREFIX_LIMITS={**LIMITS,"development-prefix.tar":18*1024**2,"prefix-mask.js
 ICONV_LIMITS={"generated-diff.json":8*1024**2,"bootstrap-log.json":64*1024,"component-guest.json":64*1024,
               "raw-libiconv.a":8*1024**2,"raw-libcharset.a":8*1024**2,
               "post-libiconv.a":8*1024**2,"post-libcharset.a":8*1024**2}
+LIBPNG_LIMITS={"png.h":512*1024,"pngconf.h":512*1024,"pnglibconf.h":512*1024,"raw-libpng18.a":8*1024**2,
+               "libpng18.pc":64*1024,"probe-link.map":4*1024**2,"probe-link.trace":256*1024,"component-guest.json":256*1024}
 MAX_OUTPUT=32*1024**2
 MAX_STREAM=34*1024**2
 TMPFS={"/work":"rw,exec,nosuid,nodev,size=512m,mode=1777",
@@ -34,18 +36,23 @@ def unique_pairs(rows):
     return result
 
 
-def exact_boundary(rows, cid, image, user, stage, evidence, runner, digest, *, profile='zlib', prefix_root=None):
+def exact_boundary(rows, cid, image, user, stage, evidence, runner, digest, *, profile='zlib', prefix_root=None, prefix_digest=None):
     need(isinstance(rows,list) and len(rows)==1 and isinstance(rows[0],dict),"Container inspect cardinality")
     row=rows[0]; host=row["HostConfig"]; cfg=row["Config"]
     need(re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*",user), "Expected nonroot numeric user")
-    need(profile in ("zlib","libiconv","zlib_prefix"),"Unknown fixed component profile")
-    need((prefix_root is not None)==(profile=="zlib_prefix"),"Exact prefix mask profile required")
+    need(profile in ("zlib","libiconv","zlib_prefix","libpng"),"Unknown fixed component profile")
+    need((prefix_root is not None)==(profile in ("zlib_prefix","libpng")),"Exact prefix mask profile required")
+    need((prefix_digest is not None)==(profile=="libpng"),"Exact dependent prefix manifest digest required")
     if profile in ("zlib","zlib_prefix"):
         entrypoint=["/bin/bash"]
         expected_cmd=["/runner/fresh_ffbuild_zlib_container.sh",digest]
-    else:
+    elif profile=="libiconv":
         entrypoint=["/usr/bin/python3"]
         expected_cmd=["-B","/runner/windows/fresh_ffbuild_iconv_guest.py",digest]
+    else:
+        need(type(prefix_digest) is str and re.fullmatch("[0-9a-f]{64}",prefix_digest),"Invalid dependency prefix digest")
+        entrypoint=["/usr/bin/python3"]
+        expected_cmd=["-B","/runner/windows/fresh_ffbuild_libpng_guest.py",digest,prefix_digest]
     need(isinstance(digest,str) and re.fullmatch(r"[0-9a-f]{64}",digest),"Invalid expected stage digest")
     need(row["Id"]==cid and row["Image"]==image and cfg["User"]==user
          and cfg["Entrypoint"]==entrypoint and cfg["Cmd"]==expected_cmd,
@@ -65,9 +72,10 @@ def exact_boundary(rows, cid, image, user, stage, evidence, runner, digest, *, p
     expected={"/stage":str(Path(stage).resolve(strict=True)),
               "/evidence":str(Path(evidence).resolve(strict=True)),
               "/runner":str(Path(runner).resolve(strict=True))}
-    if profile=="zlib_prefix":
+    if profile in ("zlib_prefix","libpng"):
         path=Path(prefix_root)
-        need(path.is_absolute() and path.is_dir() and not path.is_symlink() and not any(path.iterdir()),"Fresh empty prefix mask required")
+        need(path.is_absolute() and path.is_dir() and not path.is_symlink(),"Exact prefix mount directory required")
+        need(any(path.iterdir())==(profile=="libpng"),"Expected empty leaf or nonempty verified dependency prefix")
         expected["/opt/ffbuild"]=str(path.resolve(strict=True))
     binds={}; seen=set()
     for mount in row["Mounts"]:
@@ -86,12 +94,14 @@ def exact_boundary(rows, cid, image, user, stage, evidence, runner, digest, *, p
                  "Unexpected container mount")
     need(binds==expected,"Missing exact container bind")
     # Do not retain absolute host paths or raw Docker inspect/env.
-    return {"schema":"zlib-container-boundary-v2","container_id":cid,"image_config":image,
+    result={"schema":"zlib-container-boundary-v2","container_id":cid,"image_config":image,
             "nonroot_user":user,"network_mode":"none","readonly_root":True,"privileged":False,
             "cap_drop":["ALL"],"no_new_privileges":True,"log_driver":"none",
             "memory_bytes":2*1024**3,"nano_cpus":2_000_000_000,"pids_limit":128,
             "tmpfs":TMPFS,"bind_targets_readonly_rprivate":sorted(expected),
             "writable_host_bind_count":0,"expected_stage_manifest_sha256":digest,"component_profile":profile}
+    if profile=="libpng":result["expected_dependency_prefix_manifest_sha256"]=prefix_digest
+    return result
 
 
 def read_regular(path, max_bytes):
@@ -119,8 +129,8 @@ def read_regular(path, max_bytes):
 
 
 def parse_output(raw, *, profile='zlib'):
-    need(profile in ('zlib','libiconv','zlib_prefix'),'Unknown fixed component profile')
-    limits={'zlib':LIMITS,'libiconv':ICONV_LIMITS,'zlib_prefix':ZLIB_PREFIX_LIMITS}[profile]
+    need(profile in ('zlib','libiconv','zlib_prefix','libpng'),'Unknown fixed component profile')
+    limits={'zlib':LIMITS,'libiconv':ICONV_LIMITS,'zlib_prefix':ZLIB_PREFIX_LIMITS,'libpng':LIBPNG_LIMITS}[profile]
     # The guest emits POSIX ustar, not a generic archive. Parse only literal
     # regular headers; tarfile's higher-level PAX/GNU extension processing is
     # intentionally not used. Entire bounded stream is checked before writes.

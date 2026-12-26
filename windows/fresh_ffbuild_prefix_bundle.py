@@ -231,6 +231,22 @@ def materialize_base(validated,ident,dest):
     """Fresh owned host path; caller must inspect actual RO bind separately."""
     need(os.name=="posix","Linux materialized prefix required")
     m,files=merge_base(validated,ident)
+    _materialize(m,files,dest)
+    return m
+
+def materialize_zlib_dependency(validated,ident,dest):
+    """Only independently accepted raw zlib prefix, never an opaque base."""
+    need(os.name=="posix","Linux materialized prefix required")
+    m,files=validated
+    expected=manifest("zlib",ident,files,m["raw_archive_digests"],m["excluded_install_entry_count"])
+    need(canonical(expected)==canonical(m),"invalid zlib dependency prefix witness")
+    result={"schema":"fresh-ffbuild-zlib-dependency-prefix-v1","identity":ident,"components":["zlib"],
+            "files":{n:record(b) for n,b in sorted(files.items())},"readonly_mount_verified":False,
+            "downstream_component_link_proof_verified":False,"release_authorized":False}
+    _materialize(result,files,dest)
+    return result
+
+def _materialize(m,files,dest):
     own_dir(dest.parent);need(not dest.exists() and not dest.is_symlink(),"fresh prefix root required")
     dest.mkdir(mode=0o755)
     for n,b in sorted(files.items()):
@@ -239,20 +255,24 @@ def materialize_base(validated,ident,dest):
         p.chmod(0o644)
     for parent,dirs,_ in os.walk(dest):
         Path(parent).chmod(0o755)
-    verify_materialized_base(dest,m)
-    return m
+    verify_materialized(dest,m)
 
 def verify_materialized_base(root,expected):
-    """Host/guest rehash of merged payload; does not establish RO mount."""
+    need(expected.get("schema")=="fresh-ffbuild-merged-base-prefix-v1","base prefix schema")
+    return verify_materialized(root,expected)
+
+def verify_materialized(root,expected):
+    """Host/guest rehash of one exact allowed prefix; not a mount proof."""
     need(os.name=="posix","Linux prefix verification required")
     own_dir(root)
-    need(type(expected) is dict and expected.get("schema")=="fresh-ffbuild-merged-base-prefix-v1" and
-         expected.get("components")==sorted(PROFILES) and expected.get("readonly_mount_verified") is False and
+    need(type(expected) is dict and expected.get("schema") in ("fresh-ffbuild-merged-base-prefix-v1","fresh-ffbuild-zlib-dependency-prefix-v1") and
+         expected.get("components")==(sorted(PROFILES) if expected["schema"]=="fresh-ffbuild-merged-base-prefix-v1" else ["zlib"]) and expected.get("readonly_mount_verified") is False and
          expected.get("downstream_component_link_proof_verified") is False and expected.get("release_authorized") is False,"invalid merged prefix witness")
     identity(expected["identity"])
     rows=expected["files"];need(type(rows) is dict and 0<len(rows)<=MAX_FILES,"merged file count")
     names=set(rows);allowed=set();required=set()
-    for req,opt,_ in PROFILES.values():allowed|=req|opt;required|=req
+    for c in expected["components"]:
+        req,opt,_=PROFILES[c];allowed|=req|opt;required|=req
     need(required<=names<=allowed,"unexpected or missing merged prefix path")
     dirs={str(p.parent) for n in names for p in [Path(path_name(n))] if str(p.parent)!="."}
     for n in list(dirs):

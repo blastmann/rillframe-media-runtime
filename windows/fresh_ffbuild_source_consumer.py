@@ -45,10 +45,11 @@ def validate_run(run,ident):
          and run["event"]=="workflow_dispatch" and run["repository"]["id"]==REPO_ID
          and run["head_repository"]["id"]==REPO_ID and run["status"]=="in_progress","Not current same-run candidate")
 
-def validate_artifact(d,ident,pin,now):
+def validate_artifact(d,ident,pin,now,*,max_bytes=ZIP_CAP):
+    need(type(max_bytes) is int and 0<max_bytes<=ZIP_CAP,"Invalid artifact byte cap")
     run=d["workflow_run"];n=d["size_in_bytes"]
     expiry=dt.datetime.fromisoformat(d["expires_at"].replace("Z","+00:00"))
-    need(type(n) is int and 0<n<=ZIP_CAP and d["id"]==pin["id"] and d["name"]==pin["name"]
+    need(type(n) is int and 0<n<=max_bytes and d["id"]==pin["id"] and d["name"]==pin["name"]
          and d["digest"]=="sha256:"+pin["digest"] and d["expired"] is False and expiry>now
          and run["id"]==ident["run_id"] and run["head_sha"]==ident["producer_revision"]
          and run["head_branch"]==ident["producer_ref"].removeprefix("refs/heads/")
@@ -73,7 +74,8 @@ def read_bounded(resp,n,deadline):
     need(len(raw)<=n,"Artifact byte cap")
     return bytes(raw)
 
-def download(ident,pin,token):
+def download(ident,pin,token,*,max_bytes=ZIP_CAP):
+    need(type(max_bytes) is int and 0<max_bytes<=ZIP_CAP,"Invalid artifact byte cap")
     need(bool(token),"Missing scoped actions:read token")
     op=urllib.request.build_opener(urllib.request.ProxyHandler({}),stage.NoRedirect())
     base_headers={"Authorization":"Bearer "+token,"Accept":"application/vnd.github+json",
@@ -84,7 +86,7 @@ def download(ident,pin,token):
             return json.loads(read_bounded(r,256*1024,time.monotonic()+30),object_pairs_hook=stage.manifest.distinct_pairs)
     validate_run(metadata(API+"runs/"+str(ident["run_id"])),ident)
     url=API+"artifacts/"+str(pin["id"]);d=metadata(url)
-    n=validate_artifact(d,ident,pin,dt.datetime.now(dt.timezone.utc))
+    n=validate_artifact(d,ident,pin,dt.datetime.now(dt.timezone.utc),max_bytes=max_bytes)
     try:
         with op.open(urllib.request.Request(url+"/zip",headers=base_headers),timeout=20):
             raise ValueError("Expected exactly one artifact redirect")
@@ -117,13 +119,14 @@ def unzip(raw,pin):
             out[r.filename]=b
     return out
 
-def source_index(raw,m,cwd):
+def source_index(raw,m,cwd,*,group=stage.BASE_GROUP):
+    profile,components,_=stage.source_profile(group)
     doc=load(raw)
     need(type(doc) is dict and set(doc)=={"schema","repositories"} and doc["schema"]=="fresh-ffbuild-full-git-trees-v1"
-         and type(doc["repositories"]) is list and len(doc["repositories"])==len(stage.PROFILE),"Source tree receipt shape")
+         and type(doc["repositories"]) is list and len(doc["repositories"])==len(profile),"Source tree receipt shape")
     expected={e["path"]:e for e in m["entries"] if e["kind"]!="directory"}
     git_blobs={};tracked=0;rows_count=0
-    for spec,receipt in zip(stage.PROFILE,doc["repositories"],strict=True):
+    for spec,receipt in zip(profile,doc["repositories"],strict=True):
         name,original,canonical,commit,tree,dest=spec
         fields={"name","reference","commit","tree","destination","tracked_blob_count","tracked_bytes","files"}
         need(type(receipt) is dict and set(receipt)==fields and
@@ -152,7 +155,7 @@ def source_index(raw,m,cwd):
         stage.validate_repo_links(rows,links)
         tracked+=total;need(tracked<=stage.RAW_CAP and rows_count<=stage.BLOB_CAP,"Aggregate source bound")
     need(set(git_blobs)=={n for n in expected if n.startswith("sources/")},"Unlisted source files")
-    recipes={c["staged_recipe"]:c["recipe_sha256"] for c in stage.COMPONENTS}
+    recipes={c["staged_recipe"]:c["recipe_sha256"] for c in components}
     tools={"tools/"+n:stage.sha_file(cwd/"windows"/n) for n in ("fresh_ffbuild_source_stage.py","staged_source_manifest.py","fresh_libiconv_index.py")}
     need(set(expected)==set(git_blobs)|set(recipes)|set(tools),"Extra non-source stage files")
     dirs={e["path"] for e in m["entries"] if e["kind"]=="directory"}
@@ -162,15 +165,16 @@ def source_index(raw,m,cwd):
         need(expected[n]["kind"]=="file" and expected[n]["sha256"]==d,"Recipe/tool bytes mismatch")
     return git_blobs,tracked
 
-def verify_group(files,ident,pin,cwd,deadline):
+def verify_group(files,ident,pin,cwd,deadline,*,group=stage.BASE_GROUP):
+    profile,_,_=stage.source_profile(group)
     m=stage.manifest.parse_manifest(files["staged.json"],pin["manifest_sha256"],deadline)
     need(m["recipe_revision"]==ident["producer_revision"],"Stage producer revision mismatch")
-    git_blobs,tracked=source_index(files["full-git-trees.json"],m,cwd)
+    git_blobs,tracked=source_index(files["full-git-trees.json"],m,cwd,group=group)
     evidence={n:{"bytes":len(b),"sha256":sha(b)} for n,b in files.items() if n!="receipt.json"}
-    _,_,_,commit,tree,_=stage.PROFILE[1]
+    _,_,_,commit,tree,_=profile[1]
     metadata=iconv_index.metadata(files["libiconv.commit-body"],files["libiconv.shallow"],commit,tree)
     need(stage.manifest.canonical_json(metadata)==files["libiconv-commit-metadata.json"],"Same-fetch original Git metadata mismatch")
-    expected=stage.make_receipt(ident,pin["manifest_sha256"],tracked,evidence,metadata)
+    expected=stage.make_receipt(ident,pin["manifest_sha256"],tracked,evidence,metadata,group=group)
     need(stage.manifest.canonical_json(expected)==files["receipt.json"],"Stage receipt identity/claim mismatch")
     with gzip.GzipFile(fileobj=io.BytesIO(files["staged-tree.tar.gz"])) as stream:
         check=stage.verify_tar(stream,files["staged.json"],pin["manifest_sha256"],deadline=deadline)
@@ -219,9 +223,10 @@ def materialize(archive,m,git_blobs,dest,deadline):
     for name in sorted((n for n,e in rows.items() if e["kind"]=="directory"),key=lambda n:(-n.count("/"),n)):
         (dest/name).chmod(rows[name]["mode"])
 
-def prepare_group(raw,ident,pin,cwd,work):
+def prepare_group(raw,ident,pin,cwd,work,*,group=stage.BASE_GROUP):
+    profile,_,_=stage.source_profile(group)
     files=unzip(raw,pin);deadline=time.monotonic()+300
-    m,blobs,archive,metadata=verify_group(files,ident,pin,cwd,deadline)
+    m,blobs,archive,metadata=verify_group(files,ident,pin,cwd,deadline,group=group)
     materialize(files["staged-tree.tar.gz"],m,blobs,work/"stage",deadline)
     manifest_path=work/"staged.json";manifest_path.write_bytes(files["staged.json"])
     verified=stage.manifest.verify(str(work/"stage"),str(manifest_path),pin["manifest_sha256"])
@@ -235,7 +240,7 @@ def prepare_group(raw,ident,pin,cwd,work):
     shutil.copytree(work/"stage/sources/iconv",index_copy,symlinks=True)
     runner=stage.Runner(scratch,out)
     records=load(files["full-git-trees.json"])["repositories"]
-    _,_,_,commit,tree,_=stage.PROFILE[1]
+    _,_,_,commit,tree,_=profile[1]
     index_receipt=iconv_index.reconstruct(runner,index_copy,records[1]["files"],files["libiconv.commit-body"],files["libiconv.shallow"],commit,tree)
     git=Path(shutil.which("git",path=runner.env["PATH"])).resolve(strict=True)
     index_receipt["git_tool_sha256"]=stage.sha_file(git)
@@ -245,7 +250,7 @@ def prepare_group(raw,ident,pin,cwd,work):
     # The original mode bits remain manifest-bound. A future same-job isolated
     # build must mount this path READ ONLY and reverify before/after; chmod is
     # not a container boundary. No build is performed in this consumer.
-    return {"schema":"rillframe-windows-fresh-source-consumer-v1",**ident,
+    result={"schema":"rillframe-windows-fresh-source-consumer-v1",**ident,
             "source_artifact_id":pin["id"],"source_artifact_sha256":pin["digest"],"stage_manifest_sha256":pin["manifest_sha256"],
             "producer_receipt_sha256":sha(files["receipt.json"]),
             "archive_entries_verified":archive["verified_entry_count"],"git_blob_count_verified":len(blobs),
@@ -258,15 +263,17 @@ def prepare_group(raw,ident,pin,cwd,work):
             "all_required_inputs_verified":False,"source_assembly_verified":False,"opaque_ffbuild_inputs_replaced":False,
             "actual_complete_toolchain_source_verified":False,"actual_link_closure_verified":False,
             "notice_completeness_verified":False,"relink_verified":False,"release_authorized":False}
+    if group==stage.LIBPNG_GROUP:result["source_group"]=group
+    return result
 
 def main():
-    ident,pin=request_identity(os.environ);token=os.environ.pop("GH_TOKEN","")
+    ident,pin=request_identity(os.environ);group=stage.source_group_from_env(os.environ);token=os.environ.pop("GH_TOKEN","")
     # Never retain token or signed URL in output or pass to subprocesses.
     raw=download(ident,pin,token);del token
     root=Path(os.environ["RUNNER_TEMP"]);stage.no_symlink_chain(root)
     need(shutil.disk_usage(root).free>=2*1024**3,"Owned stage disk floor")
     with tempfile.TemporaryDirectory(prefix="fresh-source-consumer-",dir=root) as temp:
-        result=prepare_group(raw,ident,pin,Path.cwd(),Path(temp))
+        result=prepare_group(raw,ident,pin,Path.cwd(),Path(temp),group=group)
         print(stage.manifest.canonical_json(result).decode().strip())
     # Proof-only CLI discards materialized bytes. Future same-job component
     # builder can invoke prepare_group inside its owned temporary lifetime.

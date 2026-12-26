@@ -42,7 +42,9 @@ def verify_prefix_receipt(ident,pin,files,container):
             "development_prefix_observed":True,"downstream_link_proof_verified":False,
             "postprocess_promotion_authorized":False}
 
-def build_receipt(ident,pin,source_receipt,files,oci_bytes,runner_hash,container,*,profile="zlib"):
+def build_receipt(ident,pin,source_receipt,files,oci_bytes,runner_hash,container,*,profile="zlib",group=intake.stage.BASE_GROUP):
+    intake.stage.source_profile(group)
+    need(source_receipt.get("source_group")==group if group==intake.stage.LIBPNG_GROUP else source_receipt.get("source_group") is None,"source group selection mismatch")
     need(source_receipt.get("schema")=="rillframe-windows-fresh-source-consumer-v1"
          and source_receipt["status"]=="SOURCE_STAGE_AND_LOCAL_INDEX_VERIFIED_NOT_BUILT"
          and source_receipt.get("libiconv_authentic_index_reconstruction_verified") is True
@@ -85,10 +87,11 @@ def build_receipt(ident,pin,source_receipt,files,oci_bytes,runner_hash,container
                 actual_complete_toolchain_source_verified=False,actual_link_closure_verified=False,
                 notice_completeness_verified=False,relink_verified=False,release_authorized=False)
     if profile=="zlib_prefix":result.update(verify_prefix_receipt(ident,pin,files,container))
+    if group==intake.stage.LIBPNG_GROUP:result["source_group"]=group
     return result
 
 
-def build(work,cwd,ident,pin,intake_receipt):
+def build(work,cwd,ident,pin,intake_receipt,*,group=intake.stage.BASE_GROUP):
     need(shutil.disk_usage(work).free>=12*1024**3,"Hosted scratch disk floor")
     stage=work/"stage";manifest=work/"staged.json"
     evidence=work/"evidence";evidence.mkdir()
@@ -145,7 +148,7 @@ def build(work,cwd,ident,pin,intake_receipt):
     for name,witness in runner_hashes.items():
         b=boundary.read_regular(runner/name,512*1024)
         need(witness=={"bytes":len(b),"sha256":sha(b)},"prefix runner changed")
-    receipt=build_receipt(ident,pin,intake_receipt,files,oci,runner_hash,container,profile="zlib_prefix")
+    receipt=build_receipt(ident,pin,intake_receipt,files,oci,runner_hash,container,profile="zlib_prefix",group=group)
     receipt["prefix_runner_files"]=runner_hashes
     # Exact fixed output set; never export materialized source tree or Docker dir.
     published={**files,"receipt.json":canonical(receipt),"source-intake.json":canonical(intake_receipt),
@@ -159,16 +162,16 @@ def build(work,cwd,ident,pin,intake_receipt):
 
 def main():
     need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_OS")=="Linux","Hosted proof only")
-    ident,pin=intake.request_identity(os.environ)
+    ident,pin=intake.request_identity(os.environ);group=intake.stage.source_group_from_env(os.environ)
     token=os.environ.pop("GH_TOKEN","")
     raw=intake.download(ident,pin,token);del token
     tmp=Path(os.environ["RUNNER_TEMP"]);intake.stage.no_symlink_chain(tmp)
     need(shutil.disk_usage(tmp).free>=13*1024**3,"Initial disk floor")
     with tempfile.TemporaryDirectory(prefix="fresh-zlib-component-",dir=tmp) as directory:
         work=Path(directory);cwd=Path.cwd()
-        source_receipt=intake.prepare_group(raw,ident,pin,cwd,work)
+        source_receipt=intake.prepare_group(raw,ident,pin,cwd,work,group=group)
         del raw
-        receipt=build(work,cwd,ident,pin,source_receipt)
+        receipt=build(work,cwd,ident,pin,source_receipt,group=group)
         print(canonical({"artifact_name":receipt["artifact_name"],"sha256":receipt["raw_install_archive_sha256"],
                          "status":receipt["status"],"release_authorized":False}).decode().strip())
 
