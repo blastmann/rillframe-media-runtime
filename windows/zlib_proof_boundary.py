@@ -20,6 +20,9 @@ ICONV_PREFIX_LIMITS={**ICONV_LIMITS,"development-prefix.tar":18*1024**2,"prefix-
 XZ_LIMITS={"raw-liblzma.a":8*1024**2,"development-prefix.tar":18*1024**2,"component-guest.json":256*1024}
 LEAF_LIMITS={n:{"raw-"+a:8*1024**2,"development-prefix.tar":18*1024**2,"component-guest.json":256*1024}
              for n,a in (("ogg","libogg.a"),("gmp","libgmp.a"),("libsamplerate","libsamplerate.a"))}
+LEAF_A_ARCHIVES={"brotli":("libbrotlicommon.a","libbrotlidec.a","libbrotlienc.a"),"zstd":("libzstd.a",),"fribidi":("libfribidi.a",),"libunibreak":("libunibreak.a",)}
+LEAF_LIMITS.update({n:{**{"raw-"+a:8*1024**2 for a in archives},"development-prefix.tar":18*1024**2,"component-guest.json":256*1024}
+                    for n,archives in LEAF_A_ARCHIVES.items()})
 MAX_OUTPUT=32*1024**2
 MAX_STREAM=34*1024**2
 TMPFS={"/work":"rw,exec,nosuid,nodev,size=512m,mode=1777",
@@ -58,7 +61,7 @@ def exact_boundary(rows, cid, image, user, stage, evidence, runner, digest, *, p
         elif profile=="libiconv_prefix_foundation":expected_cmd.append("capture-prefix-foundation")
     elif profile in LEAF_LIMITS:
         entrypoint=["/usr/bin/python3"]
-        expected_cmd=["-B","/runner/windows/fresh_ffbuild_leaf_b_guest.py",profile,digest]
+        expected_cmd=["-B","/runner/windows/fresh_ffbuild_leaf_a_guest.py" if profile in LEAF_A_ARCHIVES else "/runner/windows/fresh_ffbuild_leaf_b_guest.py",profile,digest]
     else:
         need(type(prefix_digest) is str and re.fullmatch("[0-9a-f]{64}",prefix_digest),"Invalid dependency prefix digest")
         entrypoint=["/usr/bin/python3"]

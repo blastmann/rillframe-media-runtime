@@ -93,14 +93,44 @@ LEAF_B_COMPONENTS=(
 LEAF_B_RECIPE_FILES=("ogg_ffbuild_recipe.sh","gmp_ffbuild_recipe.sh","libsamplerate_ffbuild_recipe.sh")
 
 
+# Fixed leaf A full trees, including exact in-tree symlinks. No build claims.
+LEAF_A_GROUP="base-leaf-a"
+LEAF_A_SPECS=(
+    ("brotli","https://github.com/google/brotli.git","https://github.com/google/brotli.git",
+     "eb91887887564007363be8e098a1809bae3967b0","b2d36507c2af5c52da038d01fe0f57033a5dd05b","sources/brotli"),
+    ("zstd","https://github.com/facebook/zstd.git","https://github.com/facebook/zstd.git",
+     "9943ea1f2693dc150750b9b90ab728544431091d","fb73124be58775f9a9e5a5070b8fdde99fc5170b","sources/zstd"),
+    ("fribidi","https://github.com/fribidi/fribidi.git","https://github.com/fribidi/fribidi.git",
+     "15393e4937aa95bcf865d92143735746aeb654fa","adeb99f1d2cca22790e151451aaa844db4214e5c","sources/fribidi"),
+    ("libunibreak","https://github.com/adah1972/libunibreak.git","https://github.com/adah1972/libunibreak.git",
+     "9266fa15190eb2017476e6315b5176143a8f80b3","e08db17a199760e3ef5469e4335a3d5447a7f428","sources/libunibreak"),
+)
+LEAF_A_COMPONENTS=(
+    {"component":"brotli","recipe":"scripts.d/45-brotli.sh","staged_recipe":"recipes/45-brotli.sh",
+     "recipe_sha256":"fc315a0ef8d04fb3f8d6354f8a2c8d7f9be7e13a6972d8646362876e143d31fe",
+     "sources":["brotli"],"planned_output_names":["libbrotlicommon.a", "libbrotlidec.a", "libbrotlienc.a"]},
+    {"component":"zstd","recipe":"scripts.d/45-zstd.sh","staged_recipe":"recipes/45-zstd.sh",
+     "recipe_sha256":"14a97059bea7ec35056ace95c8bfa132dbe1f659641054b5c6a65d376847cbe1",
+     "sources":["zstd"],"planned_output_names":["libzstd.a"]},
+    {"component":"fribidi","recipe":"scripts.d/25-fribidi.sh","staged_recipe":"recipes/25-fribidi.sh",
+     "recipe_sha256":"30c4aae070327a1b5804350d7995f18642013ee57c952fb6aee982acea51ce76",
+     "sources":["fribidi"],"planned_output_names":["libfribidi.a"]},
+    {"component":"libunibreak","recipe":"scripts.d/45-libunibreak.sh","staged_recipe":"recipes/45-libunibreak.sh",
+     "recipe_sha256":"218c20661bb8b63b67b18bc442de2d113d634c72872ef470fae183a3aa13393b",
+     "sources":["libunibreak"],"planned_output_names":["libunibreak.a"]},
+)
+LEAF_A_RECIPE_FILES=('brotli_ffbuild_recipe.sh', 'zstd_ffbuild_recipe.sh', 'fribidi_ffbuild_recipe.sh', 'libunibreak_ffbuild_recipe.sh')
+
+
 def source_profile(group=BASE_GROUP):
     # Fixed internal profile only: no caller-injected repository/recipe or
     # artifact-driven selection. Existing three-source group stays default.
-    need(type(group) is str and group in (BASE_GROUP,LIBPNG_GROUP,XZ_GROUP,FOUNDATION_GROUP,LEAF_B_GROUP),"Unknown fixed source group")
+    need(type(group) is str and group in (BASE_GROUP,LIBPNG_GROUP,XZ_GROUP,FOUNDATION_GROUP,LEAF_B_GROUP,LEAF_A_GROUP),"Unknown fixed source group")
     if group==BASE_GROUP:return PROFILE,COMPONENTS,FIXED_COMPONENT_FILES
     if group==LIBPNG_GROUP:return PROFILE+(LIBPNG_SPEC,),COMPONENTS+(LIBPNG_COMPONENT,),FIXED_COMPONENT_FILES+("libpng_ffbuild_recipe.sh",)
     if group==FOUNDATION_GROUP:return PROFILE+(LIBPNG_SPEC,XZ_SPEC),COMPONENTS+(LIBPNG_COMPONENT,XZ_COMPONENT),FIXED_COMPONENT_FILES+("libpng_ffbuild_recipe.sh","xz_ffbuild_recipe.sh")
     if group==XZ_GROUP:return PROFILE+(XZ_SPEC,),COMPONENTS+(XZ_COMPONENT,),FIXED_COMPONENT_FILES+("xz_ffbuild_recipe.sh",)
+    if group==LEAF_A_GROUP:return PROFILE+LEAF_A_SPECS,COMPONENTS+LEAF_A_COMPONENTS,FIXED_COMPONENT_FILES+LEAF_A_RECIPE_FILES
     return PROFILE+LEAF_B_SPECS,COMPONENTS+LEAF_B_COMPONENTS,FIXED_COMPONENT_FILES+LEAF_B_RECIPE_FILES
 
 def source_group_from_env(env):
@@ -640,6 +670,7 @@ def make_receipt(identity,stage_digest,tracked_bytes,evidence,commit_metadata,*,
     if group==LIBPNG_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_LIBPNG_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     elif group==XZ_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_XZ_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     elif group==FOUNDATION_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="FOUNDATION_SOURCE_GROUP_STAGED_NOT_CONSUMED")
+    elif group==LEAF_A_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_LEAF_A_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     elif group==LEAF_B_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_LEAF_B_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     return result
 
