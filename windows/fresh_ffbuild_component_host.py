@@ -54,8 +54,10 @@ class Docker:
         self.env={"PATH":"/usr/bin:/bin:/usr/local/bin","HOME":str(self.home),
                   "DOCKER_CONFIG":str(self.config),"LC_ALL":"C","LANG":"C","TZ":"UTC"}
         self.deadline=time.monotonic()+720
+        self.last_returncode=None
 
     def run(self, args, seconds, cap=CAP):
+        self.last_returncode=None
         need(0<cap<=MAX_STREAM and time.monotonic()<self.deadline,"Docker command bound")
         out=self.root/"command.out";err=self.root/"command.err"
         def limits():
@@ -67,6 +69,7 @@ class Docker:
             result=subprocess.run(["/usr/bin/docker",*args],stdin=subprocess.DEVNULL,cwd=self.root,
                                   stdout=stdout,stderr=stderr,env=self.env,preexec_fn=limits,
                                   timeout=min(seconds,max(1,self.deadline-time.monotonic())))
+        self.last_returncode=result.returncode
         need(result.returncode==0 and out.stat().st_size<=cap and err.stat().st_size<=cap,"Docker command failed")
         return out.read_bytes()
 
