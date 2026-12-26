@@ -308,3 +308,112 @@ def review(root, run, plan, receipts):
                               "actual_link_replay_not_run"],"scan_budget_used":budget,"bytes_uploaded":False}
     need(len(whole.canonical(result)) <= MAX_METADATA, "source notice review metadata cap")
     return result
+
+def review_observed_handoff(root, run, graph, observer_sha, *, staged_bytes):
+    """Fixed host-only local callback for the already observed offline graph.
+
+    Never place raw review data in the upload path or the staged inventory.
+    The caller owns the enclosing temporary directory; return metadata only.
+    """
+    import shutil
+    from whole_stage_observer import collect_receipts, review_observation
+
+    groot = root/"graph"; rroot = root/"runtime"; rows = graph["members"]
+    need(graph["stage_observation_summary_sha256"] == observer_sha
+         and rows["stage-observer/summary.json"]["sha256"] == observer_sha,
+         "observed source index summary identity")
+    context, plan, collection, resolution, summary = (
+        staged_json(groot,rows,"stage-observer/"+name) for name in
+        ("context.json","stage-plan.json","collection.json","resolution.json","summary.json"))
+    need(summary["status"] == "ACTUAL_SAME_RUN_INSTALL_DELTA_OBSERVED_ONLY"
+         and all(type(summary[k]) is type(v) and summary[k] == v for k,v in run.items())
+         and summary["runtime_binary_sha256"] == graph["runtime_binary_sha256"]
+         and summary["raw_bytes_uploaded"] is False
+         and all(summary[k] is False for k in provenance.NEGATIVE)
+         and summary["context_sha256"] == provenance.canonical_sha(context)
+         and summary["collection_sha256"] == provenance.canonical_sha(collection)
+         and summary["resolution_sha256"] == provenance.canonical_sha(resolution),
+         "observed source index cross-stage identity")
+    receipts, checked_collection = collect_receipts(groot/"stage-observer/receipts",plan,context)
+    need(checked_collection == collection, "observed source index receipt collection differs")
+    # Derive the previously observed resolution again from held stage bytes;
+    # this uses canonical file identities, not untrusted names or prior runs.
+    raws = [whole.read(handoff.ordinary(p)) for p in (
+        rroot/"out/build/link-material-preservation.json",
+        groot/"prefix-inventory/base-prefix.json",
+        groot/"prefix-inventory/prefix-before.json",
+        groot/"prefix-inventory/prefix-after.json")]
+    checked_summary, checked_resolution = review_observation(plan,receipts,context,checked_collection,
+        run["fresh_local_image_id"],graph["runtime_binary_sha256"],*raws)
+    need(checked_summary == summary and checked_resolution == resolution,
+         "observed source index resolution differs")
+    need(type(staged_bytes) is int and 0 < staged_bytes <= handoff.MAX_TOTAL
+         and shutil.disk_usage(root.parent).free >= 2*MAX_METADATA,
+         "source index scratch budget")
+    # This exact helper re-verifies all staged runtime/graph/direct members
+    # again before source scanning. No second staging or archive extraction.
+    index = review(root,run,plan,receipts)
+    need(index["ownership"] == resolution
+         and index["runtime_stage_sha256"] == graph["runtime_stage_sha256"]
+         and index["graph_stage_sha256"] == handoff.file_identity(groot/handoff.FINAL_RECEIPT)["sha256"]
+         and index["runtime_binary_sha256"] == graph["runtime_binary_sha256"]
+         and all(index[k] is False for k in handoff.NEGATIVE)
+         and index["bytes_uploaded"] is False, "observed source index differs from actual receipt")
+    raw = whole.canonical(index)
+    need(0 < len(raw) <= MAX_METADATA and staged_bytes+len(raw) <= handoff.MAX_TOTAL,
+         "source index aggregate scratch bound")
+    path = root.parent/"source-notice-index.json"
+    handoff.ordinary(path.parent,True)
+    with path.open("xb") as stream:
+        stream.write(raw)
+    identity = handoff.file_identity(path,cap=MAX_METADATA)
+    need(identity == {"bytes":len(raw),"sha256":whole.sha(raw)}, "source index local write differs")
+
+    # The only emitted data is bounded semantic counts, ordinals and hashes.
+    # In particular no path/notice/member string, archive bytes, or full index.
+    stages = {str(d["ordinal"]):{"ordinal":d["ordinal"],"has_acquired_source":d["source"] is not None,
+        "observed_changed_materials":len(r["added_or_changed"]),"observed_removed_materials":len(r["removed"]),
+        "linked_material_candidate_count":0,"notice_named_regular_count":0,
+        "unresolved_notice_named_count":0,"nested_archive_count":0,"source_link_count":0,
+        "duplicate_archive_path_count":0,"other_special_archive_count":0}
+        for d,r in zip(plan,receipts)}
+    for row in resolution["materials"]:
+        for ordinal in row["candidate_stage_ordinals"]:
+            stages[str(ordinal)]["linked_material_candidate_count"]+=1
+    for ordinal,value in index["observed_source_archives"].items():
+        observation=value["source_observation"]; stage=stages[ordinal]
+        need(observation["notice_inventory_complete"] is False
+             and observation["source_archive_extraction_verified"] is False,"source archive proof boundary")
+        notices = observation["candidate_notices"]
+        observed=sum(r["status"]=="observed_notice_named_regular_bytes" for r in notices)
+        stage.update(notice_named_regular_count=observed,unresolved_notice_named_count=len(notices)-observed,
+                     nested_archive_count=observation["nested_archive_records"],
+                     source_link_count=observation["link_records"],duplicate_archive_path_count=observation["duplicate_path_records"],
+                     other_special_archive_count=observation["other_special_records"])
+    selections=index["link_selections"]
+    need(all(s["exact_selected_occurrence_verified"] is False for s in selections),"link selection proof boundary")
+    result={"schema":"windows-whole-source-notice-local-summary-v1",**run,**handoff.NEGATIVE,
+            "status":"LOCAL_SOURCE_NOTICE_LOCATORS_INDEXED_NOT_CORRESPONDENCE",
+            "runtime_binary_sha256":index["runtime_binary_sha256"],"source_notice_index_sha256":identity["sha256"],
+            "source_notice_index_bytes":identity["bytes"],"graph_stage_sha256":index["graph_stage_sha256"],
+            "runtime_stage_sha256":index["runtime_stage_sha256"],"stage_observation_summary_sha256":observer_sha,
+            "resolution_sha256":summary["resolution_sha256"],
+            "stage_count":len(stages),"source_archive_count":len(index["observed_source_archives"]),
+            "material_status_counts":resolution["material_status_counts"],
+            "link_selection_count":len(selections),"unresolved_link_path_count":sum(s["material_path"] is None for s in selections),
+            "selected_occurrence_unproven_count":sum(s["kind"]=="selected_member" for s in selections),
+            "source_notice_correspondence_unproven_material_count":len(resolution["materials"]),
+            "direct_notice_locator_count":len(index["direct_producer_notice_members"]),
+            "per_stage_counts":[stages[str(i)] for i in range(len(stages))],
+            "scan_budget_used":index["scan_budget_used"],"raw_index_retained_only_in_owned_scratch":True,"bytes_uploaded":False}
+    need(len(whole.canonical(result))<=128*1024,"source index summary metadata bound")
+    # Verify the exact staged observer evidence still exists plus raw index
+    # bytes and all three receipt identities before the scratch owner exits.
+    rechecked,rechecked_collection=collect_receipts(groot/"stage-observer/receipts",plan,context)
+    need(rechecked==receipts and rechecked_collection==collection
+         and handoff.file_identity(path,cap=MAX_METADATA)==identity
+         and handoff.file_identity(groot/handoff.FINAL_RECEIPT)["sha256"]==index["graph_stage_sha256"]
+         and handoff.file_identity(rroot/handoff.RUNTIME_RECEIPT)["sha256"]==index["runtime_stage_sha256"]
+         and handoff.file_identity(root/"direct"/handoff.DIRECT_INPUT_RECEIPT)["sha256"]==graph["direct_input_stage_sha256"],
+         "source index staged identities changed")
+    return result

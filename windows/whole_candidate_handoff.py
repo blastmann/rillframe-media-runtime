@@ -724,15 +724,19 @@ def review_direct_stage(root, result, *, env=None):
          and result["runtime_members"]==summaries["runtime"]["members"] and result["graph_members"]==summaries["graph"]["members"],
          "offline review cross-stage binding")
     observer_sha=graph.get("stage_observation_summary_sha256")
+    source_notice_summary=None
     if observer_sha is not None:
         observer_name="stage-observer/summary.json"
         need(graph["members"][observer_name]["sha256"]==observer_sha,"offline review stage observer digest")
+        from whole_source_notice_index import review_observed_handoff
+        source_notice_summary=review_observed_handoff(root,run,graph,observer_sha,staged_bytes=total)
     else:need(not any(name.startswith("stage-observer/") for name in graph["members"]),"unexpected stage observer members")
     need(whole.read(ordinary(root/"local-handoff.json"))==handoff_raw,"offline review handoff changed")
     return {"schema":"windows-whole-local-inventory-review-v1",**run,**NEGATIVE,
             "status":"OBSERVED_LOCAL_MEMBER_INVENTORIES_REVERIFIED",
             "local_handoff_sha256":whole.sha(handoff_raw),"parts":summaries,"member_bytes":total,
             **({"stage_observation_summary_sha256":observer_sha} if observer_sha is not None else {}),
+            **({"source_notice_index_review":source_notice_summary} if source_notice_summary is not None else {}),
             "runtime_binary_sha256":runtime["runtime_binary_sha256"],
             "runtime_build_network_none":True,"bytes_uploaded":False,
             "runtime_direct_source_acquisition_network_isolated":False,"base_toolchain_full_source_verified":False}

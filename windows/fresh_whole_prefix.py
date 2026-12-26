@@ -806,6 +806,11 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
                 if observe_stages:
                     need(local_review.get("stage_observation_summary_sha256")==sha(canonical(observer_summary)),
                          "fixed local observer summary was not reverified")
+                    source_notice=local_review.get("source_notice_index_review",{})
+                    need(source_notice.get("status")=="LOCAL_SOURCE_NOTICE_LOCATORS_INDEXED_NOT_CORRESPONDENCE"
+                         and source_notice.get("stage_observation_summary_sha256")==sha(canonical(observer_summary))
+                         and source_notice.get("bytes_uploaded") is False
+                         and source_notice.get("release_authorized") is False,"fixed local source notice index did not complete")
             need(read(handoff_root/"local-handoff.json")==frozen_stage,
                  "local handoff receipt changed during review")
         write(temp/"rillframe-whole-fresh-prefix-review.json",{

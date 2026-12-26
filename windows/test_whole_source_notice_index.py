@@ -132,17 +132,26 @@ class IndexTests(unittest.TestCase):
         add(r,"review-evidence/link-input-intake.json",whole.canonical(mapped))
         add(r,"review-evidence/archive-member-intake.json",whole.canonical(supplement))
         add(r,"relink-inputs/opaque_ffbuild_prefix/lib/a.a",b"actual material")
-        material={"materials":[{"path":key,"domain":"opaque_ffbuild_prefix",**product,
+        bin_sha=whole.sha(b"runtime bytes");adapter_sha="a"*64
+        add(r,"out/runtime/libmpv-2.dll",b"runtime bytes")
+        material={"runtime_binary_sha256":bin_sha,"materials":[{"path":key,"domain":"opaque_ffbuild_prefix",**product,
                                "load_records":1,"selected_member_records":0}],"unresolved_paths":[],
                   "post_test_resolved_input_bytes_match_link_observation":True,
                   "release_authorized":False, **{k:RUN[k] for k in ("recipe_revision","run_id","run_attempt")},
                   "link_input_intake_sha256":r.rows["review-evidence/link-input-intake.json"]["sha256"],
                   "candidate_archive_intake_sha256":r.rows["review-evidence/archive-member-intake.json"]["sha256"]}
         add(r,"out/build/link-material-preservation.json",whole.canonical(material))
-        bin_sha="a"*64
+
         r.receipt(handoff.RUNTIME_RECEIPT,{"schema":handoff.SCHEMA,"part":"runtime",**run,**handoff.NEGATIVE,
-                 "runtime_binary_sha256":bin_sha,"all_observed_resolved_input_bytes_staged":True,
+                 "runtime_binary_sha256":bin_sha,"all_observed_resolved_input_bytes_staged":True,"offline_adapter_sha256":adapter_sha,
                  "link_material_receipt_sha256":r.rows["out/build/link-material-preservation.json"]["sha256"]})
+        runtime_sha=handoff.file_identity(r.root/handoff.RUNTIME_RECEIPT)["sha256"]
+        direct=handoff.Stage(root/"direct")
+        add(direct,"blobs/direct-input",b"actual direct input")
+        direct.receipt(handoff.DIRECT_INPUT_RECEIPT,{"schema":handoff.SCHEMA,"part":"direct-input",**run,**handoff.NEGATIVE,
+                   "runtime_stage_sha256":runtime_sha,"offline_adapter_sha256":adapter_sha,
+                   "all_observed_retained_input_bytes_staged":True,"retained_partition_count":len(handoff.profile.PARTITIONS)})
+        direct_sha=handoff.file_identity(direct.root/handoff.DIRECT_INPUT_RECEIPT)["sha256"]
         g=handoff.Stage(root/"graph")
         add(g,"original-graph.Dockerfile",original.encode())
         tracked=self.root/"tracked.tar"
@@ -163,7 +172,23 @@ class IndexTests(unittest.TestCase):
         for name,value in zip(("base-prefix.json","prefix-before.json","prefix-after.json"),
                               (index({}),index({"lib/a.a":b"actual material"}),index({"lib/a.a":b"actual material"}))):
             add(g,"prefix-inventory/"+name,whole.canonical(value))
-        g.receipt(handoff.FINAL_RECEIPT,{"schema":handoff.SCHEMA,"part":"graph",**run,**handoff.NEGATIVE,
+        from whole_stage_observer import SCHEMA, receipt_name, collect_receipts, review_observation
+        context={"schema":SCHEMA,**RUN,**p.NEGATIVE,"stage_count":len(plan),
+                 "stage_plan_sha256":p.canonical_sha(plan),"pinned_generated_graph_sha256":"a"*64,
+                 "instrumented_graph_sha256":"b"*64,"module_index_sha256":"c"*64}
+        for d,receipt in zip(plan,receipts):
+            add(g,"stage-observer/receipts/"+receipt_name(d),whole.canonical(receipt))
+        actual,collection=collect_receipts(g.root/"stage-observer/receipts",plan,context)
+        self.assertEqual(actual,receipts)
+        summary,resolution=review_observation(plan,actual,context,collection,run["fresh_local_image_id"],bin_sha,
+          whole.canonical(material),*(whole.read(g.root/"prefix-inventory"/name) for name in
+                                      ("base-prefix.json","prefix-before.json","prefix-after.json")))
+        for name,value in (("context.json",context),("stage-plan.json",plan),("collection.json",collection),
+                           ("resolution.json",resolution),("summary.json",summary)):
+            add(g,"stage-observer/"+name,whole.canonical(value))
+        observer_sha=p.canonical_sha(summary)
+        graph=g.receipt(handoff.FINAL_RECEIPT,{"schema":handoff.SCHEMA,"part":"graph",**run,**handoff.NEGATIVE,
+                  "direct_input_stage_sha256":direct_sha,"stage_observation_summary_sha256":observer_sha,
                   "runtime_binary_sha256":bin_sha,"runtime_stage_sha256":handoff.file_identity(r.root/handoff.RUNTIME_RECEIPT)["sha256"],
                   "selected_graph_source_archives":len(sources),"effective_graph_recipe_files":len(recipes),
                   "upstream_recipe_commit":whole.COMMIT,"original_recipe_archive_sha256":g.rows["recipe/original-upstream-recipe.tar"]["sha256"]})
@@ -173,6 +198,30 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(result["observed_source_archives"]["0"]["source_observation"]["candidate_notices"][0]["sha256"],
                          whole.sha(b"notice bytes"))
         self.assertTrue(all(result[k] is False for k in handoff.NEGATIVE))
+        from test_whole_candidate_handoff import ENV
+        env={**ENV,"GITHUB_SHA":RUN["recipe_revision"],"GITHUB_RUN_ID":str(RUN["run_id"]),
+             "RILLFRAME_CANDIDATE_VERSION":RUN["candidate_version"]}
+        local={"schema":handoff.SCHEMA,**run,**handoff.NEGATIVE,"status":"LOCAL_OBSERVED_BYTES_ONLY",
+            "runtime_binary_sha256":bin_sha,"runtime_stage_sha256":runtime_sha,
+            "graph_stage_sha256":handoff.file_identity(g.root/handoff.FINAL_RECEIPT)["sha256"],
+            "direct_input_stage_sha256":direct_sha,"direct_input_member_bytes":direct.total,
+            "runtime_build_network_none":True,"member_bytes":r.total+g.total+direct.total,
+            "runtime_members":len(r.rows),"graph_members":len(g.rows),"bytes_uploaded":False,
+            "runtime_direct_source_acquisition_network_isolated":False,"base_toolchain_full_source_verified":False}
+        whole.write(root/"local-handoff.json",local)
+        checked=handoff.review_direct_stage(root,local,env=env)
+        reported=checked["source_notice_index_review"]
+        self.assertEqual(reported["stage_count"],len(plan))
+        self.assertEqual(reported["source_archive_count"],len(sources))
+        self.assertEqual(reported["per_stage_counts"][0]["notice_named_regular_count"],1)
+        self.assertEqual(reported["source_notice_correspondence_unproven_material_count"],1)
+        self.assertEqual(reported["source_notice_index_sha256"],handoff.file_identity(root.parent/"source-notice-index.json")["sha256"])
+        self.assertTrue(all(reported[k] is False for k in handoff.NEGATIVE))
+        self.assertNotIn("COPYING",whole.canonical(reported).decode())
+        self.assertNotIn("/opt/ffbuild",whole.canonical(reported).decode())
+        self.assertNotIn("source-notice-index.json",handoff.members(root))
+        with self.assertRaises(FileExistsError):
+            handoff.review_direct_stage(root,local,env=env)
         wrong_plan=[{**d,"stage_alias":"other-owner"} if i==0 else d for i,d in enumerate(plan)]
         with self.assertRaisesRegex(ValueError,"canonical original graph plan differs"):
             n.review(root,run,wrong_plan,receipts)
