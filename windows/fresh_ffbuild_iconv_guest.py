@@ -1,0 +1,170 @@
+"""Offline guest seam for fresh same-run libiconv/libcharset; no caller enabled."""
+import os
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+import fresh_ffbuild_source_stage as stage
+import fresh_ffbuild_source_consumer as consumer
+import fresh_libiconv_index as index
+import fresh_ffbuild_iconv_bootstrap as boot
+import fresh_ffbuild_iconv_recipe as recipe
+
+def need(ok,msg):stage.need(ok,msg)
+def sha(raw):return hashlib.sha256(raw).hexdigest()
+def record(raw):return {"bytes":len(raw),"sha256":sha(raw)}
+
+def expected_copy(m):
+    prefix="sources/iconv/"
+    out={}
+    for e in m["entries"]:
+        if e["path"].startswith(prefix):
+            rel=e["path"][len(prefix):]
+            need(rel and ".git" not in rel.split("/"),"unexpected staged Git metadata")
+            need(rel not in out,"duplicate copied source path")
+            out[rel]={k:v for k,v in e.items() if k not in ("path","role")}
+    need("gnulib" in out and out["gnulib"]["kind"]=="directory","missing nested gnulib")
+    return out
+
+def compare_copy(source,m,check=lambda:None):
+    actual=boot.snapshots(source,check,authentic_git=False)
+    expected=expected_copy(m)
+    need(actual==expected,"complete copied iconv/gnulib source mismatch")
+    return {"entries":len(actual),"sha256":sha(stage.manifest.canonical_json(actual)),"complete_manifest_path_mode_hash_match":True}
+
+def verify_boundary():
+    need(os.name=="posix" and os.getuid()>0,"nonroot Linux required")
+    need(sorted(p.name for p in Path("/sys/class/net").iterdir())==["lo"],"isolated network namespace required")
+    # Guest confirmation is necessary but not sufficient: a future host must
+    # independently check exact Docker inspect before execution, image digest,
+    # no capability/writable host bind, resource limits and all mount sources.
+    rows=Path("/proc/self/mountinfo").read_text().splitlines()
+    need(len(rows)<=1024,"mount table bound")
+    mounts={}
+    for row in rows:
+        fields=row.split()
+        need(len(fields)>=10,"invalid mount record")
+        p=fields[4]
+        if p in ("/","/stage","/evidence","/runner","/work","/tmp","/out"):
+            need(p not in mounts,"duplicate mount point")
+            mounts[p]=(set(fields[5].split(",")),fields[fields.index("-")+1])
+    for p in ("/","/stage","/evidence","/runner"):
+        need(p in mounts and "ro" in mounts[p][0],"read only mount required")
+    for p in ("/work","/tmp","/out"):
+        need(p in mounts and "rw" in mounts[p][0] and mounts[p][1]=="tmpfs","private tmpfs required")
+    for p,cap in (("/work",512*1024**2),("/tmp",64*1024**2),("/out",32*1024**2)):
+        info=os.statvfs(p);need(info.f_blocks*info.f_frsize<=cap,"scratch tmpfs cap")
+    need(not any(k in os.environ for k in ("GH_TOKEN","GITHUB_TOKEN","ACTIONS_RUNTIME_TOKEN")),"unexpected guest credentials")
+
+class GuestRunner(stage.Runner):
+    def check(self):
+        super().check()
+        need(stage.size(Path("/work"))+stage.size(Path("/tmp"))+stage.size(Path("/out"))<=608*1024**2,"combined guest scratch limit")
+
+def read(path,cap):
+    need(path.is_file() and not path.is_symlink() and 0<path.stat().st_size<=cap,"guest evidence bound")
+    return path.read_bytes()
+
+def log_record(r,path):
+    a=path.read_bytes();b=(r.scratch/"cmd.stderr").read_bytes()
+    return {"stdout":record(a),"stderr":record(b),"exit_code":0}
+
+def run():
+    verify_boundary()
+    need(len(sys.argv)==2 and re.fullmatch("[0-9a-f]{64}",sys.argv[1]),"exact expected manifest digest required")
+    manifest_sha=sys.argv[1];ev=Path("/evidence");st=Path("/stage");runner=Path("/runner")
+    mr=read(ev/"staged.json",stage.META_CAP)
+    m=stage.manifest.parse_manifest(mr,manifest_sha)
+    receipt=read(ev/"host-stage-verification.json",64*1024)
+    def verify():
+        return stage.manifest.canonical_json(stage.manifest.verify(str(st),str(ev/"staged.json"),manifest_sha))
+    need(verify()==receipt,"same-run stage witness mismatch")
+    tr=read(ev/"full-git-trees.json",stage.META_CAP)
+    consumer.source_index(tr,m,runner)
+    body=read(ev/"libiconv.commit-body",index.COMMIT_CAP)
+    shallow=read(ev/"libiconv.shallow",41)
+    _,_,_,commit,tree,_=stage.PROFILE[1]
+    metadata=index.metadata(body,shallow,commit,tree)
+    need(stage.manifest.canonical_json(metadata)==read(ev/"libiconv-commit-metadata.json",64*1024),"same-fetch commit metadata mismatch")
+    work=Path("/work");out=Path("/out");scratch=work/"scratch";scratch.mkdir()
+    r=GuestRunner(scratch,out)
+    source=work/"iconv";shutil.copytree(st/"sources/iconv",source,symlinks=True)
+    def check():need(time.monotonic()<r.deadline,"guest copy/snapshot deadline")
+    copied=compare_copy(source,m,check)
+    rows=consumer.load(tr)["repositories"][1]["files"]
+    idx=index.reconstruct(r,source,rows,body,shallow,commit,tree)
+    # All source bytes were measured again, including nested gnulib. Git
+    # reconstruction changes only .git; verify source again before autogen.
+    before=boot.snapshots(source,check)
+    need(before==expected_copy(m),"index reconstruction modified copied source")
+    # Configure local Git for actual recipe invocations as well as helper commands.
+    for key,value in (("core.hooksPath","/dev/null"),("protocol.allow","never"),("core.fsmonitor","false")):
+        r.run(index.LOCAL_GIT+["config","--local",key,value],source)
+    generator=boot.tools(r,source)
+    groff=Path(shutil.which("groff",path=r.env["PATH"]) or "/nonexistent").resolve(strict=True)
+    extra={"name":"groff","path":str(groff),"sha256":stage.sha_file(groff),"version":r.run([str(groff),"--version"],source,cap=64*1024).decode().splitlines()[0],"prior_inventory_omitted":True}
+    recipe.validate_groff(extra)
+    boot.run_bootstrap(r,source,out)
+    after=boot.snapshots(source,check)
+    changes=boot.changes(before,after)
+    need(bool(changes),"no generated files")
+    for name in ("configure","libcharset/configure","config.h.in","srclib/Makefile.gnulib","srclib/Makefile.in"):
+        need(name in after and after[name]["kind"]=="file","required generated input missing")
+    # No historical generated-output hash or archive benchmark; evidence is
+    # entirely from this candidate's authentic stage and actual generator.
+    need(r.run(index.LOCAL_GIT+["rev-parse","HEAD"],source).strip().decode()==commit,"generator changed HEAD")
+    need(sha(r.run(index.LOCAL_GIT+["ls-files","--stage","-z"],source))==idx["actual_git_index_sha256"],"generator changed authentic index")
+    need(r.run(index.LOCAL_GIT+["rev-parse",":srcm4/po.m4"],source).strip().decode()==idx["po_m4_index_blob"],"po.m4 index changed")
+    r.run(index.LOCAL_GIT+["diff","--quiet","--no-ext-diff","--no-textconv","--","srcm4/po.m4"],source)
+    need(not (source/"gnulib/.git").exists() and not (source/"gnulib/.git").is_symlink(),"nested VCS metadata appeared")
+    diff=stage.manifest.canonical_json({"schema":"fresh-libiconv-generated-path-diff-v1","before_count":len(before),"after_count":len(after),"changes":changes})
+    need(len(diff)<=boot.MAX_DIFF,"generated diff cap")
+    (out/"generated-diff.json").write_bytes(diff)
+    suffix,wrapper=recipe.recipe_suffix(read(st/"recipes/20-libiconv.sh",1352))
+    seg=scratch/"target-segment.sh";seg.write_bytes(wrapper)
+    upstream=read(runner/"windows/fresh_ffbuild_iconv_run_stage.sh.txt",2201)
+    install=work/"install";need(not install.exists(),"fresh install required")
+    context=recipe.target_context(r,source,install,os.environ,upstream)
+    rawlog=scratch/"target.log";r.run(["/bin/bash",str(seg)],source,target=rawlog,cap=8*1024**2)
+    target_log=log_record(r,rawlog)
+    recipe.validate_install(install)
+    archives={}
+    for n in recipe.ARCHIVES:
+        p=install/"opt/ffbuild/lib"/n;archives[n]={"raw":recipe.archive_metadata(r,p,source)}
+        shutil.copyfile(p,out/("raw-"+n))
+    block=recipe.postprocess_projection(upstream);script=scratch/"postprocess.sh";script.write_bytes(recipe.observed_projection(upstream))
+    postlog=scratch/"postprocess.log";r.run(["/bin/bash","-ex",str(script)],source,target=postlog,cap=1024*1024)
+    post_log=log_record(r,postlog);recipe.validate_install(install)
+    for n in recipe.ARCHIVES:
+        p=install/"opt/ffbuild/lib"/n;post=recipe.archive_metadata(r,p,source);raw=archives[n]["raw"]
+        need(post["ordered_members"]==raw["ordered_members"] and post["bytes"]<=raw["bytes"],"archive members changed or grew")
+        need(post["bytes"]<raw["bytes"] or post["sha256"]==raw["sha256"],"equal-size archive changed")
+        archives[n]["postprocess"]=post;shutil.copyfile(p,out/("post-"+n))
+    trace=recipe.parse_trace(read(scratch/"postprocess-trace.tsv",8192))
+    observed=recipe.postprocess_observations(trace,archives)
+    need(verify()==receipt,"immutable guest stage changed")
+    result={"schema":"fresh-libiconv-component-guest-v1","stage_manifest_sha256":manifest_sha,
+      "source_tree_receipt_sha256":sha(tr),"commit_metadata":metadata,"complete_copied_source":copied,
+      "index":idx,"generator_tools":generator,"additional_generator_tool":extra,"target_context":context,
+      "generated_diff":record(diff),"recipe_sha256":recipe.RECIPE_SHA,"original_suffix_sha256":sha(suffix),
+      "wrapper_sha256":sha(wrapper),"postprocess_projection_sha256":sha(block),"target_log":target_log,"postprocess_log":post_log,
+      "archives":archives,"postprocess_tool_trace":trace,"postprocess_observations":observed,
+      "postprocess_observer_wrapper_sha256":sha(recipe.observed_projection(upstream)),
+      "raw_post_link_semantic_equivalence_verified":False,"postprocess_promotion_authorized":False,"native_generator_c_may_have_executed":True,"target_recipe_observed":True,"source_stage_unchanged":True,
+      "component_build_completed":True,"all_required_inputs_verified":False,"source_assembly_verified":False,
+      "opaque_ffbuild_inputs_replaced":False,"complete_toolchain_source_verified":False,"historical_binary_correspondence_verified":False,
+      "actual_link_closure_verified":False,"notice_completeness_verified":False,"relink_verified":False,"release_authorized":False}
+    files=sorted(out.iterdir())
+    names={"generated-diff.json","bootstrap-log.json",*("raw-"+n for n in recipe.ARCHIVES),*("post-"+n for n in recipe.ARCHIVES)}
+    need({x.name for x in files}==names,"unexpected output file")
+    result["files"]={p.name:{"bytes":p.stat().st_size,"sha256":stage.sha_file(p)} for p in files}
+    (out/"component-guest.json").write_bytes(stage.manifest.canonical_json(result))
+    need(stage.size(out)<=32*1024**2,"output bound")
+    subprocess.run(["tar","--format=ustar","-C",str(out),"-cf","-",*sorted(names|{"component-guest.json"})],check=True,timeout=30,env=r.env)
+if __name__=="__main__":
+    try:run()
+    except Exception:raise SystemExit("fresh_iconv_component_guest_refused")
