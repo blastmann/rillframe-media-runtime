@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 REPO="blastmann/rillframe-media-runtime"
 WORKFLOW=REPO+"/.github/workflows/windows-whole-fresh-prefix.yml@refs/heads/main"
@@ -30,6 +31,26 @@ PINS={"generate.sh":"15ca1f3d2aa9a94657dc4716ca3e30878431e852",
       "util/vars.sh":"a502fd196b10e334d011ed09aa77d251028ae9b8",
       "util/dl_functions.sh":"8346e1d8904242ea3f704cb16ffca496014e1e37",
       "util/run_stage.sh":"f1c42bb24252b0ed75576fefec49302c64258cd7"}
+RUST_STAGES={
+    "50-rav1e":("31435de9d76fddd38f6dcc31d4014574cebb2092","9c99a9e86a1a4d56877e60592ffcf4f5dc7b837b"),
+    "99-librsvg":("96cfcc3fd91df21ba982117dc8459f293837c908","b262489d68e10fb89dae460a2caaf884d042ca19"),
+}
+RAV1E_RECIPE="scripts.d/50-rav1e.sh"
+RAV1E_RECIPE_BLOB="ad90c941df009acdebaf33129093d766836f3e35"
+LIBRSVG_RECIPE="scripts.d/50-librsvg/99-librsvg.sh"
+LIBRSVG_RECIPE_BLOB="85a64ca7e10eaf23cc1db3dd5b1bec3db6070675"
+CRATES_IO="registry+https://github.com/rust-lang/crates.io-index"
+# Candidate pin from the official crates.io index, not a claim about which
+# version the earlier opaque upstream image linked. cc 1.16.0 was published
+# 2026-12-25 before the upstream image run; retain all unrelated lock rows.
+RAV1E_EFFECTIVE_LOCK_SHA="e53a4531651956c5941fff23170e7f0668bbf78d6ecc7503c1b4e779996a36aa"
+RAV1E_EFFECTIVE_RECIPE_SHA="ad8502ce74f8400ecf267985e9c45dc276eacd204e041c5cbc11b9903a0c45b1"
+CC_VERSION="1.16.0"
+CC_SHA="7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4"
+MSVC_VERSION="0.1.18"
+MSVC_SHA="4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
+SHLEX_VERSION="2.0.1"
+SHLEX_SHA="f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 HEX=re.compile(r"[0-9a-f]{40}\Z")
 SHA=re.compile(r"[0-9a-f]{64}\Z")
 IMAGE=re.compile(r"sha256:[0-9a-f]{64}\Z")
@@ -168,6 +189,119 @@ def replace_once(s,old,new):
     return s.replace(old,new,1)
 
 
+def registry_lock(raw):
+    obj=tomllib.loads(raw.decode("utf-8"))
+    need(obj.get("version")==4 and type(obj.get("package")) is list,"unsupported Cargo lock version")
+    rows={}
+    for row in obj["package"]:
+        if "source" not in row:continue
+        name,version=row.get("name"),row.get("version")
+        need(type(name) is str and re.fullmatch(r"[A-Za-z0-9_-]+",name) and type(version) is str
+             and re.fullmatch(r"[A-Za-z0-9.+-]+",version) and row["source"]==CRATES_IO
+             and SHA.fullmatch(row.get("checksum","")),"unlocked or unsupported Cargo source")
+        key=(name,version);need(key not in rows,"duplicate Cargo package");rows[key]=row["checksum"]
+    need(0<len(rows)<=1024,"Cargo package count")
+    return rows
+
+
+def rav1e_lock_candidate(raw):
+    need(git_blob(raw)==RUST_STAGES["50-rav1e"][1],"rav1e tracked Cargo.lock identity")
+    old_rows=registry_lock(raw)
+    text=raw.decode("utf-8")
+    old_cc='name = "cc"\nversion = "1.2.26"\nsource = "'+CRATES_IO+'"\nchecksum = "956a5e21988b87f372569b66183b78babf23ebc2e744b733e4350a752c4dafac"\ndependencies = [\n "jobserver",\n "libc",\n "shlex",\n]\n'
+    new_cc='name = "cc"\nversion = "'+CC_VERSION+'"\nsource = "'+CRATES_IO+'"\nchecksum = "'+CC_SHA+'"\ndependencies = [\n "find-msvc-tools",\n "jobserver",\n "libc",\n "shlex '+SHLEX_VERSION+'",\n]\n'
+    text=replace_once(text,old_cc,new_cc)
+    text=replace_once(text,' "rustc-hash",\n "shlex",\n "syn",',' "rustc-hash",\n "shlex 1.3.0",\n "syn",')
+    need(' "shlex",' not in text,"unexpected shlex dependency")
+    def block(name,version,digest):
+        return '[[package]]\nname = "'+name+'"\nversion = "'+version+'"\nsource = "'+CRATES_IO+'"\nchecksum = "'+digest+'"\n\n'
+    # Insert in Cargo's deterministic name order without touching other rows.
+    sections=text.split("[[package]]\n");need(len(sections)>1,"Cargo package layout")
+    idx=next((i for i,v in enumerate(sections[1:],1) if re.match(r'name = "([^"]+)"',v)[1]>"find-msvc-tools"),None)
+    need(idx is not None,"Cargo package insertion point")
+    sections.insert(idx,block("find-msvc-tools",MSVC_VERSION,MSVC_SHA).removeprefix("[[package]]\n"))
+    text=replace_once("[[package]]\n".join(sections),'[[package]]\nname = "signal-hook"\n',
+                      block("shlex",SHLEX_VERSION,SHLEX_SHA)+'[[package]]\nname = "signal-hook"\n')
+    candidate=text.encode("utf-8")
+    expected=dict(old_rows);del expected[("cc","1.2.26")]
+    expected.update({("cc",CC_VERSION):CC_SHA,("find-msvc-tools",MSVC_VERSION):MSVC_SHA,("shlex",SHLEX_VERSION):SHLEX_SHA})
+    need(registry_lock(candidate)==expected,"unintended registry lock change")
+    return candidate
+
+
+def rust_recipe(raw):
+    need(git_blob(raw)==RAV1E_RECIPE_BLOB,"rav1e build recipe identity")
+    text=raw.decode("utf-8")
+    text=replace_once(text,"    cargo update cc\n","    # Dependencies were vendored and locked in the acquisition container.\n    export CARGO_NET_OFFLINE=true\n")
+    text=replace_once(text,'    cargo cinstall -v "${myconf[@]}"','    cargo cinstall --locked --offline -v "${myconf[@]}"')
+    return text.encode("utf-8")
+
+
+def cargo_vendor_observation(root,locked):
+    expected=registry_lock(locked)
+    need((root/".cargo").is_dir() and not (root/".cargo").is_symlink(),"Cargo vendor config directory")
+    config_raw=read(root/".cargo/config.toml",64*1024)
+    config=tomllib.loads(config_raw.decode("utf-8"))
+    need(config=={"source":{"crates-io":{"replace-with":"vendored-sources"},"vendored-sources":{"directory":"vendor"}}},
+         "unexpected Cargo vendor transport config")
+    vendor=root/"vendor";need(vendor.is_dir() and not vendor.is_symlink(),"Cargo vendor tree")
+    names={f"{n}-{v}":(n,v) for n,v in expected}
+    need(len(names)==len(expected) and {p.name for p in vendor.iterdir()}==set(names),"Cargo vendor package set")
+    rows=[];files=0;total=0
+    for dirname,(name,version) in sorted(names.items()):
+        directory=vendor/dirname
+        need(directory.is_dir() and not directory.is_symlink(),"Cargo vendor package directory")
+        checksum_raw=read(directory/".cargo-checksum.json")
+        checksum=json.loads(checksum_raw)
+        need(type(checksum) is dict and set(checksum)=={"files","package"} and checksum["package"]==expected[(name,version)]
+             and type(checksum["files"]) is dict,"Cargo vendor registry checksum")
+        actual=set()
+        def walkerr(err):raise err
+        for base,dirs,members in os.walk(directory,followlinks=False,onerror=walkerr):
+            base=Path(base)
+            need(all(not (base/d).is_symlink() for d in dirs),"Cargo vendor directory link")
+            for member in members:
+                p=base/member;rel=p.relative_to(directory).as_posix()
+                if rel==".cargo-checksum.json":continue
+                need(rel in checksum["files"] and SHA.fullmatch(checksum["files"][rel]),"unrecorded Cargo vendor member")
+                row=file_identity(p)
+                need(row["sha256"]==checksum["files"][rel],"Cargo vendor member checksum")
+                actual.add(rel);total+=row["bytes"];files+=1
+                need(files<=MAX_ROWS and total<=6*GIB,"Cargo vendor inventory cap")
+        need(actual==set(checksum["files"]),"missing Cargo vendor member")
+        rows.append({"name":name,"version":version,"registry_sha256":expected[(name,version)],
+                     "file_manifest_sha256":sha(checksum_raw),"files":len(actual)})
+    return {"registry_packages":len(rows),"registry_inventory_sha256":sha(canonical(rows)),
+            "vendor_config_sha256":sha(config_raw),"vendor_members":files,"vendor_payload_bytes":total}
+
+
+def prepare_rust_stage(root,name):
+    if name not in RUST_STAGES:return None
+    commit,blob=RUST_STAGES[name]
+    git=lambda *a:cmd(["git","-c","core.hooksPath="+os.devnull,"-C",str(root),*a],capture=True)
+    need(git("rev-parse","HEAD").decode().strip()==commit,"Cargo source commit")
+    upstream=git("show","HEAD:Cargo.lock")
+    need(git_blob(upstream)==blob,"tracked Cargo.lock identity")
+    if name=="50-rav1e":
+        need(read(root/"Cargo.lock")==upstream and not (root/"vendor").exists() and not (root/".cargo").exists(),
+             "unexpected rav1e acquisition tree")
+        locked=rav1e_lock_candidate(upstream)
+        need(sha(locked)==RAV1E_EFFECTIVE_LOCK_SHA,"reviewed rav1e candidate lock identity")
+        (root/"Cargo.lock").write_bytes(locked)
+        (root/".cargo").mkdir()
+        with tempfile.TemporaryDirectory(prefix="rillframe-cargo-acquire-") as home:
+            env={**clean_env(os.environ),"CARGO_HOME":home,"RUSTUP_HOME":"/opt/rustup"}
+            config=cmd(["cargo","vendor","--locked","--versioned-dirs"],cwd=root,env=env,capture=True,timeout=1800)
+        (root/".cargo/config.toml").write_bytes(config)
+    else:
+        # The pinned librsvg download recipe already vendors its Rust tree.
+        locked=upstream
+    need(read(root/"Cargo.lock")==locked,"Cargo vendor changed reviewed lock")
+    return {"tracked_lock_git_blob":blob,"tracked_lock_sha256":sha(upstream),"effective_lock_sha256":sha(locked),
+            "source_commit":commit,"cc_candidate_pin":CC_VERSION if name=="50-rav1e" else None,
+            "vendor":cargo_vendor_observation(root,locked),"complete_source_verified":False}
+
+
 def acquisition_script(raw):
     need(git_blob(raw)==PINS["download.sh"],"upstream download recipe bytes")
     s=raw.decode("utf-8")
@@ -183,6 +317,7 @@ def acquisition_script(raw):
 def source_observation(root,name,dh):
     need(re.fullmatch(r"[A-Za-z0-9_.+-]+",name) and SHA.fullmatch(dh),"source stage identity")
     root=root.resolve(strict=True);repos=[];visited=0
+    rust=prepare_rust_stage(root,name)
     def walkerr(err):raise err
     for directory,dirs,files in os.walk(root,followlinks=False,onerror=walkerr):
         visited+=len(dirs)+len(files);need(visited<=MAX_ROWS,"source acquisition metadata bound")
@@ -203,7 +338,8 @@ def source_observation(root,name,dh):
         dirs[:]=sorted(x for x in dirs if x!=".git" and not (p/x).is_symlink())
     write(Path("/dldir")/f"rillframe-meta-{name}_{dh}.json",
           {"stage":name,"download_command_sha256":dh,"git_repositories":repos,
-           "observed_git_commit_tree_metadata_only":True,"complete_source_verified":False})
+           "observed_git_commit_tree_metadata_only":True,"complete_source_verified":False,
+           "cargo_vendor":rust})
 
 
 def prefix_inventory(root,out,allow_empty=False):
@@ -281,10 +417,22 @@ def run():
         cmd(["bash","generate.sh","win64","lgpl"],cwd=up,env=gen_env,timeout=120)
         original=read(up/"Dockerfile",2*1024**2).decode("utf-8")
         generated,caches,recipes=graph(original)
+        need(RAV1E_RECIPE in recipes and LIBRSVG_RECIPE in recipes
+             and set(RUST_STAGES)<=set(n for n,_ in caches),"expected pinned Rust stages")
         recipe_records={}
         for path in recipes:
             body=read(up/path);need(git("show","HEAD:"+path)==body,"stage recipe differs from pinned tree")
             recipe_records[path]={"git_blob":git_blob(body),"sha256":sha(body)}
+        # The Dockerfile cache paths are keyed by the *original* acquisition
+        # recipe; both active recipes and original identities are explicit.
+        for path,oid in ((RAV1E_RECIPE,RAV1E_RECIPE_BLOB),(LIBRSVG_RECIPE,LIBRSVG_RECIPE_BLOB)):
+            if path not in recipes:continue
+            raw=read(up/path);need(git_blob(raw)==oid,"Rust stage upstream recipe identity")
+            if path==RAV1E_RECIPE:
+                effective=rust_recipe(raw)
+                need(sha(effective)==RAV1E_EFFECTIVE_RECIPE_SHA,"reviewed rav1e candidate recipe identity")
+                (up/path).write_bytes(effective)
+                recipe_records[path]["effective_sha256"]=sha(effective)
         (up/"Dockerfile").write_bytes(generated.encode())
         names=top/"selected-stages.txt";names.write_text("".join(n+"\n" for n,_ in caches),encoding="ascii")
         acquisition=acquisition_script(read(up/"download.sh"));(up/"download.sh").write_bytes(acquisition.encode())
@@ -303,6 +451,12 @@ def run():
             need(total<=6*GIB,"source cache aggregate cap")
             m=json.loads(read(cache_root/f"rillframe-meta-{name}_{dh}.json"))
             need(m["stage"]==name and m["download_command_sha256"]==dh and m["complete_source_verified"] is False,"source acquisition witness")
+            if name in RUST_STAGES:
+                rust=m.get("cargo_vendor")
+                need(type(rust) is dict and rust.get("source_commit")==RUST_STAGES[name][0]
+                     and rust.get("tracked_lock_git_blob")==RUST_STAGES[name][1]
+                     and rust.get("complete_source_verified") is False,"Rust acquisition witness")
+            else:need(m.get("cargo_vendor") is None,"unrecognized Rust source observation")
             sources.append({**m,"cache_archive":archive.name,**row})
         need(shutil.disk_usage(temp).free>=15*GIB,"insufficient scratch after source acquisition")
         iid=top/"image-id"

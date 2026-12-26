@@ -1,7 +1,9 @@
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import fresh_whole_prefix as p
 
@@ -69,6 +71,54 @@ class Fixtures(unittest.TestCase):
         self.assertIn("rillframe-whole-fresh-prefix-review.json",w)
         self.assertNotIn("path: out/",w)
         self.assertNotIn("cache-from",w)
+
+    def test_registry_lock_refuses_git_or_unlocked_sources(self):
+        lock=('version = 4\n\n[[package]]\nname = "foo"\nversion = "1.0.0"\nsource = "'+p.CRATES_IO
+              +'"\nchecksum = "'+("a"*64)+'"\n').encode()
+        self.assertEqual(p.registry_lock(lock),{("foo","1.0.0"):"a"*64})
+        for bad in (lock.replace(p.CRATES_IO.encode(),b"git+https://example.invalid"),
+                    lock.replace(b"checksum",b"unknown"),lock.replace(b"version = 4",b"version = 3"),
+                    lock+lock.split(b"[[package]]",1)[1]):
+            with self.subTest(bad=bad),self.assertRaises((ValueError,p.tomllib.TOMLDecodeError)):p.registry_lock(bad)
+
+    def test_rav1e_recipe_transformed_only_after_pinned_input(self):
+        raw=b'#!/bin/bash\n    cargo update cc\n    cargo cinstall -v "${myconf[@]}"\n'
+        with self.assertRaises(ValueError):p.rust_recipe(raw)
+        with patch.object(p,"RAV1E_RECIPE_BLOB",p.git_blob(raw)):
+            effective=p.rust_recipe(raw)
+        self.assertNotIn(b"cargo update cc",effective)
+        self.assertIn(b"export CARGO_NET_OFFLINE=true",effective)
+        self.assertIn(b'cargo cinstall --locked --offline -v "${myconf[@]}"',effective)
+
+    def test_cargo_vendor_observes_exact_registry_and_file_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);(root/".cargo").mkdir()
+            config=root/".cargo/config.toml"
+            config.write_text('[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "vendor"\n')
+            pkg=root/"vendor/foo-1.0.0";pkg.mkdir(parents=True)
+            f=pkg/"lib.rs";f.write_bytes(b"abc")
+            raw={'package':'a'*64,'files':{'lib.rs':hashlib.sha256(b"abc").hexdigest()}}
+            (pkg/".cargo-checksum.json").write_text(json.dumps(raw))
+            lock=('version = 4\n\n[[package]]\nname = "foo"\nversion = "1.0.0"\nsource = "'+p.CRATES_IO
+                  +'"\nchecksum = "'+("a"*64)+'"\n').encode()
+            obs=p.cargo_vendor_observation(root,lock)
+            self.assertEqual((obs["registry_packages"],obs["vendor_members"],obs["vendor_payload_bytes"]),(1,1,3))
+            f.write_bytes(b"tamper")
+            with self.assertRaises(ValueError):p.cargo_vendor_observation(root,lock)
+            f.write_bytes(b"abc")
+            (pkg/"untracked.txt").write_bytes(b"x")
+            with self.assertRaises(ValueError):p.cargo_vendor_observation(root,lock)
+            (pkg/"untracked.txt").unlink()
+            (root/"vendor/unexpected-1.0.0").mkdir()
+            with self.assertRaises(ValueError):p.cargo_vendor_observation(root,lock)
+
+    def test_vendor_does_not_accept_remote_source_replacement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);(root/".cargo").mkdir()
+            (root/".cargo/config.toml").write_text('[source.crates-io]\nreplace-with = "remote"\n[source.remote]\nregistry = "https://example.invalid"\n')
+            lock=('version = 4\n\n[[package]]\nname = "foo"\nversion = "1.0.0"\nsource = "'+p.CRATES_IO
+                  +'"\nchecksum = "'+("a"*64)+'"\n').encode()
+            with self.assertRaises(ValueError):p.cargo_vendor_observation(root,lock)
 
     def test_invalid_download_bytes_refused(self):
         with self.assertRaises(ValueError):p.acquisition_script(b"#!/bin/bash\n")
