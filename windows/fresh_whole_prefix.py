@@ -40,6 +40,10 @@ RAV1E_RECIPE_BLOB="ad90c941df009acdebaf33129093d766836f3e35"
 LIBRSVG_RECIPE="scripts.d/50-librsvg/99-librsvg.sh"
 LIBRSVG_RECIPE_BLOB="85a64ca7e10eaf23cc1db3dd5b1bec3db6070675"
 CRATES_IO="registry+https://github.com/rust-lang/crates.io-index"
+# Exact metadata emitted by the newer Cargo vendor writer; older Cargo
+# emitted only files/package. This comment is not a security assertion.
+CARGO_VENDOR_COMMENT=("This file only protects against accidental modifications. "
+                      "It is not a security mechanism and does not protect against malicious changes.")
 # Candidate pin from the official crates.io index, not a claim about which
 # version the earlier opaque upstream image linked. cc 1.16.0 was published
 # 2026-12-25 before the upstream image run; retain all unrelated lock rows.
@@ -237,6 +241,14 @@ def rust_recipe(raw):
     return text.encode("utf-8")
 
 
+def unique_json_object(pairs):
+    obj={}
+    for key,value in pairs:
+        need(key not in obj,"duplicate JSON key")
+        obj[key]=value
+    return obj
+
+
 def cargo_vendor_observation(root,locked):
     expected=registry_lock(locked)
     need((root/".cargo").is_dir() and not (root/".cargo").is_symlink(),"Cargo vendor config directory")
@@ -247,14 +259,24 @@ def cargo_vendor_observation(root,locked):
     vendor=root/"vendor";need(vendor.is_dir() and not vendor.is_symlink(),"Cargo vendor tree")
     names={f"{n}-{v}":(n,v) for n,v in expected}
     need(len(names)==len(expected) and {p.name for p in vendor.iterdir()}==set(names),"Cargo vendor package set")
-    rows=[];files=0;total=0
+    rows=[];files=0;total=0;legacy=0;commented=0
     for dirname,(name,version) in sorted(names.items()):
         directory=vendor/dirname
         need(directory.is_dir() and not directory.is_symlink(),"Cargo vendor package directory")
+        # Crate identity originates in the reviewed lock and is restricted
+        # to safe characters. Bound diagnostics; never echo manifest contents.
+        label=dirname if len(dirname)<=128 else dirname[:96]+"..."+sha(dirname.encode())[:16]
         checksum_raw=read(directory/".cargo-checksum.json")
-        checksum=json.loads(checksum_raw)
-        need(type(checksum) is dict and set(checksum)=={"files","package"} and checksum["package"]==expected[(name,version)]
-             and type(checksum["files"]) is dict,"Cargo vendor registry checksum")
+        try:
+            checksum=json.loads(checksum_raw,object_pairs_hook=unique_json_object)
+        except (ValueError,UnicodeError,RecursionError):
+            raise ValueError(f"Cargo vendor manifest JSON: {label}") from None
+        need(type(checksum) is dict and (
+            set(checksum)=={"files","package"} or
+            (set(checksum)=={"files","package","$comment"} and checksum["$comment"]==CARGO_VENDOR_COMMENT)
+        ),f"Cargo vendor manifest shape: {label}")
+        need(checksum["package"]==expected[(name,version)],f"Cargo vendor registry checksum: {label}")
+        need(type(checksum["files"]) is dict,f"Cargo vendor file table: {label}")
         actual=set()
         def walkerr(err):raise err
         for base,dirs,members in os.walk(directory,followlinks=False,onerror=walkerr):
@@ -263,16 +285,28 @@ def cargo_vendor_observation(root,locked):
             for member in members:
                 p=base/member;rel=p.relative_to(directory).as_posix()
                 if rel==".cargo-checksum.json":continue
-                need(rel in checksum["files"] and SHA.fullmatch(checksum["files"][rel]),"unrecorded Cargo vendor member")
+                need(rel in checksum["files"] and type(checksum["files"][rel]) is str
+                     and SHA.fullmatch(checksum["files"][rel]),f"unrecorded Cargo vendor member: {label}")
                 row=file_identity(p)
-                need(row["sha256"]==checksum["files"][rel],"Cargo vendor member checksum")
+                need(row["sha256"]==checksum["files"][rel],f"Cargo vendor member checksum: {label}")
                 actual.add(rel);total+=row["bytes"];files+=1
                 need(files<=MAX_ROWS and total<=6*GIB,"Cargo vendor inventory cap")
-        need(actual==set(checksum["files"]),"missing Cargo vendor member")
+        need(actual==set(checksum["files"]),f"missing Cargo vendor member: {label}")
+        if "$comment" in checksum:commented+=1
+        else:legacy+=1
         rows.append({"name":name,"version":version,"registry_sha256":expected[(name,version)],
                      "file_manifest_sha256":sha(checksum_raw),"files":len(actual)})
     return {"registry_packages":len(rows),"registry_inventory_sha256":sha(canonical(rows)),
-            "vendor_config_sha256":sha(config_raw),"vendor_members":files,"vendor_payload_bytes":total}
+            "vendor_config_sha256":sha(config_raw),"vendor_members":files,"vendor_payload_bytes":total,
+            "legacy_manifest_count":legacy,"commented_manifest_count":commented}
+
+
+def cargo_version_line(raw):
+    # Serialize only the bounded standard Cargo version line: no arbitrary
+    # tool output or multiline text may enter logs or the receipt.
+    need(len(raw)<=128 and re.fullmatch(rb"cargo [0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?:-(?:nightly|beta|dev)(?:\.[0-9]{1,3})?)?(?: \([0-9a-f]{7,40} [0-9]{4}-[0-9]{2}-[0-9]{2}\))?\r?\n?",raw),
+         "unexpected Cargo version output")
+    return raw.decode("ascii").rstrip("\r\n")
 
 
 def prepare_rust_stage(root,name):
@@ -282,6 +316,7 @@ def prepare_rust_stage(root,name):
     need(git("rev-parse","HEAD").decode().strip()==commit,"Cargo source commit")
     upstream=git("show","HEAD:Cargo.lock")
     need(git_blob(upstream)==blob,"tracked Cargo.lock identity")
+    cargo_version=None
     if name=="50-rav1e":
         need(read(root/"Cargo.lock")==upstream and not (root/"vendor").exists() and not (root/".cargo").exists(),
              "unexpected rav1e acquisition tree")
@@ -291,15 +326,20 @@ def prepare_rust_stage(root,name):
         (root/".cargo").mkdir()
         with tempfile.TemporaryDirectory(prefix="rillframe-cargo-acquire-") as home:
             env={**clean_env(os.environ),"CARGO_HOME":home,"RUSTUP_HOME":"/opt/rustup"}
+            cargo_version=cargo_version_line(cmd(["cargo","--version"],cwd=root,env=env,capture=True))
+            print(f"50-rav1e acquisition: {cargo_version}",flush=True)
             config=cmd(["cargo","vendor","--locked","--versioned-dirs"],cwd=root,env=env,capture=True,timeout=1800)
         (root/".cargo/config.toml").write_bytes(config)
     else:
         # The pinned librsvg download recipe already vendors its Rust tree.
         locked=upstream
     need(read(root/"Cargo.lock")==locked,"Cargo vendor changed reviewed lock")
+    vendor=cargo_vendor_observation(root,locked)
+    print(f"{name} Cargo vendor manifests verified: legacy={vendor['legacy_manifest_count']} "
+          f"commented={vendor['commented_manifest_count']}",flush=True)
     return {"tracked_lock_git_blob":blob,"tracked_lock_sha256":sha(upstream),"effective_lock_sha256":sha(locked),
             "source_commit":commit,"cc_candidate_pin":CC_VERSION if name=="50-rav1e" else None,
-            "vendor":cargo_vendor_observation(root,locked),"complete_source_verified":False}
+            "acquisition_cargo_version":cargo_version,"vendor":vendor,"complete_source_verified":False}
 
 
 def acquisition_script(raw):
