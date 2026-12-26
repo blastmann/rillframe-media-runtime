@@ -1,4 +1,5 @@
 from pathlib import Path, PurePosixPath
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -6,7 +7,7 @@ from unittest.mock import patch
 import fresh_whole_prefix as whole
 import whole_stage_observer as observer
 import whole_stage_provenance as p
-from test_whole_stage_provenance import graph_fixture, RUN, SOURCE, SCRIPT, ident
+from test_whole_stage_provenance import graph_fixture, RUN, SOURCE, SCRIPT, ident, index, material
 
 
 class ObserverTests(unittest.TestCase):
@@ -145,6 +146,53 @@ class ObserverTests(unittest.TestCase):
         (self.receipts/"unexpected.json").write_bytes(b"{}\n")
         with self.assertRaisesRegex(ValueError, "membership differs"):
             observer.collect_receipts(self.receipts, plan, fact)
+
+    def test_actual_image_copy_contract_and_bounded_resolution(self):
+        _,plan,fact=self.prepare()
+        for desc in plan:
+            digest=self.phase("before",desc,fact)
+            d=self.root/"observed-prefix"/desc["stage_alias"]/"lib"
+            d.mkdir(parents=True,exist_ok=True);(d/"one.a").write_bytes(f"stage {desc['ordinal']}".encode())
+            self.phase("after",desc,fact,digest)
+        inventory=observer.final_inventory(self.receipts)
+        image="sha256:"+"a"*64;cid="b"*64;dest=self.root/"copyout"
+        info={"Id":cid,"Image":image,"HostConfig":{"NetworkMode":"none","ReadonlyRootfs":True,"CapDrop":["ALL"],"Privileged":False,
+               "SecurityOpt":["no-new-privileges"],"LogConfig":{"Type":"none"},"PublishAllPorts":False,"IpcMode":"private","PidsLimit":64,"PidMode":""},
+              "Config":{"Entrypoint":["/usr/bin/python3"],"User":"0:0","WorkingDir":"/","Cmd":["-B","-E","-s",observer.MODULE_MOUNT+"/whole_stage_observer.py","inventory-final",fact["module_index_sha256"],fact["recipe_revision"]]},
+              "Mounts":[{"Source":str(self.upstream/observer.CONTEXT/"modules"),"Destination":observer.MODULE_MOUNT,"RW":False,"Type":"bind","Propagation":"rprivate"}],
+              "State":{"Running":False,"ExitCode":0,"Status":"created"}}
+        calls=[]
+        def docker(args,**kwargs):
+            calls.append(args)
+            if args[1]=="create":
+                self.assertIn("--network",args);self.assertIn("--read-only",args);self.assertIn(image,args)
+                return (cid+"\n").encode()
+            if args[1]=="inspect":return whole.canonical([info])
+            if args[1]=="start":return whole.canonical(inventory)
+            if args[1]=="cp":shutil.copytree(self.receipts,dest);return b""
+            if args[1]=="rm":return b""
+            self.fail(args)
+        with patch.object(whole,"cmd",side_effect=docker):
+            receipts,collected=observer.collect_image(self.upstream,image,plan,fact,dest)
+        self.assertEqual([a[1] for a in calls],["create","inspect","start","inspect","cp","rm"])
+        self.assertEqual(collected["stage_receipt_members"],inventory["members"])
+        runtime_sha="c"*64
+        observed_material={**self.run,"runtime_binary_sha256":runtime_sha,"post_test_resolved_input_bytes_match_link_observation":True,
+                           "release_authorized":False,"materials":[material("/opt/ffbuild/lib/one.a",b"stage 2")]}
+        base=index({});before=index({"lib/one.a":b"stage 2"})
+        raws=[whole.canonical(v) for v in (observed_material,base,before,before)]
+        summary,resolved=observer.review_observation(plan,receipts,fact,collected,image,runtime_sha,*raws)
+        self.assertEqual(summary["material_status_counts"],{"unique_observed_stage_output":1})
+        self.assertEqual(summary["resolution_sha256"],p.canonical_sha(resolved))
+        self.assertFalse(summary["raw_bytes_uploaded"])
+        self.assertNotIn("materials",summary)
+        for key in p.NEGATIVE:self.assertFalse(summary[key])
+        with self.assertRaises(ValueError):observer.review_observation(plan,receipts,fact,collected,image,"d"*64,*raws)
+        # No copy is attempted if the bounded reader returns an unexpected member.
+        dest=self.root/"copyout-bad";calls.clear();inventory["members"].pop(next(iter(inventory["members"])))
+        with patch.object(whole,"cmd",side_effect=docker),self.assertRaisesRegex(ValueError,"exact membership"):
+            observer.collect_image(self.upstream,image,plan,fact,dest)
+        self.assertNotIn("cp",[a[1] for a in calls]);self.assertFalse(dest.exists())
 
     def test_before_receipt_hash_and_module_index_checked(self):
         _, plan, fact = self.prepare(); desc = plan[0]

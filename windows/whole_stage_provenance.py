@@ -1,6 +1,6 @@
 """Bound observed whole-graph install deltas to actual resolved prefix inputs.
 
-Disconnected source-only interface for a future reviewed graph observer. It
+Source-reviewed interface for the explicit whole-graph observer. It
 does not run stages, modify Dockerfiles, upload bytes, classify licenses or
 establish corresponding source / link closure. All snapshots cover regular
 link-material candidates only, with aliases deliberately not followed.
@@ -353,7 +353,7 @@ def resolve(plan, receipts, base, before_runtime, after_runtime, material_receip
 
 
 def load(path):
-    # Future disconnected hook can use canonical JSON created in runner-owned
+    # The local review uses canonical JSON created in runner-owned
     # scratch. Duplicate keys never silently overwrite identity fields.
     raw = whole.read(ordinary(path))
     value = json.loads(raw, object_pairs_hook=whole.unique_json_object)

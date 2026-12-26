@@ -436,14 +436,20 @@ class Fixtures(unittest.TestCase):
         script = (root / "windows/fresh_whole_prefix.py").read_text()
         self.assertIn('if args==["run"]:run()', script)
         self.assertIn('elif args==["run-direct-offline-review"]:run_direct_offline_review()', script)
+        self.assertIn('elif args==["run-direct-offline-observed-review"]:run_direct_offline_review(observe_stages=True)',script)
+        self.assertIn("if: inputs.enable_direct_offline_local_review == true && inputs.enable_stage_ownership_observation == true",workflow)
+        self.assertRegex(workflow,r"enable_stage_ownership_observation:\n[^\n]+\n\s+type: boolean\n\s+default: false")
         self.assertIn("run(local_handoff_review=review_direct_stage,direct_offline_runtime=True)",script)
         with patch.object(whole,"hosted"),patch.object(whole,"run") as execution,patch.dict(whole.os.environ,{"RUNNER_OS":"Linux","RUNNER_ENVIRONMENT":"github-hosted"}):
             whole.run_direct_offline_review()
             execution.assert_called_once_with(local_handoff_review=h.review_direct_stage,direct_offline_runtime=True)
+            execution.reset_mock()
+            whole.run_direct_offline_review(observe_stages=True)
+            execution.assert_called_once_with(local_handoff_review=h.review_direct_stage,direct_offline_runtime=True,observe_stages=True)
         with patch.object(whole,"hosted"),patch.object(whole,"run") as execution,patch.dict(whole.os.environ,{"RUNNER_OS":"Linux","RUNNER_ENVIRONMENT":"self-hosted"}):
             with self.assertRaises(ValueError):whole.run_direct_offline_review()
             execution.assert_not_called()
-        self.assertIn("def run(*, local_handoff_review=None, direct_offline_runtime=False):", script)
+        self.assertIn("def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stages=False):", script)
         self.assertLess(script.index('script+=" && python3 -B windows/whole_candidate_handoff.py stage-runtime"'),
                         script.index('finally:cmd(["docker","rm","-f",container])'))
         self.assertLess(script.index("local_stage=graph_stage("),

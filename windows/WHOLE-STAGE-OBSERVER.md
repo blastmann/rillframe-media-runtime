@@ -1,9 +1,10 @@
-# Same-run whole graph stage observer wiring (disconnected)
+# Same-run whole graph stage observer wiring
 
 The stage ownership helper now has an exact BuildKit graph transformation and
-stage-side receipt entry points in `whole_stage_observer.py`. It does not
-modify, call or enable the current producer workflow. Use only a separately
-reviewed same-run caller; no component-specific build is introduced.
+stage-side receipt entry points in `whole_stage_observer.py`. The existing
+producer workflow has one explicit default-false observed-mode flag, requiring
+direct offline local review. It invokes only the fixed observed CLI; no
+component-specific build is introduced. The default producer remains unchanged.
 
 After the existing whole graph has generated/verified its original Dockerfile,
 original and effective recipe records, and actual acquired source archives/
@@ -51,7 +52,7 @@ frozen context receipt to recheck its exact membership and hashes. Bind the
 copy-out to the actual created final image identity and keep it in owned local
 scratch; `collect_receipts()` accepts only the exact alias/ordinal file set,
 rehashes each canonical receipt, checks the plan/run identities and re-derives
-the stage deltas. Nothing is uploaded. `whole_stage_provenance.resolve()` then
+the stage deltas. Raw receipts are not uploaded. `whole_stage_provenance.resolve()` then
 accepts those receipts and the actual same-run base/before/after prefix
 inventories and post-test linked-material receipt. Custom root COPY scope
 (e.g. the pinned mingw overlay) remains explicitly unresolved unless actually
@@ -60,8 +61,9 @@ measured; no unique source ownership is claimed from an unobserved overlap.
 The module-provenance, patch-tree, before/after and receipt tests use actual tiny
 local Git/file fixtures and an exact synthetic graph. This is a source-only
 integration seam, not a successful hosted invocation or an actual linked
-corresponding-source/notice/relink proof. Integrate with the existing private
-same-run local handoff and only retain the exact reviewed output on separately
-authorized storage. Existing public candidate and formal release permissions
+corresponding-source/notice/relink proof. The explicit observed mode integrates
+with the existing same-run local handoff, retaining the exact receipts in owned
+scratch and emitting only bounded digests/counts in the existing metadata JSON.
+Durable external raw retention requires separately authorized storage. Existing public candidate and formal release permissions
 remain unchanged. Do not activate raw artifact uploads merely to obtain
 evidence. No release or lock update is performed by this helper.
