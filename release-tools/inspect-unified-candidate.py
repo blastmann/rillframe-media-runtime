@@ -91,7 +91,7 @@ def selected_job_window(run,jobs_response,job_id):
     return (started,completed)
 
 
-def validate_run(run, jobs_response, run_id, head, platform):
+def validate_run(run, jobs_response, run_id, head, platform, *, android_lgpl=False):
     run_identity(run,run_id,head)
     other = "android" if platform == "windows" else "windows"
     selected = platform + " / build"
@@ -114,6 +114,8 @@ def validate_run(run, jobs_response, run_id, head, platform):
         need(sibling["name"]==other+" / build" and sibling["conclusion"]=="failure", "run failure not attributable to exact sibling slot")
     else:
         need((sibling["name"],sibling["conclusion"]) in ((other,"skipped"),(other+" / build","success")), "unexpected sibling status")
+    if android_lgpl:
+        need(platform=="android" and run["conclusion"]=="success" and sibling["name"]=="windows" and sibling["conclusion"]=="skipped","experimental Android-only job scope")
     steps = jobs[selected]["steps"]
     need(type(steps) is list and len(steps)<=64, "step listing bound")
     for name in STEPS[platform]:
@@ -141,9 +143,12 @@ def match_bytes(z, files, path, row):
          and entry_digest(z,path)==row["sha256"],"candidate material digest mismatch")
 
 
-def candidate_identity(m, platform, version, head, run_id, runtime_name):
-    exact(m, WIN_FIELDS if platform=="windows" else AND_FIELDS)
-    schema=f"rillframe-{platform}-media-fresh-candidate-v1"
+def candidate_identity(m, platform, version, head, run_id, runtime_name, *, android_lgpl=False):
+    need(not android_lgpl or platform=="android","experimental Android only")
+    exact(m, WIN_FIELDS if platform=="windows" else AND_FIELDS | ({"android_license_profile"} if android_lgpl else set()))
+    schema="rillframe-android-media-lgpl-candidate-v1" if android_lgpl else f"rillframe-{platform}-media-fresh-candidate-v1"
+    if android_lgpl:
+        need(runtime_name==f"rillframe-media-android-candidate-lgpl-{version}-{head}","experimental artifact identity")
     expected={"schema":schema,"candidate_version":version,"recipe_revision":head,"run_id":run_id,"run_attempt":1,
               "runtime_artifact_name":runtime_name,"status":"BUILD_CANDIDATE_ONLY"}
     need(all(type(m[k]) is type(v) and m[k]==v for k,v in expected.items()) and
@@ -217,14 +222,18 @@ def inspect_windows(z,files,m,link_path,head,run_id):
     return m["runtime_binary_sha256"]
 
 
-def inspect(path, link_path, platform, version, head, run_id, runtime_name):
+def inspect(path, link_path, platform, version, head, run_id, runtime_name, *, android_lgpl=False):
     with ZipFile(path) as z:
         files=zipfiles(z);checksums=small(z,"SHA256SUMS");sums=verified_sums(z,set(files)-{"SHA256SUMS"},checksums)
         need(small(z,"build/recipe.txt")==head.encode()+b"\n" and any(p.startswith("sources/") for p in files) and any(p.startswith("licenses/") for p in files),"candidate source/build observations missing")
         raw=small(z,"build/fresh-candidate.json");m=strict_json(raw)
-        candidate_identity(m,platform,version,head,run_id,runtime_name)
+        candidate_identity(m,platform,version,head,run_id,runtime_name,android_lgpl=android_lgpl)
         runtime=inspect_windows(z,files,m,link_path,head,run_id) if platform=="windows" else inspect_android(z,files,m,sums)
-    return {"candidateManifestSha256":raw_sha(raw),"innerRuntimeSha256":runtime,"outerChecksumsSha256":raw_sha(checksums)}
+        profile={}
+        if android_lgpl:
+            from inspect_android_lgpl import inspect_profile
+            profile=inspect_profile(z,m,strict_json)
+    return {"candidateManifestSha256":raw_sha(raw),"innerRuntimeSha256":runtime,"outerChecksumsSha256":raw_sha(checksums),**profile}
 
 
 def artifact_identity(artifact,name,artifact_id,sha,window):
@@ -270,24 +279,28 @@ def main():
     p.add_argument("--platform",choices=("windows","android"),required=True);p.add_argument("--version",required=True)
     p.add_argument("--run-id",required=True);p.add_argument("--head",required=True);p.add_argument("--artifact-id",required=True);p.add_argument("--artifact-sha256",required=True)
     p.add_argument("--link-artifact-id",default="");p.add_argument("--link-artifact-sha256",default="")
+    p.add_argument("--android-profile",choices=("gpl","lgpl"),default="gpl",help="Explicit read-only experimental Android LGPL review")
     a=p.parse_args();need(VERSION.fullmatch(a.version) and ID.fullmatch(a.run_id) and REV.fullmatch(a.head) and ID.fullmatch(a.artifact_id) and is_sha(a.artifact_sha256),"invalid exact candidate selection")
     windows=a.platform=="windows"
+    android_lgpl=a.android_profile=="lgpl"
+    need(not windows or not android_lgpl,"experimental Android only")
     need((ID.fullmatch(a.link_artifact_id) and is_sha(a.link_artifact_sha256) and a.link_artifact_id!=a.artifact_id) if windows else not a.link_artifact_id and not a.link_artifact_sha256,"exact distinct Windows link artifact required only for Windows")
     _,latest_identity=require_latest(int(a.run_id),a.head)
     run=api(f"repos/{REPO}/actions/runs/{a.run_id}/attempts/1")
     need(run_identity(run,int(a.run_id),a.head)==latest_identity,"latest/attempt-1 identity mismatch")
     jobs=api(f"repos/{REPO}/actions/runs/{a.run_id}/attempts/1/jobs?per_page=100")
-    job_id=validate_run(run,jobs,int(a.run_id),a.head,a.platform)
+    job_id=validate_run(run,jobs,int(a.run_id),a.head,a.platform,android_lgpl=android_lgpl)
     window=selected_job_window(run,jobs,job_id)
     flavor="windows-x64" if windows else "android"
-    name=f"rillframe-media-{flavor}-candidate-{a.version}-{a.head}"
+    flavor_suffix="-lgpl" if android_lgpl else ""
+    name=f"rillframe-media-{flavor}-candidate{flavor_suffix}-{a.version}-{a.head}"
     with tempfile.TemporaryDirectory(prefix="media-candidate-review-") as tmp:
         root=Path(tmp);path=root/"candidate.zip";link=root/"link.zip" if windows else None
         artifact=require_artifact(run,name,int(a.artifact_id),a.artifact_sha256,path,window,latest_identity)
         link_artifact=require_artifact(run,f"rillframe-media-windows-link-evidence-{a.head}",int(a.link_artifact_id),a.link_artifact_sha256,link,window,latest_identity) if windows else None
-        observed=inspect(path,link,a.platform,a.version,a.head,int(a.run_id),name)
+        observed=inspect(path,link,a.platform,a.version,a.head,int(a.run_id),name,android_lgpl=android_lgpl)
         require_latest(int(a.run_id),a.head,latest_identity)
-    print(json.dumps({"schema":"rillframe-unified-media-candidate-review-v1","platform":a.platform,"candidateVersion":a.version,"recipeRevision":a.head,"runId":int(a.run_id),"runAttempt":1,"workflowId":WORKFLOW_ID,"selectedJobId":job_id,"runConclusion":run["conclusion"],"latestRunAttemptVerified":True,"selectedJobStartedAt":window[0].strftime("%Y-%m-%dT%H:%M:%SZ"),"selectedJobCompletedAt":window[1].strftime("%Y-%m-%dT%H:%M:%SZ"),"artifactCreatedAt":artifact["created_at"],"linkArtifactCreatedAt":link_artifact["created_at"] if link_artifact else None,"artifactId":int(a.artifact_id),"artifactSha256":a.artifact_sha256,"linkArtifactId":int(a.link_artifact_id) if windows else None,"linkArtifactSha256":a.link_artifact_sha256 if windows else None,**observed,"candidateBytesVerified":True,"validationOnly":True,"fullCorrespondingSourceVerified":False,"noticeCompletenessVerified":False,"distributionRightsReviewed":False,"actualLinkClosureVerified":False,"relinkVerified":False,"releaseAuthorized":False,"consumerLockUpdateAuthorized":False},sort_keys=True))
+    print(json.dumps({"schema":"rillframe-unified-media-android-lgpl-review-v1" if android_lgpl else "rillframe-unified-media-candidate-review-v1","platform":a.platform,"candidateVersion":a.version,"recipeRevision":a.head,"runId":int(a.run_id),"runAttempt":1,"workflowId":WORKFLOW_ID,"selectedJobId":job_id,"runConclusion":run["conclusion"],"latestRunAttemptVerified":True,"selectedJobStartedAt":window[0].strftime("%Y-%m-%dT%H:%M:%SZ"),"selectedJobCompletedAt":window[1].strftime("%Y-%m-%dT%H:%M:%SZ"),"artifactCreatedAt":artifact["created_at"],"linkArtifactCreatedAt":link_artifact["created_at"] if link_artifact else None,"artifactId":int(a.artifact_id),"artifactSha256":a.artifact_sha256,"linkArtifactId":int(a.link_artifact_id) if windows else None,"linkArtifactSha256":a.link_artifact_sha256 if windows else None,**observed,"candidateBytesVerified":True,"validationOnly":True,"fullCorrespondingSourceVerified":False,"noticeCompletenessVerified":False,"distributionRightsReviewed":False,"actualLinkClosureVerified":False,"relinkVerified":False,"releaseAuthorized":False,"consumerLockUpdateAuthorized":False},sort_keys=True))
 
 
 if __name__=="__main__": main()
