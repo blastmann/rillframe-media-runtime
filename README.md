@@ -326,6 +326,55 @@ The existing online `build.sh` path and release workflows are unchanged.
 This is a prerequisite for a future offline producer lane, not an option
 that silently trusts or substitutes prebuilt materials for those actual
 inputs.
+## Narrow offline zlib producer proof
+
+The dedicated proof branch workflow is separate from the existing draft
+Windows media producer; it cannot publish or promote a release. It runs only
+on the fixed public proof branch `proof/windows-media-zlib-offline-stage-20261226`
+with read-only GitHub permissions. It fetches only zlib commit
+`3a4e51569cbdf19726935cd308e69d395d051935` and verifies its Git tree
+`ae63bca03b80a7bcaad0afb79200836811328fc6`, materializing all regular
+tracked blobs by Git object identity rather than Git archive projection.
+The exact original FFBuild `scripts.d/20-zlib.sh` recipe from
+`a205323295fe2ab7b3b7c459c73cd5b025fdce48` is included byte-for-byte with
+its known SHA-256. The same digest-pinned FFBuild OCI image/config as the
+media producer is used with explicitly selected MinGW compiler/archive tools.
+
+For the actual recipe-function PoC, the staged sources, recipe, proof
+scripts and selected toolchain executable digest report are captured by
+the staged manifest. The manifest is verified again inside a network-none,
+read-only-root, capability-dropped, nonroot container (only loopback is
+visible). The stage and manifest mounts are read-only; the build copies
+the exact source to bounded private writable tmpfs. The guest result area
+is a 32-MiB nodev/nosuid/noexec tmpfs, with no writable host bind. Host
+launch verifies exact source bind paths, read-only/private propagation,
+tmpfs, user, capabilities, security, image, network and resource
+configuration before execution. Result bytes are emitted while the
+container runs as a bounded fixed-name regular USTAR stream; host checks
+every header, finite length, member, padding and aggregate size before
+writing fixed result files. Docker logging is disabled and an RLIMIT_FSIZE
+bounds host spool files. The
+original recipe function runs unchanged. The host verifies the staged
+manifest again after the container has exited, requires byte-identical
+canonical guest and host verification, retains the complete staged
+tree, raw installed `libz.a`, archive-member/architecture observations,
+build log, and fixed-schema receipt with hashes. No full producer is built.
+
+This proves only a **new raw-install archive observation**, if hosted
+execution succeeds. The exact historical post-install FFBuild strip/cache
+procedure is not replayed. Raw and prior archive digest equality, even if
+observed, is not historical correspondence or proof of equivalent
+postprocessing. Toolchain executable digests/image identity do not prove
+complete toolchain source or every actual tool invocation; the stage
+manifest's digest is pinned within this run, not an independent historical
+approval. Complete source assembly, actual link closure, relink, and
+release authorization remain false. Git fetch and OCI pull are online
+preparation with fixed identities and time/size/headroom gates; the
+compression/extraction size gates are not hard per-syscall download/IO
+limits. The compiler phase itself has no external network. Failure
+produces no uploaded artifact; the hosted job has a 16-minute timeout.
+No release or other product workflow is modified.
+
 ## Versioned evaluation archives
 
 Both workflows retain their existing 14-day Actions artifacts. To additionally
