@@ -1,0 +1,25 @@
+name: Savannah exact commit metadata only
+on:
+  push:
+    branches: [proof/windows-media-source-acquisition-20261226-savannah-commit-metadata]
+permissions:
+  contents: read
+jobs:
+  metadata:
+    if: github.event_name == 'push' && github.repository == 'blastmann/rillframe-media-runtime' && github.ref == 'refs/heads/proof/windows-media-source-acquisition-20261226-savannah-commit-metadata'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s release-tools -p test_savannah_commit_metadata_proof.py
+      - run: python3 -B release-tools/savannah_commit_metadata_proof.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: success()
+        with:
+          name: windows-savannah-commit-metadata-proof-${{ github.sha }}
+          path: windows-savannah-commit-metadata-proof-out/
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 0
