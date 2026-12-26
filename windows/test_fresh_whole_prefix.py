@@ -1,6 +1,7 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -186,6 +187,103 @@ class Fixtures(unittest.TestCase):
 
     def test_invalid_download_bytes_refused(self):
         with self.assertRaises(ValueError):p.acquisition_script(b"#!/bin/bash\n")
+
+    def test_all_three_submodule_stage_pins_and_exact_recipe_transform(self):
+        self.assertEqual(set(p.SUBMODULE_STAGES),{"25-freetype","50-freetype","50-kvazaar"})
+        self.assertEqual(p.SUBMODULE_STAGES["25-freetype"],p.SUBMODULE_STAGES["50-freetype"])
+        self.assertEqual(p.git_blob(p.KVAZAAR_AUTOGEN),p.KVAZAAR_AUTOGEN_BLOB)
+        kv=b'#!/bin/bash\n    ./autogen.sh\n    make install\n'
+        dav=b'#!/bin/bash\n    meson "${myconf[@]}" ..\n    ninja -j$(nproc)\n'
+        with self.assertRaises(ValueError):p.offline_subproject_recipe(p.KVAZAAR_RECIPE,kv)
+        with self.assertRaises(ValueError):p.offline_subproject_recipe(p.DAV1D_RECIPE,dav)
+        with patch.object(p,"KVAZAAR_RECIPE_BLOB",p.git_blob(kv)),patch.object(p,"DAV1D_RECIPE_BLOB",p.git_blob(dav)):
+            self.assertEqual(p.offline_subproject_recipe(p.KVAZAAR_RECIPE,kv),
+                             kv.replace(b"    ./autogen.sh\n",b"    test -f greatest/greatest.h\n    autoreconf -if\n"))
+            self.assertEqual(p.offline_subproject_recipe(p.DAV1D_RECIPE,dav),
+                             dav.replace(b"    meson ",b"    meson --wrap-mode=nodownload "))
+
+    @unittest.skipUnless(shutil.which("git"),"fixture requires Git")
+    def test_submodule_acquisition_binding_relocates_with_parent_and_rejects_drift(self):
+        self.check_submodule_fixture("50-kvazaar","greatest","greatest")
+
+    @unittest.skipUnless(shutil.which("git"),"fixture requires Git")
+    def test_nested_freetype_submodule_acquisition_relocates(self):
+        self.check_submodule_fixture("25-freetype","dlg","subprojects/dlg")
+
+    def check_submodule_fixture(self,stage,name,child_path):
+        # Build a real (tiny) local parent/child fixture. Only the new
+        # acquisition command is redirected to the local fixture protocol;
+        # all Git metadata and file reads/validation execute normally.
+        git=p.git_at
+        def init(root):
+            root.mkdir();git(root,"init","-q");git(root,"config","core.autocrlf","false")
+            git(root,"config","user.name","Fixture");git(root,"config","user.email","fixture@example.invalid")
+        def commit(root):
+            git(root,"add","--all");git(root,"commit","-qm","fixture")
+            return tuple(git(root,"rev-parse",rev).decode().strip() for rev in ("HEAD","HEAD^{tree}"))
+        with tempfile.TemporaryDirectory() as tmp:
+            top=Path(tmp).resolve();origin=top/"origin";parent=top/"parent"
+            init(origin);(origin/"greatest.h").write_bytes(b"header\n");(origin/"other.c").write_bytes(b"source\n")
+            child_commit,child_tree=commit(origin)
+            init(parent)
+            # git add --cacheinfo records a gitlink without doing a network
+            # checkout. Use a file URL only inside this local fixture.
+            url=origin.as_uri();modules=f'[submodule "{name}"]\n\tpath = {child_path}\n\turl = {url}\n'.encode()
+            (parent/".gitmodules").write_bytes(modules)
+            (parent/"autogen.sh").write_bytes(p.KVAZAAR_AUTOGEN)
+            git(parent,"update-index","--add","--cacheinfo",f"160000,{child_commit},{child_path}")
+            # `git add --all` otherwise sees the absent gitlink as deletion.
+            git(parent,"add",".gitmodules","autogen.sh");git(parent,"commit","-qm","fixture")
+            pc,pt=(git(parent,"rev-parse",rev).decode().strip() for rev in ("HEAD","HEAD^{tree}"))
+            pin={"parent":pc,"parent_tree":pt,"gitmodules_blob":p.git_blob(modules),"name":name,"path":child_path,
+                 "url":url,"commit":child_commit,"tree":child_tree,"members":2,
+                 "required_members":{"greatest.h":p.git_blob(b"header\n")}}
+            calls=[]
+            def local_fixture(root,*args,**kwargs):
+                if "submodule" in args and "update" in args:
+                    calls.append(args)
+                    self.assertIn("protocol.file.allow=never",args)
+                    args=tuple("protocol.file.allow=always" if x=="protocol.file.allow=never" else x for x in args)
+                return git(root,*args,**kwargs)
+            with patch.dict(p.SUBMODULE_STAGES,{stage:pin}),patch.object(p,"git_at",side_effect=local_fixture),patch.object(p,"write") as receipt:
+                # Exercise the actual acquisition observer entry point and
+                # both repository walks. Redirect only its /dldir output to
+                # an in-memory receipt rather than a local absolute path.
+                p.source_observation(parent,stage,"a"*64)
+                receipt.assert_called_once()
+                output,metadata=receipt.call_args.args
+                self.assertEqual(output.name,f"rillframe-meta-{stage}_{'a'*64}.json")
+                self.assertEqual(metadata["stage"],stage)
+                self.assertEqual(metadata["download_command_sha256"],"a"*64)
+                self.assertFalse(metadata["complete_source_verified"])
+                self.assertIsNone(metadata["cargo_vendor"])
+                obs=metadata["pinned_submodule"]
+                self.assertEqual((obs["commit"],obs["tree"],obs["members"]),(child_commit,child_tree,2))
+                self.assertEqual(len(calls),1)
+                self.assertIn("--checkout",calls[0]);self.assertIn("--depth=1",calls[0]);self.assertEqual(calls[0][-2:],("--",child_path))
+                repos=metadata["git_repositories"]
+                self.assertEqual({r["relative_repository"] for r in repos},{".",child_path})
+                p.validate_submodule_witness(stage,metadata)
+                for bad in ({**obs,"commit":"b"*40},{**obs,"member_inventory_sha256":"bad"},{**obs,"members":3},None):
+                    with self.assertRaises(ValueError):p.validate_submodule_witness(stage,{"pinned_submodule":bad,"git_repositories":repos})
+                with self.assertRaises(ValueError):p.validate_submodule_witness(stage,{"pinned_submodule":obs,"git_repositories":repos[:1]})
+                with self.assertRaises(ValueError):p.validate_submodule_witness("other-stage",{"pinned_submodule":obs})
+                # Do not preserve NTFS timestamp metadata from the fixture
+                # copy (unrelated lstat/fstat precision can otherwise fail
+                # the production identity check). Content/Git bytes are exact.
+                relocated=top/"relocated";shutil.copytree(parent,relocated,copy_function=shutil.copyfile)
+                child=relocated/child_path
+                self.assertEqual(Path(git(child,"rev-parse","--absolute-git-dir").decode().strip()).resolve(),relocated/".git/modules"/name)
+                self.assertEqual(Path(git(child,"rev-parse","--show-toplevel").decode().strip()).resolve(),child)
+                git(relocated,"-c","protocol.allow=never","submodule","update","--init","--depth=1","--checkout","--",child_path)
+                self.assertEqual(p.verify_submodule_tree(child,pin)["member_inventory_sha256"],obs["member_inventory_sha256"])
+                (child/"other.c").write_bytes(b"tampered\n")
+                with self.assertRaises(ValueError):p.verify_submodule_tree(child,pin)
+                (child/"other.c").write_bytes(b"source\n")
+                (child/"untracked.txt").write_bytes(b"extra")
+                with self.assertRaises(ValueError):p.verify_submodule_tree(child,pin)
+                (child/"untracked.txt").unlink();(child/"greatest.h").unlink()
+                with self.assertRaises(ValueError):p.verify_submodule_tree(child,pin)
 
 
 if __name__=="__main__":unittest.main()
