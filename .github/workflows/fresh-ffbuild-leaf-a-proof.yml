@@ -11,6 +11,10 @@ on:
         description: Explicitly build the fixed Brotli, zstd, FriBidi and libunibreak matrix
         type: boolean
         default: false
+      fribidi_diagnostic:
+        description: Explicitly diagnose only FriBidi (no raw candidate upload or aggregate)
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -24,9 +28,10 @@ jobs:
         env:
           VERSION: ${{ inputs.candidate_version }}
           ENABLED: ${{ inputs.leaf_a }}
+          FRIBIDI_DIAGNOSTIC: ${{ inputs.fribidi_diagnostic }}
         run: |
           set -euo pipefail
-          [[ "$ENABLED" == true ]]
+          [[ ( "$ENABLED" == true && "$FRIBIDI_DIAGNOSTIC" == false ) || ( "$ENABLED" == false && "$FRIBIDI_DIAGNOSTIC" == true ) ]]
           [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/feat/windows-link-evidence-20261226 ]]
           [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,17}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]]
@@ -47,11 +52,12 @@ jobs:
       source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
       source_manifest_sha256: ${{ needs.stage.outputs.stage_manifest_sha256 }}
   matrix:
-    if: inputs.leaf_a
+    if: inputs.leaf_a || inputs.fribidi_diagnostic
     needs: [stage, consume]
     uses: ./.github/workflows/fresh-ffbuild-leaf-a.yml
     with:
       enabled: true
+      fribidi_diagnostic: ${{ inputs.fribidi_diagnostic }}
       candidate_version: ${{ inputs.candidate_version }}
       source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
       source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}

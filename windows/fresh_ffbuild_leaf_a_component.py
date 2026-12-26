@@ -92,6 +92,33 @@ def make_receipt(component,ident,pin,declared,tools,r,pm):
             "source_zip_bytes_verified":True,"readonly_guest_mount_verified":True,"full_runtime_built":False,
             **{k:True for k in guest.TRUE},**{k:False for k in guest.NEGATIVE}}
 
+def failure_observation(raw,component,returncode):
+    phase=None;reason=None;details=[]
+    try:
+        need(type(raw) is bytes and len(raw)<=1024**2,"fixed leaf failure byte bound")
+        for line in raw.splitlines():
+            if line.startswith(b"RF_FRESH_LEAF_A_PHASE "):
+                value=line.removeprefix(b"RF_FRESH_LEAF_A_PHASE ").decode("ascii")
+                if value in guest.PHASES:phase=value
+            elif line.startswith(b"RF_FRESH_LEAF_A_REFUSED "):
+                a,b=line.removeprefix(b"RF_FRESH_LEAF_A_REFUSED ").decode("ascii").split(" ")
+                if a==phase and b in set(guest.FAILURES.values())|guest.existing.diag.ERRORS:reason=b
+            elif line.startswith(guest.FRIBIDI_DETAIL_MARK):
+                data=line.removeprefix(guest.FRIBIDI_DETAIL_MARK)
+                try:
+                    need(len(data)<=256,"fixed recipe detail bound")
+                    details.append(host.strict_json(data))
+                except Exception:details.append(None)
+    except Exception:phase=reason=None;details=[]
+    detail=None
+    if component=="fribidi" and phase=="original_recipe" and reason=="bounded_command_failed" and len(details)==1:
+        item=details[0]
+        if (type(item) is dict and set(item)=={"step","recipe_exit_code","observed_hint"} and item["step"] in guest.FRIBIDI_STEPS and
+            item["observed_hint"] in guest.FRIBIDI_HINTS and (item["recipe_exit_code"] is None or type(item["recipe_exit_code"]) is int and 1<=item["recipe_exit_code"]<=255)):
+            detail=item
+    return {"schema":"fresh-leaf-a-component-failure-v2","component":component,"phase":phase,"reason":reason,"docker_cli_exit_code":returncode,"fribidi_detail":detail,"release_authorized":False}
+
+
 def build(component,work,cwd,ident,pin,source,m,witness):
     guest.spec(component)
     stage=work/"stage";manifest=work/"staged.json";prefix_root=work/"empty-prefix";prefix_root.mkdir()
@@ -120,19 +147,10 @@ def build(component,work,cwd,ident,pin,source,m,witness):
         validate_boundary(component,container,pin["manifest_sha256"])
         try:output=d.run(["start","-a",cid],600,boundary.MAX_STREAM)
         except Exception:
-            # Sanitized, closed phase names and codes only; no raw logs.
-            p=None;reason=None
-            try:
-                raw=boundary.read_regular(work/"command.err",1024**2)
-                for line in raw.splitlines():
-                    if line.startswith(b"RF_FRESH_LEAF_A_PHASE "):
-                        value=line.removeprefix(b"RF_FRESH_LEAF_A_PHASE ").decode("ascii")
-                        if value in guest.PHASES:p=value
-                    elif line.startswith(b"RF_FRESH_LEAF_A_REFUSED "):
-                        a,b=line.removeprefix(b"RF_FRESH_LEAF_A_REFUSED ").decode("ascii").split(" ")
-                        if a==p and b in set(guest.FAILURES.values())|guest.existing.diag.ERRORS:reason=b
-            except Exception:p=reason=None
-            print(canonical({"schema":"fresh-leaf-a-component-failure-v1","component":component,"phase":p,"reason":reason,"docker_cli_exit_code":d.last_returncode,"release_authorized":False}).decode().strip(),file=sys.stderr)
+            # Closed phase/status observations only, never raw guest logs.
+            try:raw=boundary.read_regular(work/"command.err",1024**2)
+            except Exception:raw=b""
+            print(canonical(failure_observation(raw,component,d.last_returncode)).decode().strip(),file=sys.stderr)
             raise
         need(d.run(["inspect","--format","{{.State.ExitCode}}",cid],30).decode().strip()=="0","component container exit")
     finally:d.cleanup(cid)

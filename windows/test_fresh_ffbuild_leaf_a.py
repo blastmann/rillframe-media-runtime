@@ -47,6 +47,47 @@ def minimal_boundary(name):
             "writable_host_bind_count":0,"expected_stage_manifest_sha256":pin()["manifest_sha256"],"component_profile":name}
 
 class LeafFixtures(unittest.TestCase):
+    def test_fribidi_recipe_detail_is_fixed_nonreproducing(self):
+        import json
+        stderr=b"+ mkdir build\n+ cd build\n+ meson /private/secret-token\n+ rf_recipe_status=1\nRF_FRIBIDI_RECIPE_EXIT 1\n+ exit 1\n"
+        stdout=b"/private/path: ERROR: Unknown options: secret-token\n"
+        detail=guest.fribidi_failure_detail(stdout,stderr)
+        self.assertEqual(detail,{"step":"meson_setup","recipe_exit_code":1,"observed_hint":"meson_unknown_option"})
+        self.assertNotIn("secret",json.dumps(detail));self.assertNotIn("private",json.dumps(detail))
+        for trace,step in ((b"+ ninja -j2\n","ninja_compile"),(b"+ ninja install\n","ninja_install"),(b"+ sed -i /private/token\n","pkgconfig_edit")):
+            self.assertEqual(guest.fribidi_failure_detail(b"",stderr+trace)["step"],step)
+        self.assertIsNone(guest.fribidi_failure_detail(b"",stderr+b"RF_FRIBIDI_RECIPE_EXIT 1\n")["recipe_exit_code"])
+        self.assertIsNone(guest.fribidi_failure_detail(b"",b"RF_FRIBIDI_RECIPE_EXIT 256\n")["recipe_exit_code"])
+        self.assertEqual(guest.fribidi_failure_detail(b"Permission denied\nNo space left on device",stderr)["observed_hint"],"multiple")
+        for name in ("brotli","zstd","libunibreak"):
+            self.assertEqual(guest.recipe_shell(name),'source "$1"; ffbuild_dockerbuild')
+        self.assertTrue(guest.recipe_shell("fribidi").endswith('source "$1"; ffbuild_dockerbuild'))
+
+    def test_host_sanitized_detail_rejects_untyped_and_other_component(self):
+        import json
+        detail={"step":"meson_setup","recipe_exit_code":1,"observed_hint":"meson_unknown_option"}
+        prefix=b"RF_FRESH_LEAF_A_PHASE original_recipe\n";suffix=b"RF_FRESH_LEAF_A_REFUSED original_recipe bounded_command_failed\n";marker=guest.FRIBIDI_DETAIL_MARK
+        encode=lambda item:guest.canonical(item)
+        actual=component.failure_observation(prefix+marker+encode(detail)+suffix,"fribidi",1)
+        self.assertEqual(actual["schema"],"fresh-leaf-a-component-failure-v2");self.assertEqual(actual["fribidi_detail"],detail);self.assertFalse(actual["release_authorized"])
+        for bad in (dict(detail,step="/private/token"),dict(detail,recipe_exit_code=True),dict(detail,observed_hint="raw secret"),dict(detail,extra="secret")):
+            obs=component.failure_observation(prefix+marker+encode(bad)+suffix,"fribidi",1)
+            self.assertIsNone(obs["fribidi_detail"]);self.assertNotIn("secret",json.dumps(obs));self.assertNotIn("private",json.dumps(obs))
+        for raw,name in ((prefix+marker+encode(detail)+suffix,"zstd"),(prefix+marker+encode(detail)+marker+encode(detail)+suffix,"fribidi"),(prefix+marker+b"malformed\n"+suffix,"fribidi")):
+            obs=component.failure_observation(raw,name,1);self.assertIsNone(obs["fribidi_detail"]);self.assertEqual(obs["phase"],"original_recipe")
+
+    def test_fribidi_only_default_off_no_upload_or_aggregate(self):
+        base=Path(__file__).parent.parent/".github/workflows"
+        caller=(base/"fresh-ffbuild-leaf-a-proof.yml").read_text();workflow=(base/"fresh-ffbuild-leaf-a.yml").read_text()
+        self.assertIn("fribidi_diagnostic:\n        description:",caller)
+        self.assertIn('"$ENABLED" == true && "$FRIBIDI_DIAGNOSTIC" == false',caller)
+        self.assertIn('"$ENABLED" == false && "$FRIBIDI_DIAGNOSTIC" == true',caller)
+        self.assertIn("fribidi_diagnostic: ${{ inputs.fribidi_diagnostic }}",caller)
+        self.assertIn('''fromJSON(inputs.fribidi_diagnostic && '["fribidi"]' || '["brotli","zstd","fribidi","libunibreak"]')''',workflow)
+        self.assertIn('if: ${{ !inputs.fribidi_diagnostic }}',workflow)
+        self.assertIn('needs: leaf\n    if: inputs.enabled && !inputs.fribidi_diagnostic',workflow)
+        self.assertNotIn("contents: write",workflow)
+
     def test_fixed_profile_and_metadata(self):
         self.assertEqual(guest.COMPONENTS,("brotli","zstd","fribidi","libunibreak"))
         for bad in ("","libpng","ogg","brotli;command","../zstd"):
@@ -154,7 +195,7 @@ class LeafFixtures(unittest.TestCase):
         self.assertIn("    needs: [stage, consume]\n    uses: ./.github/workflows/fresh-ffbuild-leaf-a.yml",caller)
         self.assertEqual(caller.count("source_group: base-leaf-a"),2)
         self.assertIn("      enabled: true",caller)
-        self.assertIn("      matrix:\n        component: [brotli, zstd, fribidi, libunibreak]",grouped)
+        self.assertIn("fromJSON(inputs.fribidi_diagnostic",grouped)
         self.assertIn("      max-parallel: 4",grouped)
         self.assertIn("  aggregate:\n    needs: leaf",grouped)
         self.assertIn("        default: false",grouped)
@@ -164,9 +205,11 @@ class LeafFixtures(unittest.TestCase):
         shell=textwrap.dedent(request.split("        run: |\n",1)[1])
         bash=str(Path("C:/Program Files/Git/bin/bash.exe")) if os.name=="nt" else shutil.which("bash")
         if not bash or not Path(bash).is_file():self.skipTest("native Bash unavailable")
-        env={**os.environ,"ENABLED":"true","VERSION":"0.2.8","GITHUB_REPOSITORY":"blastmann/rillframe-media-runtime","GITHUB_EVENT_NAME":"workflow_dispatch","GITHUB_REF":stage.PRODUCER_REF,"GITHUB_RUN_ID":"42","GITHUB_RUN_ATTEMPT":"1","GITHUB_SHA":"a"*40}
+        env={**os.environ,"ENABLED":"true","FRIBIDI_DIAGNOSTIC":"false","VERSION":"0.2.8","GITHUB_REPOSITORY":"blastmann/rillframe-media-runtime","GITHUB_EVENT_NAME":"workflow_dispatch","GITHUB_REF":stage.PRODUCER_REF,"GITHUB_RUN_ID":"42","GITHUB_RUN_ATTEMPT":"1","GITHUB_SHA":"a"*40}
         def run(e):return subprocess.run([bash,"--noprofile","--norc","-c",shell],env=e,capture_output=True,timeout=10).returncode
         self.assertEqual(run(env),0)
+        self.assertEqual(run(dict(env,ENABLED="false",FRIBIDI_DIAGNOSTIC="true")),0)
+        self.assertNotEqual(run(dict(env,ENABLED="true",FRIBIDI_DIAGNOSTIC="true")),0)
         for k,v in (("ENABLED","false"),("GITHUB_REF","refs/heads/main"),("GITHUB_RUN_ATTEMPT","2"),("VERSION","0.2.8-evil")):
             self.assertNotEqual(run({**env,k:v}),0)
 
