@@ -36,10 +36,19 @@ jobs:
         shell: bash
         run: python3 -B -m unittest discover -s windows -p 'test_*.py'
       - name: Compile and check Windows x64
+        id: build_media
         shell: bash
         run: bash build.sh
         env:
           CONTAINER_ID: ${{ job.container.id }}
+      - name: Retain bounded raw link map on proof failure
+        if: ${{ failure() && steps.build_media.outcome == 'failure' && !inputs.publish_release }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rillframe-media-windows-failed-link-map-${{ github.sha }}
+          path: review-evidence/libmpv-link.map
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Retain separate link evidence for review
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
