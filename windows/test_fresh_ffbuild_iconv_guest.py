@@ -1,4 +1,7 @@
 import hashlib
+import errno
+import time
+import tempfile
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -24,6 +27,69 @@ class GuestSeam(unittest.TestCase):
         rows={"x":{"kind":"directory"},"x/y":{"kind":"directory"},"z":{"kind":"directory"},
               "x/y/l":{"kind":"symlink","target":"../../z"},"x/l":{"kind":"symlink","target":"y/l/../.."}}
         with self.assertRaises(ValueError):boot.validate_generated_links(rows)
+    def test_sampling_transient_enoent_requires_complete_second_sample(self):
+        r=object.__new__(guest.GuestRunner)
+        r.deadline=time.monotonic()+30;r.scratch=Path("unused-scratch");r.output=Path("unused-output")
+        missing=FileNotFoundError(errno.ENOENT,"synthetic transient file")
+        # A real enumerated transient file can disappear just before lstat.
+        with tempfile.TemporaryDirectory(prefix="iconv-scratch-fixture-") as d:
+            p=Path(d)/"temporary.o";p.write_bytes(b"x")
+            original=Path.lstat
+            def vanish(path):
+                if path==p:
+                    path.unlink()
+                    return original(path)
+                return original(path)
+            with patch.object(Path,"lstat",vanish),self.assertRaises(FileNotFoundError):guest.stage.size(Path(d))
+            # Same actual owned-directory disappearance, now through the
+            # complete guest sampler: first scan fails, second re-enumerates.
+            p.write_bytes(b"x")
+            real_size=guest.strict_scratch_size
+            def sample(path,deadline):
+                return real_size(Path(d),deadline) if path==Path("/work") else 0
+            with patch.object(Path,"lstat",vanish),patch.object(guest,"strict_scratch_size",side_effect=sample) as size:
+                r.check();self.assertEqual(size.call_count,8);self.assertFalse(p.exists())
+        # First complete guest sample interrupted after inherited scratch
+        # sample. Must re-run inherited and all three guest root checks.
+        with patch.object(guest,"strict_scratch_size",side_effect=[0,0,missing,0,0,0,0,0]) as size:
+            r.check();self.assertEqual(size.call_count,8)
+        with patch.object(guest,"strict_scratch_size",side_effect=[missing,missing,missing]) as size:
+            with self.assertRaisesRegex(ValueError,"guest scratch sample repeated ENOENT"):r.check()
+            self.assertEqual(size.call_count,3)
+        with patch.object(guest,"strict_scratch_size",side_effect=OSError(errno.ENOSPC,"synthetic disk full")) as size:
+            with self.assertRaises(guest.diag.ScratchSampleIOError) as e:r.check()
+            self.assertEqual(guest.diag.reason(e.exception),"scratch_sample_io_enospc")
+            self.assertEqual(size.call_count,1)
+        with patch.object(guest,"strict_scratch_size",side_effect=[missing,0,0,608*1024**2+1,0,0]):
+            with self.assertRaisesRegex(ValueError,"combined guest scratch limit"):r.check()
+    def test_strict_sampler_vanished_directory_and_non_enoent(self):
+        r=object.__new__(guest.GuestRunner);r.deadline=time.monotonic()+30
+        r.scratch=Path("unused-scratch");r.output=Path("unused-output")
+        with tempfile.TemporaryDirectory(prefix="iconv-dir-fixture-") as d:
+            root=Path(d);p=root/"transient";p.mkdir();original=Path.lstat
+            def vanish(path):
+                if path==p:
+                    path.rmdir()
+                    return original(path)
+                return original(path)
+            with patch.object(Path,"lstat",vanish),self.assertRaises(FileNotFoundError):
+                guest.strict_scratch_size(root,r.deadline)
+            p.mkdir();strict=guest.strict_scratch_size
+            def sample(path,deadline):return strict(root,deadline) if path==Path("/work") else 0
+            with patch.object(Path,"lstat",vanish),patch.object(guest,"strict_scratch_size",side_effect=sample) as size:
+                r.check();self.assertEqual(size.call_count,8);self.assertFalse(p.exists())
+            # An unreadable subtree must not be silently omitted by walk.
+            def unreadable(*args,**kwargs):
+                kwargs["onerror"](PermissionError(errno.EACCES,"synthetic unreadable subtree"))
+                yield
+            with patch.object(guest.os,"walk",unreadable),self.assertRaises(PermissionError):
+                strict(root,r.deadline)
+        # Simulate a walker skipping a directory after enumerating it:
+        # it exists but was never visited. The complete sample refuses.
+        with tempfile.TemporaryDirectory(prefix="iconv-dir-fixture-") as d:
+            root=Path(d);(root/"omitted").mkdir()
+            with patch.object(guest.os,"walk",return_value=iter([(str(root),["omitted"],[])])):
+                with self.assertRaisesRegex(ValueError,"incomplete directory walk"):guest.strict_scratch_size(root,r.deadline)
     def test_recipe_exact_and_flag_projection(self):
         p=Path(__file__).parent/"fresh_ffbuild_iconv_run_stage.sh.txt"
         data=p.read_bytes();image={**recipe.IMAGE_FIELDS,**{k:v for k,v in recipe.IMAGE_FLAG_SELECTION.items() if v is not None}}

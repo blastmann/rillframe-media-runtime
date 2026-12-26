@@ -1,5 +1,6 @@
 """Fixed failure-only diagnostic vocabulary; never output raw exceptions or logs."""
 import hashlib
+import errno
 import io
 import json
 from pathlib import Path
@@ -26,7 +27,10 @@ REASONS={
     "generated link resolves root or unresolved path":"generated_link_unresolved","dangling generated symlink":"generated_link_dangling",
     "required generated output missing":"generated_required_missing","generator changed HEAD":"generator_head_changed",
     "generator changed authentic index":"generator_index_changed","po.m4 index changed":"generator_po_changed",
-    "nested VCS metadata appeared":"nested_git_appeared","combined guest scratch limit":"guest_scratch_bound",
+    "nested VCS metadata appeared":"nested_git_appeared","combined guest scratch limit":"guest_scratch_bound","guest scratch sample repeated ENOENT":"guest_scratch_sample_churn",
+    "guest scratch sample directory changed":"guest_scratch_directory_changed",
+    "guest scratch sample inconsistent entry":"guest_scratch_entry_changed",
+    "guest scratch sample incomplete directory walk":"guest_scratch_incomplete_walk",
     "bounded command failed":"bounded_command_failed","command deadline":"command_deadline","command output cap":"command_output_bound",
     "proof deadline":"proof_deadline","sampled scratch cap":"scratch_bound","required generator/tool missing":"generator_tool_missing",
     "unexpected install root":"install_root_refused","unexpected eligible install archives":"install_archive_set",
@@ -59,7 +63,18 @@ for field in ("FFBUILD_PREFIX","FFBUILD_TOOLCHAIN","FFBUILD_CROSS_PREFIX","VARIA
 for tool,code in (("gcc","gcc"),("g++","gxx"),("ar","ar"),("ranlib","ranlib"),("strip","strip"),("objdump","objdump"),("ld","ld"),("nm","nm")):
     REASONS["missing target tool "+tool]="target_tool_"+code+"_missing"
     REASONS["cross tool hash mismatch: "+tool]="target_tool_"+code+"_hash_mismatch"
-ERRORS=set(REASONS.values())|{"other_value_error","io_error","runtime_error","other_error","subprocess_error","missing_field","invalid_encoding"}
+# Enumerate only kernel errno labels; never expose arbitrary OSError text,
+# filename, path, subprocess argv, or runtime-specific exception.
+IO_REASON={getattr(errno,n):"io_"+n.lower() for n in
+           ("ENOENT","ENOSPC","EACCES","EPERM","EIO","EMFILE","ENFILE","ENOMEM","EFBIG",
+            "EROFS","ESTALE","ENOTDIR","EISDIR","ELOOP","EXDEV","EPIPE","ETIMEDOUT")
+           if hasattr(errno,n)}
+class ScratchSampleIOError(OSError):
+    """Fixed errno only; distinguishes known scratch scan from recipe IO."""
+    def __init__(self,code):
+        super().__init__(code,"guest scratch sample IO")
+SAMPLE_IO_REASON={code:"scratch_sample_"+label for code,label in IO_REASON.items()}
+ERRORS=set(REASONS.values())|set(IO_REASON.values())|set(SAMPLE_IO_REASON.values())|{"scratch_sample_io_error","other_value_error","io_error","runtime_error","other_error","subprocess_error","missing_field","invalid_encoding"}
 PREFIX=b"RF_FRESH_ICONV_DIAGNOSTIC_V1 "
 MAX_STREAM=34*1024**2
 
@@ -69,7 +84,8 @@ def reason(exc):
         return REASONS.get(msg,"other_value_error")
     if isinstance(exc,UnicodeError):return "invalid_encoding"
     if isinstance(exc,KeyError):return "missing_field"
-    if isinstance(exc,OSError):return "io_error"
+    if isinstance(exc,ScratchSampleIOError):return SAMPLE_IO_REASON.get(exc.errno,"scratch_sample_io_error")
+    if isinstance(exc,OSError):return IO_REASON.get(exc.errno,"io_error")
     if isinstance(exc,RuntimeError):return "runtime_error"
     if type(exc).__module__=="subprocess":return "subprocess_error"
     return "other_error"
