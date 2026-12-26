@@ -18,7 +18,7 @@ bytes, and the manifest hashes are independently recaptured before scratch exit.
 
 The exact same-run subrandr Cargo.lock from the direct-libs partition derives the
 255 registry package identities. The actual crate archive bytes, checksums,
-compressed and expanded aggregate bounds, and safe entry inventories are
+compressed aggregate and chunk-expanded bounds, and safe entry inventories are
 verified. The archives are not extracted into a vendor directory and Cargo is
 not invoked. A future vendor extraction/index/source replacement validator and
 locked/offline target acceptance are still needed.
@@ -39,7 +39,7 @@ archive bytes are rehashed after inspection and their stage manifest recaptured.
 This is an inventory and bounded byte observation, not archive extraction,
 complete source validation or legal clearance. Real upstream package format,
 aggregate sizes, Git path or transfer failures may refuse by design; no hidden
-fallback, automatic retry of other origins or cap escalation.
+fallback, automatic retry of other origins or runtime cap escalation.
 
 Each partition's scratch is removed when that partition finishes (including
 failure). All five must complete successfully before the one bounded sanitized
@@ -78,3 +78,39 @@ traceback is printed. No partial digest artifact, altered cap/format acceptance,
 source fallback or retry is enabled. The prior observed vendor failure had no
 specific rejected-package evidence; these diagnostics intentionally do not
 speculate about its cause.
+
+
+## Fixed vendor inventory batches, receipt v2
+
+The actual first diagnostic run 51943020193 at exact head
+a0f5261975683faf86cc8f4d182cc6fc20ac873f verified the four preceding
+partitions but refused at canonical registry ordinal 226,
+windows_x86_64_gnu 0.42.2, expanded_cap. It completed 225 crates,
+48,509,654 compressed bytes and 394,052,608 expanded bytes; the old
+single 384 MiB expanded inventory cap left insufficient room for the
+next archive. No accepted material receipt exists for that run.
+
+The immutable v1 source plan (and its exact lock digest, sorted registry
+identity order and plan digest) remains unchanged. A separately versioned
+v2 material receipt interprets that original unpacked cap as the fixed
+per-crate and per-chunk budget; it records explicit inventory policy
+fixed-lock-ordinal-inventory-v2 with four contiguous ordinal ranges:
+1–128, 129–192, 193–224, 225–255. Every chunk independently retains the
+384 MiB expanded bound, no archive may exceed its chunk's remaining
+budget, and the derived total expanded ceiling is 4 × 384 MiB. This is
+not an adaptive retry or globally unbounded expansion. The global 192
+MiB compressed and 200,000 entry caps, original per-crate compressed
+cap, one existing scratch and deadline, physical stage checks and
+streaming no-extraction policy are unchanged. Raw archives are rehashed
+before and after inventory; no duplicate download or additional stage.
+
+Each ordered chunk reports exact first/last ordinal, count, compressed
+and expanded bytes, entry count and digest of the canonical inventory
+rows in that range. The original global inventory digest is still
+computed from all ordered 255 rows. The v2 receipt is emitted only on
+full exact lock coverage, summed counters and final rehash; it must not
+be treated as a v1 receipt by downstream validators. Failure emits the
+existing fixed diagnostic with global ordinal and cumulative accepted
+progress, no partial result. This remains transient metadata-only
+observation, not vendor extraction, offline Cargo, a target build or
+release. Actual corrected hosted verification remains NOT_RUN.

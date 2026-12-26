@@ -33,6 +33,11 @@ RECEIPT = "direct-media-material-review-only.json"
 MIB = 1024**2
 MAX_ARCHIVE_ENTRIES = 20000
 MAX_VENDOR_ENTRIES = 200000
+# Fixed canonical lock-order inventory batches. The original 384 MiB
+# expanded cap remains binding on every group and every individual archive.
+VENDOR_CHUNKS = ((1,128),(129,192),(193,224),(225,255))
+VENDOR_POLICY = "fixed-lock-ordinal-inventory-v2"
+RECEIPT_SCHEMA = "direct-media-material-review-v2"
 MAX_TAR_PADDING = 10240
 MAX_RECEIPT = 64 * 1024
 
@@ -349,6 +354,9 @@ VENDOR_REASONS={
     "material file identity":"physical_identity_mismatch",
     "material changed":"physical_identity_mismatch",
     "crate changed after inspection":"checksum_rehash_mismatch",
+    "crate changed before inspection":"checksum_rehash_mismatch",
+    "vendor fixed coverage differs":"vendor_package_count",
+    "vendor chunk bound":"expanded_cap",
     "direct material stage changed":"stage_identity_mismatch",
     "vendor aggregate cap":"vendor_aggregate_cap",
     "vendor archive count":"vendor_package_count",
@@ -402,22 +410,58 @@ class VendorRefused(ValueError):
         self.record=record
 
 
+def vendor_chunk_plan(crates):
+    # material_plan has already bound the exact Cargo.lock digest, identities,
+    # registry URLs and canonical order; assert full coverage again at intake.
+    need(type(crates) is list and len(crates)==255,"vendor fixed coverage differs")
+    identities=[(p["name"],p["version"]) for p in crates]
+    need(identities==sorted(set(identities)),"vendor fixed coverage differs")
+    ordinals=tuple(n for first,last in VENDOR_CHUNKS for n in range(first,last+1))
+    need(ordinals==tuple(range(1,256)),"vendor fixed coverage differs")
+    return tuple((first,last,crates[first-1:last]) for first,last in VENDOR_CHUNKS)
+
+
 def vendor_partition(runner,cwd,revision,lock):
     phase="lock_plan";ordinal=None;p=None;rows=[];compressed=expanded=entries=0
+    chunks=[];chunk_expanded=0
     try:
         plan=profile.material_plan(lock)
-        phase="stage_setup";root=setup_stage(runner,cwd);write_new(root/"recipes"/"Cargo.lock",lock)
         vendor=next(p for p in plan["partitions"] if p["name"]==profile.VENDOR_PARTITION)
-        for ordinal,p in enumerate(vendor["crates"],1):
-            phase="download";name=p["name"]+"-"+p["version"];dest=root/"sources"/(name+".crate")
-            cap=min(profile.VENDOR_MEMBER_CAP,profile.VENDOR_COMPRESSED_CAP-compressed)
-            used=download(p["url"],dest,cap,p["sha256"],runner.check);compressed+=used
-            phase="archive_inventory";inv=tar_inventory(dest,name,profile.VENDOR_UNPACKED_CAP-expanded,lambda:deadline_check(runner));expanded+=inv["expanded_bytes"];entries+=inv["entry_count"]
-            phase="aggregate_bounds";need(compressed<=profile.VENDOR_COMPRESSED_CAP and expanded<=profile.VENDOR_UNPACKED_CAP and entries<=MAX_VENDOR_ENTRIES,"vendor aggregate cap")
-            phase="archive_rehash";need(sha(read_exact_owned(dest,cap))==p["sha256"],"crate changed after inspection")
-            rows.append({"name":p["name"],"version":p["version"],"sha256":p["sha256"],"bytes":used,**inv})
-        phase="stage_rehash";ordinal=None;p=None;need(len(rows)==255,"vendor archive count")
-        return {"partition":profile.VENDOR_PARTITION,"crate_count":len(rows),"compressed_bytes":compressed,"expanded_bytes":expanded,"entry_count_observed":entries,"crate_inventory_sha256":sha(canonical(rows)),"archive_bytes_verified":True,"vendor_extracted_or_cargo_validated":False,**rehash_stage(root,revision,runner)}
+        groups=vendor_chunk_plan(vendor["crates"])
+        phase="stage_setup";root=setup_stage(runner,cwd);write_new(root/"recipes"/"Cargo.lock",lock)
+        for first,last,group in groups:
+            chunk_expanded=0;chunk_compressed=0;chunk_entries=0
+            for ordinal,p in enumerate(group,first):
+                phase="download";name=p["name"]+"-"+p["version"];dest=root/"sources"/(name+".crate")
+                cap=min(profile.VENDOR_MEMBER_CAP,profile.VENDOR_COMPRESSED_CAP-compressed)
+                used=download(p["url"],dest,cap,p["sha256"],runner.check);compressed+=used;chunk_compressed+=used
+                phase="archive_rehash";need(sha(read_exact_owned(dest,cap))==p["sha256"],"crate changed before inspection")
+                phase="archive_inventory"
+                # Never allow a single archive or a group above the previous
+                # bound. The global compressed/entry/scratch/deadline caps
+                # remain unchanged; no additional staging or retry exists.
+                remaining=profile.VENDOR_UNPACKED_CAP-chunk_expanded
+                need(remaining>0,"vendor chunk bound")
+                inv=tar_inventory(dest,name,remaining,lambda:deadline_check(runner))
+                chunk_expanded+=inv["expanded_bytes"];expanded+=inv["expanded_bytes"]
+                chunk_entries+=inv["entry_count"];entries+=inv["entry_count"]
+                phase="aggregate_bounds"
+                need(chunk_expanded<=profile.VENDOR_UNPACKED_CAP,"vendor chunk bound")
+                need(compressed<=profile.VENDOR_COMPRESSED_CAP and expanded<=len(VENDOR_CHUNKS)*profile.VENDOR_UNPACKED_CAP and entries<=MAX_VENDOR_ENTRIES,"vendor aggregate cap")
+                phase="archive_rehash";need(sha(read_exact_owned(dest,cap))==p["sha256"],"crate changed after inspection")
+                rows.append({"name":p["name"],"version":p["version"],"sha256":p["sha256"],"bytes":used,**inv})
+            need(len(rows)==last,"vendor fixed coverage differs")
+            chunks.append({"first_ordinal":first,"last_ordinal":last,"crate_count":last-first+1,
+                           "compressed_bytes":chunk_compressed,"expanded_bytes":chunk_expanded,"entry_count":chunk_entries,
+                           "crate_inventory_sha256":sha(canonical(rows[first-1:last]))})
+        phase="stage_rehash";ordinal=None;p=None
+        need(len(rows)==255 and tuple((c["first_ordinal"],c["last_ordinal"]) for c in chunks)==VENDOR_CHUNKS and
+             sum(c["crate_count"] for c in chunks)==255 and sum(c["compressed_bytes"] for c in chunks)==compressed and
+             sum(c["expanded_bytes"] for c in chunks)==expanded and sum(c["entry_count"] for c in chunks)==entries,"vendor fixed coverage differs")
+        return {"partition":profile.VENDOR_PARTITION,"crate_count":len(rows),"compressed_bytes":compressed,"expanded_bytes":expanded,"entry_count_observed":entries,"crate_inventory_sha256":sha(canonical(rows)),"inventory_policy":VENDOR_POLICY,
+                "per_crate_expanded_cap":profile.VENDOR_UNPACKED_CAP,"per_chunk_expanded_cap":profile.VENDOR_UNPACKED_CAP,
+                "aggregate_expanded_cap":len(VENDOR_CHUNKS)*profile.VENDOR_UNPACKED_CAP,"aggregate_compressed_cap":profile.VENDOR_COMPRESSED_CAP,"aggregate_entry_cap":MAX_VENDOR_ENTRIES,
+                "chunks":chunks,"archive_bytes_verified":True,"vendor_extracted_or_cargo_validated":False,**rehash_stage(root,revision,runner)}
     except Exception as exc:
         raise VendorRefused(vendor_failure_record(phase,ordinal,p,len(rows),compressed,expanded,entries,exc)) from None
 
@@ -453,7 +497,7 @@ def run_review(cwd,temp,ident):
             raise
         print("direct material partition verified: "+name,flush=True)
     need(tuple(x["partition"] for x in results)==profile.PARTITIONS and lock is not None,"direct partition set")
-    receipt={"schema":"direct-media-material-review-v1",**ident,"profile":profile.PROFILE,"plan_sha256":sha(profile.canonical_plan(lock)),"partitions":results,
+    receipt={"schema":RECEIPT_SCHEMA,**ident,"profile":profile.PROFILE,"plan_sha256":sha(profile.canonical_plan(lock)),"partitions":results,
              "same_run_direct_material_observed":True,"raw_material_uploaded":False,"all_required_inputs_verified":False,"vendor_extracted_or_cargo_validated":False,"build_executed":False,"source_correspondence_verified":False,"notice_policy_approved":False,"relink_verified":False,"release_authorized":False}
     raw=canonical(receipt);need(len(raw)<=MAX_RECEIPT,"sanitized receipt cap");write_new(output/RECEIPT,raw)
 
