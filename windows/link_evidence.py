@@ -48,10 +48,12 @@ INTAKE_FIELDS = {"schema", "recipe_revision", "run_id", "run_attempt",
                  "strip_reproduction_matches", "materials",
                  "producer_receipt_shape_complete", "actual_link_closure_verified",
                  "release_authorized"}
-MEMBER_LINE = re.compile(r"^\s*(\S+\.a)\(([^()\r\n]+)\)(?:\s|$)")
+MEMBER_LINE = re.compile(r"^([^()\s]+\.a)\(([^()\s]+)\)")
 LOAD_LINE = re.compile(r"^\s*LOAD\s+(.+?)\s*$")
 ARCHIVE_HEADER = "Archive member included to satisfy reference by file (symbol)"
-END_HEADERS = ("Merging program properties", "As-needed library included",
+END_HEADERS = ("Merging program properties",
+               "As-needed library included to satisfy reference by file (symbol)",
+               "Allocating common symbols",
                "Discarded input sections", "Memory Configuration",
                "Linker script and memory map")
 
@@ -95,7 +97,11 @@ def prepare(source):
 def read_bounded(path, max_bytes=MAX_TEXT):
     if not path.is_file() or path.stat().st_size > max_bytes:
         raise ValueError("Missing or oversized producer evidence")
-    return path.read_bytes()
+    with path.open("rb") as stream:
+        data = stream.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError("Producer evidence grew beyond bound")
+    return data
 
 
 def bounded_command(args, *, timeout, limit, cwd=None):
@@ -207,30 +213,79 @@ def parse_map(raw):
     in_members = False
     seen_header = False
     saw_memory_map = False
-    for line in text.splitlines():
+    pending_reference = False
+
+    def reference_ok(value):
+        # ld prints either the causal BFD then its symbol, or just the symbol.
+        # Do not parse causal paths as selected inputs. The raw map is retained.
+        if value.startswith("("):
+            symbol = value
+        else:
+            cause, sep, ending = value.partition(" (")
+            if not sep or not cause or any(ch.isspace() for ch in cause):
+                return False
+            symbol = "(" + ending
+        if not symbol.endswith(")") or not symbol[1:-1].strip():
+            return False
+        depth = 0
+        for i, ch in enumerate(symbol):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth < 0 or (depth == 0 and i != len(symbol) - 1):
+                    return False
+        return depth == 0
+
+    for number, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
         if stripped == ARCHIVE_HEADER:
             if seen_header:
                 raise ValueError("Duplicate map member header")
             in_members = seen_header = True
             continue
-        if any(stripped.startswith(h) for h in END_HEADERS):
+        if stripped in END_HEADERS:
+            if pending_reference:
+                raise ValueError(f"Missing wrapped archive-member reference at line {number}")
             in_members = False
         if stripped == "Linker script and memory map":
             saw_memory_map = True
         if in_members:
-            match = MEMBER_LINE.match(line)
-            if match:
+            # GNU ld ldmain.c add_archive_element_callback: selected archive
+            # starts at column zero; names >=29 bytes wrap, then the causal
+            # reference begins after 30 spaces. Short names pad to column 30.
+            if pending_reference:
+                if not line.startswith(" " * 30) or not reference_ok(line[30:]):
+                    raise ValueError(f"Invalid wrapped archive-member reference at line {number}")
+                pending_reference = False
+            elif not stripped:
+                pass
+            else:
+                match = MEMBER_LINE.match(line)
+                if not match:
+                    raise ValueError(f"Unparsed archive-member selection at line {number}")
+                selected = match[0]
+                try:
+                    length = len(selected.encode("ascii"))
+                except UnicodeEncodeError as exc:
+                    raise ValueError(f"Unsupported archive-member selection encoding at line {number}") from exc
+                rest = line[match.end():]
+                if length >= 29:
+                    if rest:
+                        raise ValueError(f"Ambiguous long archive-member selection at line {number}")
+                    pending_reference = True
+                else:
+                    padding = " " * (30 - length)
+                    if not rest.startswith(padding) or not reference_ok(rest[len(padding):]):
+                        raise ValueError(f"Invalid inline archive-member reference at line {number}")
                 rows.add(match.groups())
-            elif ".a(" in line:
-                raise ValueError("Unparsed archive-member row in GNU linker map")
         if saw_memory_map:
             match = LOAD_LINE.match(line)
             if match:
                 loads.add(match[1])
         if len(rows) + len(loads) > MAX_INPUTS:
             raise ValueError("Oversized link input inventory")
-    if not seen_header or not saw_memory_map or not rows or not loads:
+    if pending_reference or not seen_header or not saw_memory_map or not rows or not loads:
         raise ValueError("Unrecognized/incomplete GNU linker map; no closure inferred")
     return sorted(rows), sorted(loads)
 
@@ -324,6 +379,11 @@ def collect(source, packaged, log, output, recipe, ar, strip, objdump, ffbuild_p
     if output.exists():
         raise ValueError("Producer review evidence directory must be new")
     output.mkdir()
+    # Freeze the bounded raw map before parser/command gates can fail.
+    if link_map.is_symlink():
+        raise ValueError("Aliased raw linker map")
+    raw_map = read_bounded(link_map)
+    (output / MAP_NAME).write_bytes(raw_map)
     # Use the same pinned source path, executed Ninja graph and logged command.
     graph = bounded_command(["ninja", "-t", "commands", "-s", TARGET],
                             cwd=build, timeout=60, limit=MAX_RESPONSE).decode("utf-8")
@@ -349,8 +409,7 @@ def collect(source, packaged, log, output, recipe, ar, strip, objdump, ffbuild_p
     if not map_seen:
         raise ValueError("Executed link command did not bind the target-specific map")
     write_json(output / "response-index.json", rsp_index)
-    copy_evidence(link_map, output / MAP_NAME)
-    members, loads = parse_map(read_bounded(output / MAP_NAME))
+    members, loads = parse_map(raw_map)
     ar = tool_path(ar)
     write_json(output / "link-input-intake.json",
                capture_inputs(members, loads, build, ffbuild_prefix, ar))
@@ -399,6 +458,8 @@ def collect(source, packaged, log, output, recipe, ar, strip, objdump, ffbuild_p
     for row,path in zip(rsp_index,responses):
         if digest(path) != row["sha256"]:
             raise ValueError("Link response changed during capture")
+    verify_raw_map(link_map, hashlib.sha256(raw_map).hexdigest())
+    verify_raw_map(output / MAP_NAME, hashlib.sha256(raw_map).hexdigest())
     materials = [{"path": item.name, "sha256": digest(item), "bytes": item.stat().st_size}
                  for item in sorted(output.iterdir())]
     run, attempt = os.environ.get("GITHUB_RUN_ID"), os.environ.get("GITHUB_RUN_ATTEMPT")
@@ -453,6 +514,11 @@ def run_identity(value):
     run, attempt = value["run_id"], value["run_attempt"]
     return ((run is None and attempt is None)
             or (type(run) is int and run > 0 and type(attempt) is int and attempt > 0))
+
+
+def verify_raw_map(source_map, expected_sha):
+    if source_map.is_symlink() or hashlib.sha256(read_bounded(source_map)).hexdigest() != expected_sha:
+        raise ValueError("Original linked raw map changed or was aliased")
 
 
 def verify_pointer(linked, packaged, evidence, pointer):
@@ -551,6 +617,7 @@ def verify_pointer(linked, packaged, evidence, pointer):
             or sum(1 for i, token in enumerate(combined[:-1]) if token == "-o" and combined[i+1] == TARGET) != 1
             or f"-Wl,-Map={build / MAP_NAME}" not in combined):
         raise ValueError("Retained response evidence does not match actual target link command")
+    verify_raw_map(linked.parent / MAP_NAME, materials[MAP_NAME]["sha256"])
     members, loads = parse_map(read_bounded(evidence / MAP_NAME))
     mapped = read_json(evidence / "link-input-intake.json", MAX_TEXT)
     if (not exact_object(mapped, {"gnu_map_selected_archive_members", "gnu_map_load_records",

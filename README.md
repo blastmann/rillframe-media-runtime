@@ -122,6 +122,23 @@ configuration, Meson target/dependency/build options, cross configuration,
 and relevant toolchain executable identities. The verbose build log is
 not uploaded wholesale.
 
+Proof-only run [51887749471](https://github.com/blastmann/rillframe-media-runtime/actions/runs/51887749471)
+completed the Windows compile/link and packaging (133,823,488-byte libmpv DLL)
+but did not pass the map capture; neither runtime nor complete evidence was
+uploaded. GNU ld's [archive-member callback](https://gnu.googlesource.com/binutils-gdb/+/refs/heads/master/ld/ldmain.c)
+prints the selected archive/member at column zero; long names wrap the causal
+reference onto a separate line with 30 leading spaces, and short names pad to
+column 30. Causal archive names are not selected records. The parser now checks
+these distinctions strictly, blocks missing/ambiguous/unsupported selections,
+and reports line numbers without logging raw paths. The original and retained
+raw map must still match their frozen SHA-256 before the producer intake and
+after tests; malformed section headers and bare causal archives are rejected. On proof-only failure the
+workflow may upload only the already bounded raw linker map from the public
+producer source and toolchain paths under a distinct failed-map artifact name
+(no binary or release). Raw paths are retained there for review integrity;
+those are not private client paths. A failed-map artifact is diagnostic only,
+not a valid producer intake or a distribution receipt.
+
 The runtime archive contains build/link-evidence-identity.json, which
 binds the exact runtime DLL and recipe to the independent
 rillframe-media-windows-link-evidence-<revision> artifact using the

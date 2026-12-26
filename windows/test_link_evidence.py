@@ -62,7 +62,8 @@ class ProducerTests(unittest.TestCase):
         for name in e.BASE_MATERIALS:
             (evidence/name).write_bytes(b"fixture")
         (evidence/e.MAP_NAME).write_bytes(b"Archive member included to satisfy reference by file (symbol)\n"
-            b"liba.a(a.o)\nMemory Configuration\nLinker script and memory map\nLOAD file.o\n")
+            b"liba.a(a.o)                   file.o (symbol)\nMemory Configuration\nLinker script and memory map\nLOAD file.o\n")
+        (self.root/e.MAP_NAME).write_bytes((evidence/e.MAP_NAME).read_bytes())
         (evidence/"libmpv-link-command.txt").write_text(
             f'cc -o libmpv-2.dll "-Wl,-Map={self.root.resolve()/e.MAP_NAME}"\n')
         (evidence/"response-index.json").write_text("[]")
@@ -104,6 +105,12 @@ class ProducerTests(unittest.TestCase):
         package.write_bytes(b"stripped")
         (evidence/e.MAP_NAME).write_bytes(b"other")
         with self.assertRaisesRegex(ValueError,"material changed"):
+            e.verify_pointer(linked,package,evidence,pointer)
+
+    def test_pointer_rejects_rewritten_original_map(self):
+        linked,package,evidence,pointer,_,_,_=self.pointer_fixture()
+        (linked.parent/e.MAP_NAME).write_bytes(b"changed original raw map")
+        with self.assertRaisesRegex(ValueError,"raw map changed"):
             e.verify_pointer(linked,package,evidence,pointer)
 
     def test_pointer_rejects_self_consistent_missing_material(self):
@@ -189,9 +196,8 @@ class ProducerTests(unittest.TestCase):
     def test_map_member_and_load_sections(self):
         data = b"""Archive member included to satisfy reference by file (symbol)
 
-/opt/ffbuild/lib/liba.a(a.o)
-                            mpv.o (sample)
-subprojects/libmujs.a(js.o) mpv.o (js)
+/opt/ffbuild/lib/liba.a(a.o)  mpv.o (sample)
+subprojects/libmujs.a(js.o)   mpv.o (js)
 
 Discarded input sections
 /opt/ffbuild/lib/libghost.a(other.o)
@@ -205,6 +211,46 @@ LOAD /opt/ffbuild/lib/liba.a
                                    ("subprojects/libmujs.a", "js.o")])
         self.assertEqual(loads, ["/opt/ffbuild/lib/liba.a", "mpv.o"])
         self.assertNotIn(("libghost.a", "other.o"), members)
+
+    def test_gnu_map_causal_rows_not_selected(self):
+        header = e.ARCHIVE_HEADER + "\n\n"
+        end = "\nMemory Configuration\nLinker script and memory map\nLOAD liba.a\n"
+        wrapped = "/opt/ffbuild/lib/lib_long_archive_name.a(member.o)"
+        short = "liba.a(a.o)"
+        # This is the exact wrapping/padding rule in GNU ld ldmain.c.
+        data = (header + wrapped + "\n" + " " * 30 + "libcause.a(cause.o) (sym)\n"
+                + short.ljust(30) + "libother.a(other.o) (demangled symbol())\n"
+                + end).encode()
+        self.assertEqual(e.parse_map(data), ([("/opt/ffbuild/lib/lib_long_archive_name.a", "member.o"),
+                                              ("liba.a", "a.o")], ["liba.a"]))
+
+    def test_gnu_map_no_cause_and_exact_asneeded_header(self):
+        data = (e.ARCHIVE_HEADER + "\n" + "liba.a(a.o)".ljust(30) + "(nested operator() symbol)\n"
+                + "As-needed library included to satisfy reference by file (symbol)\n"
+                + "ignored.so file.o (symbol)\nMemory Configuration\nLinker script and memory map\nLOAD liba.a\n").encode()
+        self.assertEqual(e.parse_map(data), ([("liba.a", "a.o")], ["liba.a"]))
+
+    def test_gnu_map_unsupported_or_ambiguous_rows_fail_closed(self):
+        header = e.ARCHIVE_HEADER + "\n\n"
+        end = "\nMemory Configuration\nLinker script and memory map\nLOAD liba.a\n"
+        wrapped = "/opt/ffbuild/lib/lib_long_archive_name.a(member.o)"
+        valid = "liba.a(a.o)".ljust(30) + "file.o (sym)\n"
+        bad = [" " * 30 + "libcause.a(cause.o) (sym)",
+               wrapped + "\n" + " " * 29 + "file.o (sym)",
+               wrapped + "\nlibother.a(other.o)",
+               wrapped + " file.o (sym)",
+               "liba.a(a(nested).o)".ljust(30) + "file.o (sym)",
+               "thin-member.o".ljust(30) + "file.o (sym)",
+               "liba.a(a.o)", wrapped,
+               "liba.a(a.o)".ljust(30) + "libcause.a(cause.o)",
+               wrapped + "\n" + " " * 30 + "libcause.a(cause.o)",
+               "liba.a(a.o)".ljust(30) + "file.o ()",
+               "liba.a(a.o)".ljust(30) + "( )",
+               "liba.a(a.o)".ljust(30) + "file.o (symbol)(extra)",
+               "Discarded input sections EXTRA", "As-needed library included EXTRA"]
+        for row in bad:
+            with self.subTest(row=row), self.assertRaisesRegex(ValueError, "archive-member"):
+                e.parse_map((header + valid + row + "\n" + end).encode())
 
     def test_missing_or_empty_map_header(self):
         for data in (b"not a real map", b"Archive member included to satisfy reference by file (symbol)\n"
