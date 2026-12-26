@@ -46,7 +46,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: rillframe-media-windows-failed-link-map-${{ github.sha }}
-          path: review-evidence/libmpv-link.map
+          path: |
+            review-evidence/libmpv-link.map
+            review-evidence/strip-verification-failure.json
           if-no-files-found: ignore
           retention-days: 14
       - name: Retain separate link evidence for review

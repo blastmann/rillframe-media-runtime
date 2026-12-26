@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("evidence", Path(__file__).with_name("link_evidence.py"))
 e = importlib.util.module_from_spec(spec)
@@ -23,10 +24,12 @@ class ProducerTests(unittest.TestCase):
         meson.write_text("libmpv = library('mpv', sources,\n" + e.ORIGINAL_LINK +
                          "\n                 build_by_default: true)\n")
         script = self.root / "ci/build-mingw64-full.sh"
-        script.write_text(e.ORIGINAL_COMPILE)
+        script.write_text(e.ORIGINAL_COMPILE + e.ORIGINAL_STRIP)
         e.prepare(self.root)
         self.assertIn("libmpv-link.map", meson.read_text())
         self.assertIn("ninja -C build -d keeprsp -v", script.read_text())
+        self.assertIn(e.CAPTURE_STRIP, script.read_text())
+        self.assertNotIn(e.ORIGINAL_STRIP, script.read_text())
         with self.assertRaises(ValueError):
             e.prepare(self.root)
 
@@ -37,6 +40,27 @@ class ProducerTests(unittest.TestCase):
         (self.root / "ci/build-mingw64-full.sh").write_text(e.ORIGINAL_COMPILE)
         with self.assertRaisesRegex(ValueError, "pinned libmpv"):
             e.prepare(self.root)
+
+    def test_strip_reproduction_same_exact_flags_and_bytes(self):
+        linked = self.root / "linked.dll"; linked.write_bytes(b"linked")
+        packaged = self.root / "packaged.dll"; packaged.write_bytes(b"stripped")
+        output = self.root / "review"; output.mkdir()
+        def strip_shim(argv, *, check, timeout):
+            self.assertEqual(argv[:-1], ["/exact/strip", "--preserve-dates"])
+            self.assertTrue(check); self.assertEqual(timeout, 120)
+            path = Path(argv[-1]); self.assertEqual(path.read_bytes(), b"linked")
+            path.write_bytes(b"stripped")
+        with mock.patch.object(e.subprocess, "run", side_effect=strip_shim):
+            e.reproduce_strip(linked, packaged, "/exact/strip", output)
+        self.assertFalse((output / "strip-verification-failure.json").exists())
+        packaged.write_bytes(b"different")
+        with mock.patch.object(e.subprocess, "run", side_effect=strip_shim):
+            with self.assertRaisesRegex(ValueError, "does not reproduce"):
+                e.reproduce_strip(linked, packaged, "/exact/strip", output)
+        failure = json.loads((output / "strip-verification-failure.json").read_text())
+        self.assertEqual(failure["strip_arguments"], ["--preserve-dates"])
+        self.assertFalse(failure["release_authorized"])
+        self.assertNotEqual(failure["packaged"]["sha256"], failure["reproduced"]["sha256"])
 
     def test_extract_actual_link_and_log(self):
         target = "cc -o libmpv-2.dll @link.rsp"

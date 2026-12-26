@@ -27,6 +27,11 @@ CAPTURE_LINK = (
 )
 ORIGINAL_COMPILE = "meson compile -C build\n"
 CAPTURE_COMPILE = "ninja -C build -d keeprsp -v\n"
+STRIP_ARGUMENTS = ("--preserve-dates",)
+ORIGINAL_STRIP = '"${FFBUILD_CROSS_PREFIX}strip" artifact/mpv.{exe,com} artifact-libmpv/libmpv*.dll\n'
+CAPTURE_STRIP = ('"$RILLFRAME_PROOF_STRIP" ' + " ".join(STRIP_ARGUMENTS)
+                 + ' artifact/mpv.{exe,com} artifact-libmpv/libmpv*.dll\n')
+
 MAX_TEXT = 128 * 1024 * 1024
 MAX_RESPONSE = 16 * 1024 * 1024
 MAX_INPUTS = 32000
@@ -88,10 +93,13 @@ def prepare(source):
     original_script = script.read_text(encoding="utf-8")
     if original_script.count(ORIGINAL_COMPILE) != 1 or CAPTURE_COMPILE in original_script:
         raise ValueError("Expected exact pinned Ninja compilation step")
+    if original_script.count(ORIGINAL_STRIP) != 1 or CAPTURE_STRIP in original_script:
+        raise ValueError("Expected exact pinned packaging strip step")
     replace_one(meson, ORIGINAL_LINK, CAPTURE_LINK)
     # The default Meson backend here is Ninja; -d keeprsp retains the real
     # response files, not reconstructed or inferred argument lists.
     replace_one(script, ORIGINAL_COMPILE, CAPTURE_COMPILE)
+    replace_one(script, ORIGINAL_STRIP, CAPTURE_STRIP)
 
 
 def read_bounded(path, max_bytes=MAX_TEXT):
@@ -372,6 +380,25 @@ def tool_record(name):
             "version": bounded_command([p, "--version"], timeout=15, limit=64 * 1024).decode("utf-8")[:4096]}
 
 
+def reproduce_strip(binary, packaged, executable, output):
+    # GNU strip otherwise assigns a fresh PE COFF timestamp per invocation.
+    # Packaging and this independent strip use the identical tool and flags.
+    with tempfile.TemporaryDirectory(prefix="rillframe-strip-", dir=binary.parent) as tmp:
+        repro = Path(tmp) / TARGET
+        shutil.copyfile(binary, repro)
+        subprocess.run([executable, *STRIP_ARGUMENTS, str(repro)], check=True, timeout=120)
+        if digest(repro) != digest(packaged):
+            # Small failure metadata only; never upload the DLL or normalize bytes.
+            write_json(output / "strip-verification-failure.json", {
+                "strip_arguments": list(STRIP_ARGUMENTS),
+                "linked": {"bytes": binary.stat().st_size, "sha256": digest(binary)},
+                "packaged": {"bytes": packaged.stat().st_size, "sha256": digest(packaged)},
+                "reproduced": {"bytes": repro.stat().st_size, "sha256": digest(repro)},
+                "release_authorized": False,
+            })
+            raise ValueError("Strip verification does not reproduce packaged binary")
+
+
 def collect(source, packaged, log, output, recipe, ar, strip, objdump, ffbuild_prefix):
     build = source / "build"
     link_map = build / MAP_NAME
@@ -419,12 +446,13 @@ def collect(source, packaged, log, output, recipe, ar, strip, objdump, ffbuild_p
     unstripped_sha = digest(binary)
     final_sha = digest(packaged)
     executable = tool_path(strip)
-    with tempfile.TemporaryDirectory(prefix="rillframe-strip-", dir=build) as tmp:
-        repro = Path(tmp) / TARGET
-        shutil.copyfile(binary, repro)
-        subprocess.run([executable, str(repro)], check=True, timeout=120)
-        if digest(repro) != final_sha:
-            raise ValueError("Strip verification does not reproduce packaged binary")
+    strip_record = tool_record(executable)
+    if (executable != os.environ.get("RILLFRAME_PROOF_STRIP")
+            or strip_record["sha256"] != os.environ.get("RILLFRAME_PROOF_STRIP_SHA")):
+        raise ValueError("Packaging strip executable identity changed")
+    reproduce_strip(binary, packaged, executable, output)
+    if tool_record(executable) != strip_record:
+        raise ValueError("Packaging strip executable changed during reproduction")
     # Actual PE metadata is material, not proof of LoadLibrary closure.
     pe = bounded_command([tool_path(objdump), "-p", str(packaged)],
                          timeout=90, limit=MAX_TEXT)
@@ -445,10 +473,11 @@ def collect(source, packaged, log, output, recipe, ar, strip, objdump, ffbuild_p
         copy_evidence(path, output / name)
     write_json(output / "toolchain-intake.json", {
         "container_image": "ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-lgpl@sha256:dab52ef55a953011d2b476462d16ca5948f982fad4f9c4cca2662b441ee6bedf",
-        "tools": {name: tool_record(value) for name, value in {
-            "ar": ar, "strip": strip, "objdump": objdump, "cc": os.environ["CC"],
+        "strip_arguments": list(STRIP_ARGUMENTS),
+        "tools": {"strip": strip_record, **{name: tool_record(value) for name, value in {
+            "ar": ar, "objdump": objdump, "cc": os.environ["CC"],
             "cxx": os.environ["CXX"], "ninja": "ninja", "meson": "meson",
-        }.items()},
+        }.items()}},
     })
     # No later Meson rebuild is allowed to invalidate this binding. Record
     # the exact linked/packaged bytes and response/map identities both before
