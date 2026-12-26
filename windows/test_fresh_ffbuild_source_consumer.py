@@ -31,11 +31,12 @@ def zip_bytes(files,extra=None):
         if extra:z.writestr(*extra)
     return out.getvalue()
 
-def synthetic_group():
+def synthetic_group(group=s.BASE_GROUP):
+    selected,components,recipe_files=s.source_profile(group)
     _,(ident,pin)=fixture_identity()
     cwd=Path(__file__).parent.parent
     entries=[];data={};profiles=[];repos=[];tracked=0;commit_body=None;shallow=None;metadata=None
-    for name,original,canonical,commit,_,dest in s.PROFILE:
+    for name,original,canonical,commit,_,dest in selected:
         b=(name+" fixture").encode();path=dest+"/a";blob=oid(b)
         tree=s.tree_hash([("a","100644",blob)])
         if name=="libiconv":
@@ -49,7 +50,7 @@ def synthetic_group():
         repos.append({"name":name,"reference":ref,"commit":commit,"tree":tree,"destination":dest,
                       "tracked_blob_count":1,"tracked_bytes":len(b),"files":[row]})
         data[path]=b;tracked+=len(b)
-    for component,n in zip(s.COMPONENTS,s.FIXED_COMPONENT_FILES,strict=True):
+    for component,n in zip(components,recipe_files,strict=True):
         data[component["staged_recipe"]]=(cwd/"windows"/n).read_bytes()
     for n in ("fresh_ffbuild_source_stage.py","staged_source_manifest.py","fresh_libiconv_index.py"):
         data["tools/"+n]=(cwd/"windows"/n).read_bytes()
@@ -72,8 +73,10 @@ def synthetic_group():
            "archive-verification.json":s.manifest.canonical_json(check),
            "libiconv.commit-body":commit_body,"libiconv.shallow":shallow,"libiconv-commit-metadata.json":s.manifest.canonical_json(metadata)}
     evidence={n:{"bytes":len(b),"sha256":c.sha(b)} for n,b in files.items()}
-    with patch.object(s,"PROFILE",tuple(profiles)):
-        files["receipt.json"]=s.manifest.canonical_json(s.make_receipt(ident,pin["manifest_sha256"],tracked,evidence,metadata))
+    base=profiles[:len(s.PROFILE)]
+    png=profiles[-1] if group==s.LIBPNG_GROUP else s.LIBPNG_SPEC
+    with patch.object(s,"PROFILE",tuple(base)),patch.object(s,"LIBPNG_SPEC",png):
+        files["receipt.json"]=s.manifest.canonical_json(s.make_receipt(ident,pin["manifest_sha256"],tracked,evidence,metadata,group=group))
     raw=zip_bytes(files);pin["digest"]=c.sha(raw)
     return ident,pin,profiles,files,data,raw,cwd
 
@@ -88,6 +91,8 @@ class Consumer(unittest.TestCase):
            "expired":False,"expires_at":"2026-12-27T00:00:00Z","workflow_run":{"id":42,"head_sha":"a"*40,
            "head_branch":run["head_branch"],"repository_id":c.REPO_ID,"head_repository_id":c.REPO_ID}}
         self.assertEqual(c.validate_artifact(d,ident,pin,now),42)
+        with self.assertRaises(ValueError):c.validate_artifact(d,ident,pin,now,max_bytes=41)
+        with self.assertRaises(ValueError):c.validate_artifact(d,ident,pin,now,max_bytes=c.ZIP_CAP+1)
         for k,v in (("id",41),("run_attempt",2),("head_sha","e"*40),("status","completed"),("event","push")):
             with self.assertRaises(ValueError):c.validate_run({**run,k:v},ident)
         for k,v in (("id",98),("expired",True),("size_in_bytes",c.ZIP_CAP+1),("digest","sha256:"+"f"*64),("name","forged")):
@@ -116,6 +121,39 @@ class Consumer(unittest.TestCase):
             for n in ("staged.json","full-git-trees.json","staged-tree.tar.gz","libiconv.commit-body","libiconv.shallow","libiconv-commit-metadata.json"):
                 changed=dict(files);changed[n]+=b"x"
                 with self.assertRaises((ValueError,json.JSONDecodeError)):c.verify_group(changed,ident,pin,cwd,time.monotonic()+10)
+    def test_source_group_selection_not_inferred_from_artifact(self):
+        self.assertEqual(s.source_group_from_env({}),s.BASE_GROUP)
+        self.assertEqual(s.source_group_from_env({"RILLFRAME_SOURCE_GROUP":s.LIBPNG_GROUP}),s.LIBPNG_GROUP)
+        for bad in ("", "other", "base-libpng,extra"):
+            with self.assertRaises(ValueError):s.source_group_from_env({"RILLFRAME_SOURCE_GROUP":bad})
+    def test_explicit_libpng_group_cannot_cross_accept_base_profile(self):
+        import time
+        ident,pin,profiles,files,data,raw,cwd=synthetic_group(s.LIBPNG_GROUP)
+        receipt=json.loads(files["receipt.json"])
+        self.assertEqual(receipt["schema"],"rillframe-windows-fresh-source-group-v3")
+        self.assertEqual(receipt["source_group"],s.LIBPNG_GROUP)
+        self.assertEqual(receipt["source_repository_count"],4)
+        self.assertEqual([x["component"] for x in receipt["components"]],["zlib","libiconv","libpng"])
+        self.assertFalse(receipt["release_authorized"])
+        with patch.object(s,"PROFILE",tuple(profiles[:3])),patch.object(s,"LIBPNG_SPEC",profiles[3]),tempfile.TemporaryDirectory() as d:
+            m,blobs,_,_=c.verify_group(files,ident,pin,cwd,time.monotonic()+10,group=s.LIBPNG_GROUP)
+            self.assertIn("sources/libpng/a",blobs)
+            dest=Path(d)/"stage";c.materialize(files["staged-tree.tar.gz"],m,blobs,dest,time.monotonic()+10)
+            self.assertEqual((dest/"sources/libpng/a").read_bytes(),data["sources/libpng/a"])
+            self.assertEqual((dest/"recipes/25-libpng.sh").read_bytes(),data["recipes/25-libpng.sh"])
+            with self.assertRaises(ValueError):c.verify_group(files,ident,pin,cwd,time.monotonic()+10)
+            for key,value in (("source_group",s.BASE_GROUP),("schema","rillframe-windows-fresh-source-group-v2"),
+                              ("source_repository_count",3),("same_run_build_consumed",True)):
+                changed=dict(files);changed["receipt.json"]=s.manifest.canonical_json({**receipt,key:value})
+                with self.assertRaises(ValueError):c.verify_group(changed,ident,pin,cwd,time.monotonic()+10,group=s.LIBPNG_GROUP)
+            bad=json.loads(files["full-git-trees.json"]);bad["repositories"][-1]["commit"]="0"*40
+            changed={**files,"full-git-trees.json":s.manifest.canonical_json(bad)}
+            with self.assertRaises(ValueError):c.verify_group(changed,ident,pin,cwd,time.monotonic()+10,group=s.LIBPNG_GROUP)
+        base_ident,base_pin,base_profiles,base_files,_,_,base_cwd=synthetic_group()
+        with patch.object(s,"PROFILE",tuple(base_profiles)):
+            with self.assertRaises(ValueError):c.verify_group(base_files,base_ident,base_pin,base_cwd,time.monotonic()+10,group=s.LIBPNG_GROUP)
+        for wrong in (None,"arbitrary",{"profile":"base"}):
+            with self.assertRaises(ValueError):s.source_profile(wrong)
     @unittest.skipUnless(os.name=="posix","Actual safe symlink materialization on hosted Linux")
     def test_materialize_verified_internal_symlink_last(self):
         import time

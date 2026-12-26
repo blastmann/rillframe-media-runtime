@@ -18,6 +18,10 @@ on:
       source_manifest_sha256:
         required: true
         type: string
+      source_group:
+        type: string
+        default: base
+        required: false
     outputs:
       candidate_artifact_id:
         value: ${{ jobs.zlib.outputs.artifact_id }}
@@ -51,6 +55,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+          RILLFRAME_SOURCE_GROUP: ${{ inputs.source_group }}
           SOURCE_ARTIFACT_ID: ${{ inputs.source_artifact_id }}
           SOURCE_ARTIFACT_DIGEST: ${{ inputs.source_artifact_digest }}
           SOURCE_ARTIFACT_NAME: ${{ inputs.source_artifact_name }}
