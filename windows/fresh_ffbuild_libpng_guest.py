@@ -103,12 +103,12 @@ def dependency_identity(d,p,digest,stage_digest,stage_revision):
     return i
 
 def selected_entries(m,*,component="libpng"):
-    need(component in ("libpng","xz"),"fixed copied source component")
+    need(component in ("libpng","xz","libxml2"),"fixed copied source component")
     return [e for e in m["entries"] if e["path"] in ("sources","recipes","tools","sources/"+component,"recipes/25-"+component+".sh")
             or e["path"].startswith(("sources/"+component+"/","tools/"))]
 
 def copied_source(staged,m,work,*,component="libpng"):
-    need(component in ("libpng","xz"),"fixed copied source component")
+    need(component in ("libpng","xz","libxml2"),"fixed copied source component")
     root=work/"copy-stage";root.mkdir()
     for role in ("sources","recipes","tools"):(root/role).mkdir()
     shutil.copytree(staged/("sources/"+component),root/("sources/"+component),symlinks=True)

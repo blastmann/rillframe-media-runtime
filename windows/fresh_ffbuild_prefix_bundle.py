@@ -38,6 +38,11 @@ PROFILES={
     "fribidi":({"include/fribidi/fribidi"+n+".h" for n in ("","-arabic","-begindecls","-bidi","-bidi-types","-bidi-types-list","-char-sets","-char-sets-list","-common","-deprecated","-enddecls","-flags","-joining","-joining-types","-joining-types-list","-mirroring","-brackets","-shape","-types","-unicode","-config","-unicode-version")}|{"lib/libfribidi.a","lib/pkgconfig/fribidi.pc"},set(),{"lib/libfribidi.a"}),
     "libunibreak":({"include/"+n+".h" for n in ("unibreakbase","unibreakdef","linebreak","graphemebreak","wordbreak")}|{"lib/libunibreak.a","lib/pkgconfig/libunibreak.pc"},set(),{"lib/libunibreak.a"}),
 
+    # Leaf-C original install declarations; both explicitly enabled LCMS
+    # plugins mandatory, never silently reduce this to the core-only profile.
+    "lcms2":({"include/"+n+".h" for n in ("lcms2","lcms2_plugin","lcms2_fast_float","lcms2_threaded")}|{"lib/"+n+".a" for n in ("liblcms2","liblcms2_fast_float","liblcms2_threaded")}|{"lib/pkgconfig/lcms2.pc"},set(),{"lib/liblcms2.a","lib/liblcms2_fast_float.a","lib/liblcms2_threaded.a"}),
+    "libxml2":({"include/libxml2/libxml/"+n+".h" for n in ('SAX', 'entities', 'encoding', 'parser', 'parserInternals', 'xmlerror', 'HTMLparser', 'HTMLtree', 'debugXML', 'tree', 'list', 'hash', 'xpath', 'xpathInternals', 'xpointer', 'xinclude', 'xmlIO', 'xmlmemory', 'nanohttp', 'nanoftp', 'uri', 'valid', 'xlink', 'catalog', 'threads', 'globals', 'c14n', 'xmlautomata', 'xmlregexp', 'xmlmodule', 'xmlschemas', 'schemasInternals', 'xmlschemastypes', 'xmlstring', 'xmlunicode', 'xmlreader', 'relaxng', 'dict', 'SAX2', 'xmlexports', 'xmlwriter', 'chvalid', 'pattern', 'xmlsave', 'schematron', 'xmlversion')}|{"lib/libxml2.a","lib/pkgconfig/libxml-2.0.pc"},set(),{"lib/libxml2.a"}),
+
 }
 MAX_FILES=256
 MAX_FILE=8*1024**2
@@ -97,6 +102,7 @@ def pc_metadata(raw,*,component=None,pc_path=None):
     valid_fields={"Name","Description","Version","URL","Requires","Requires.private","Conflicts","Libs","Libs.private","Cflags"}
     if component=="zlib":valid_fields=set(ZLIB_PC_FIELDS)
     if component=="zstd":valid_fields.add("License")
+    if component=="libxml2":valid_vars.add("modules")
     if component=="xz":valid_fields={"Name","Description","License","URL","Version","Cflags","Cflags.private","Libs","Libs.private"}
     for line in text.splitlines():
         line=line.strip()
@@ -118,6 +124,10 @@ def pc_metadata(raw,*,component=None,pc_path=None):
         if value!="/opt/ffbuild":
             path_name(value[len("/opt/ffbuild/"):])
         return value
+    # Pinned XML template has one non-path variable: actual configure
+    # WITH_MODULES, enabled by default for MinGW in the exact recipe.
+    if component=="libxml2":
+        need(variables.pop("modules",None)=="1","pinned libxml2 modules metadata")
     resolved={k:expand(v) for k,v in variables.items()}
     if component=="zlib":
         need(fields==ZLIB_PC_FIELDS and resolved==ZLIB_PC_RESOLVED,"pinned zlib pkg-config template mismatch")
@@ -193,6 +203,30 @@ def pc_metadata(raw,*,component=None,pc_path=None):
         else:
             expected={"Name":"libunibreak","Description":"Library to implement Unicode algorithms for line and word breaking","Version":"8.0.1","Libs":"-L"+chr(36)+"{libdir} -lunibreak","Cflags":"-I"+chr(36)+"{includedir}"}
             need(fields==expected and "exec_prefix" in resolved,"pinned libunibreak metadata")
+    if component=="lcms2":
+        # meson.build c17e8073 and plugin install declarations 32e71e6d / dd0f96dc.
+        # pkg.generate explicitly includes both plugins (their GPL notices remain
+        # unresolved for distribution). Record actual order, no link assertion.
+        need(resolved=={"prefix":"/opt/ffbuild","libdir":"/opt/ffbuild/lib","includedir":"/opt/ffbuild/include"},"pinned LCMS variables")
+        expected={"Name":"lcms2","Description":"LCMS Color Management Library","Version":"2.20","Cflags":"-I"+chr(36)+"{includedir}"}
+        need(set(fields) in (set(expected)|{"Libs"},set(expected)|{"Libs","Libs.private"}) and all(fields[k]==v for k,v in expected.items()),"pinned LCMS metadata")
+        libs=fields["Libs"].split();system={"-lm","-pthread","-lpthread","-lwinpthread"}
+        required={"-llcms2","-llcms2_fast_float","-llcms2_threaded"}
+        need(libs and libs[0]=="-L"+chr(36)+"{libdir}" and required<=set(libs[1:])<=required|system and len(libs)==len(set(libs)),"pinned LCMS core and plugin flags")
+        private=fields.get("Libs.private","").split()
+        need(set(private)<=system and len(private)==len(set(private)),"unreviewed LCMS private flags")
+    if component=="libxml2":
+        # libxml-2.0.pc.in 07a75885; VERSION 75249069; configure.ac d5887018.
+        # Original recipe does not select zlib (default OFF) or ICU.
+        # No XZ/LZMA feature in pinned configure.ac. Presence of the same-run
+        # base prefix is not evidence of selected dependency linkage.
+        need(resolved=={"prefix":"/opt/ffbuild","exec_prefix":"/opt/ffbuild","libdir":"/opt/ffbuild/lib","includedir":"/opt/ffbuild/include"},"pinned libxml2 variables")
+        expected={"Name":"libXML","Description":"libXML library version2.","Version":"2.16.0","Requires":"","Cflags":"-I"+chr(36)+"{includedir}/libxml2 -DLIBXML_STATIC"}
+        need(set(fields)==set(expected)|{"Libs"} and all((" ".join(fields[k].split()) if k=="Cflags" else fields[k])==v for k,v in expected.items()),"pinned libxml2 static metadata")
+        # Exact MinGW source checks require iconv and bcrypt; libm optional.
+        # Unknown substitutions refuse instead of introducing opaque inputs.
+        tokens=fields["Libs"].split()
+        need(tokens[:2]==["-L"+chr(36)+"{libdir}","-lxml2"] and set(tokens[2:]) in ({"-liconv","-lbcrypt"},{"-liconv","-lbcrypt","-lm"}) and len(tokens)==len(set(tokens)),"pinned libxml2 static flags")
     for k in ("Libs","Libs.private","Cflags","Cflags.private"):
         for token in fields.get(k,"").split():
             if token.startswith(("-I","-L")):expand(token[2:])

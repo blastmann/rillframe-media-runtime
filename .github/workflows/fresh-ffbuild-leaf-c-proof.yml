@@ -1,0 +1,137 @@
+# Separate proof-only manual caller; no release or publish.
+name: Fresh Windows FFBuild leaf-C validation
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_version:
+        description: Fresh leaf-C candidate version (MAJOR.MINOR.PATCH)
+        type: string
+        required: true
+      leaf_c:
+        description: Explicitly build the fixed LCMS2 and libxml2 matrix
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+jobs:
+  request:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Validate proof-only request
+        shell: bash
+        env:
+          VERSION: ${{ inputs.candidate_version }}
+          ENABLED: ${{ inputs.leaf_c }}
+        run: |
+          set -euo pipefail
+          [[ "$ENABLED" == true ]]
+          [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/feat/windows-link-evidence-20261226 ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,17}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]]
+  stage:
+    needs: request
+    uses: ./.github/workflows/fresh-ffbuild-source-stage.yml
+    with:
+      candidate_version: ${{ inputs.candidate_version }}
+      source_group: base-leaf-c
+  consume:
+    needs: stage
+    uses: ./.github/workflows/fresh-ffbuild-source-consumer.yml
+    with:
+      candidate_version: ${{ inputs.candidate_version }}
+      source_group: base-leaf-c
+      source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
+      source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
+      source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
+      source_manifest_sha256: ${{ needs.stage.outputs.stage_manifest_sha256 }}
+  zlib:
+    if: inputs.leaf_c
+    needs: [stage, consume]
+    uses: ./.github/workflows/fresh-ffbuild-zlib-component.yml
+    with:
+      source_group: base-leaf-c
+      candidate_version: ${{ inputs.candidate_version }}
+      source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
+      source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
+      source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
+      source_manifest_sha256: ${{ needs.stage.outputs.stage_manifest_sha256 }}
+  iconv:
+    if: inputs.leaf_c
+    needs: [stage, consume]
+    uses: ./.github/workflows/fresh-ffbuild-iconv-component.yml
+    with:
+      source_group: base-leaf-c
+      capture_prefix: true
+      candidate_version: ${{ inputs.candidate_version }}
+      source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
+      source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
+      source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
+      source_manifest_sha256: ${{ needs.stage.outputs.stage_manifest_sha256 }}
+  lcms2:
+    if: inputs.leaf_c
+    needs: [stage, consume]
+    uses: ./.github/workflows/fresh-ffbuild-lcms2-component.yml
+    with:
+      source_group: base-leaf-c
+      candidate_version: ${{ inputs.candidate_version }}
+      source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
+      source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
+      source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
+      source_manifest_sha256: ${{ needs.stage.outputs.stage_manifest_sha256 }}
+  libxml2:
+    if: inputs.leaf_c
+    needs: [stage, consume, zlib, iconv]
+    uses: ./.github/workflows/fresh-ffbuild-libxml2-component.yml
+    with:
+      source_group: base-leaf-c
+      candidate_version: ${{ inputs.candidate_version }}
+      source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
+      source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
+      source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
+      source_manifest_sha256: ${{ needs.stage.outputs.stage_manifest_sha256 }}
+      zlib_artifact_id: ${{ needs.zlib.outputs.candidate_artifact_id }}
+      zlib_artifact_digest: ${{ needs.zlib.outputs.candidate_artifact_digest }}
+      iconv_artifact_id: ${{ needs.iconv.outputs.candidate_artifact_id }}
+      iconv_artifact_digest: ${{ needs.iconv.outputs.candidate_artifact_digest }}
+  aggregate:
+    if: inputs.leaf_c
+    needs: [stage, consume, zlib, iconv, lcms2, libxml2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Independently verify both same-run leaf-C candidates and raw base
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+          RILLFRAME_SOURCE_GROUP: base-leaf-c
+          SOURCE_ARTIFACT_ID: ${{ needs.stage.outputs.source_stage_artifact_id }}
+          SOURCE_ARTIFACT_DIGEST: ${{ needs.stage.outputs.source_stage_artifact_digest }}
+          SOURCE_ARTIFACT_NAME: ${{ needs.stage.outputs.source_stage_artifact_name }}
+          SOURCE_MANIFEST_SHA256: ${{ needs.stage.outputs.stage_manifest_sha256 }}
+          ZLIB_ARTIFACT_ID: ${{ needs.zlib.outputs.candidate_artifact_id }}
+          ZLIB_ARTIFACT_DIGEST: ${{ needs.zlib.outputs.candidate_artifact_digest }}
+          ICONV_ARTIFACT_ID: ${{ needs.iconv.outputs.candidate_artifact_id }}
+          ICONV_ARTIFACT_DIGEST: ${{ needs.iconv.outputs.candidate_artifact_digest }}
+          LCMS2_ARTIFACT_ID: ${{ needs.lcms2.outputs.candidate_artifact_id }}
+          LCMS2_ARTIFACT_DIGEST: ${{ needs.lcms2.outputs.candidate_artifact_digest }}
+          LIBXML2_ARTIFACT_ID: ${{ needs.libxml2.outputs.candidate_artifact_id }}
+          LIBXML2_ARTIFACT_DIGEST: ${{ needs.libxml2.outputs.candidate_artifact_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" && -z $(git status --porcelain) ]]
+          python3 -B windows/fresh_ffbuild_leaf_c_aggregate.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rillframe-media-windows-leaf-c-aggregate-${{ inputs.candidate_version }}-${{ github.sha }}
+          path: fresh-ffbuild-leaf-c-aggregate-out/
+          retention-days: 14
+          overwrite: false
+          if-no-files-found: error
+          compression-level: 0
