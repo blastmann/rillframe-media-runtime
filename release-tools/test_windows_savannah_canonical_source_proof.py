@@ -49,6 +49,26 @@ class SplitProofTests(unittest.TestCase):
                 p.verify_official_canonical_endpoint(name, "https://github.com/arthenica/libiconv.git")
             request.assert_not_called()
 
+    def test_libiconv_only_branch_accepts_exact_libiconv_and_refuses_other_partition(self):
+        with mock.patch.dict(os.environ,{**CONTEXT,"GITHUB_REF":p.LIBICONV_ONLY_BRANCH},clear=True), \
+                mock.patch.object(Path,"cwd") as cwd:
+            with self.assertRaises(RuntimeError):
+                p.main("gnulib")
+            cwd.assert_not_called()
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            with mock.patch.dict(os.environ,{**CONTEXT,"GITHUB_REF":p.LIBICONV_ONLY_BRANCH},clear=True), \
+                    mock.patch.object(Path,"cwd",return_value=root), \
+                    mock.patch.object(p.shutil,"which",return_value="synthetic-git"), \
+                    mock.patch.object(p,"verify_official_canonical_endpoint",return_value={"redirects_followed":False}) as check, \
+                    mock.patch.object(p.common,"git_acquire",side_effect=self.fixture) as fetch:
+                p.main("libiconv")
+                check.assert_called_once_with(p.BATCH[0][0],p.BATCH[0][1])
+                self.assertEqual([c.args[1] for c in fetch.call_args_list],list(p.PARTITIONS["libiconv"]))
+            receipt=json.loads((root/"windows-public-git-savannah-canonical-libiconv-source-proof-out"/"receipt.json").read_text())
+            self.assertFalse(receipt["all_batch_source_projections_acquired"])
+            self.assertEqual(receipt["not_run_in_this_partition"],[{"name":"gnulib","partition":"gnulib","status":"NOT_RUN","reason":"outside_this_partition"}])
+
     @staticmethod
     def fixture(runner, row, raw):
         name, url, commit, tree = row

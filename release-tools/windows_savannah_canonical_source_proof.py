@@ -13,6 +13,7 @@ import exceptional_source_proof as common
 from savannah_commit_metadata_proof import http
 
 BRANCH = "refs/heads/proof/windows-media-source-acquisition-20261226-savannah-canonical"
+LIBICONV_ONLY_BRANCH = "refs/heads/proof/windows-media-source-acquisition-20261226-savannah-libiconv-only"
 BATCH = (
     ("libiconv", "https://https.git.savannah.gnu.org/git/libiconv.git", "71d2eed23e94264abb1fff81a2caedff0a6ce170", "74970974c10efbc151f418a920baac6603e05db3"),
     ("gnulib", "https://https.git.savannah.gnu.org/git/gnulib.git", "8682727b796eb810e023bcdbe9a92f3ae6089952", "a1939b311e2c67b58ec9259248ad777c3fc05ef1"),
@@ -41,7 +42,8 @@ def main(partition):
                    and os.environ.get("RUNNER_OS") == "Linux"
                    and os.environ.get("GITHUB_REPOSITORY") == "blastmann/rillframe-media-runtime"
                    and os.environ.get("GITHUB_EVENT_NAME") == "push"
-                   and os.environ.get("GITHUB_REF") == BRANCH,
+                   and (os.environ.get("GITHUB_REF") == BRANCH
+                        or (os.environ.get("GITHUB_REF") == LIBICONV_ONLY_BRANCH and partition == "libiconv")),
                    "only exact hosted public Git savannah-canonical proof branch")
     common.require(partition in PARTITIONS, "unknown fixed proof partition")
     common.require(tuple(len(rows) for rows in PARTITIONS.values()) == (1, 1)
