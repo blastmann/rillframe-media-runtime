@@ -341,3 +341,31 @@ The previous probe established llvm-dlltool, rustc and Wine exist, but did not
 yet compile or execute the fixture. The actual selected Rust 1.100.1 source
 [archive implementation](https://github.com/rust-lang/rust/blob/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/compiler/rustc_codegen_ssa/src/back/archive.rs)
 confirms the exact x64 argument shape and historic LLVM-import runtime warning.
+
+## Standalone GNU deterministic output-name micro-proof
+
+The rejected LLVM micro-proof run 51897755046 linked but omitted `fixture_beta`
+from the expected same-DLL disjoint import table; LLVM is **not** a supported
+substitution here. GNU Binutils 2.47 [dlltool.c](https://gnu.googlesource.com/binutils-gdb/+/refs/tags/binutils-2_47/binutils/dlltool.c)
+builds `_head_` and `_iname` labels from the literal `-l` output name. The
+actual [Rust 1.100.1 source](https://github.com/rust-lang/rust/blob/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/compiler/rustc_codegen_ssa/src/back/archive.rs)
+uses an absolute random scratch path. Neither `--temp-prefix` nor
+`--deterministic-libraries` changes those labels. The new separate fixture
+workflow uses only the already observed DLL tool at its exact GNU SHA-256,
+two known Rust crate contexts and their exact generated DEF bytes. It runs
+a GNU baseline then two isolated stable trials. The fixture adapter changes
+only the `-l` argument to a relative unique hash-derived filename (includes
+crate context, exact DEF and DLL/flags), then renames its unmodified output to
+the compiler-expected path. Unknown paths, args, duplicate context or DEF
+fail. No generalized or production adapter, no compiler switch, no install.
+
+Each trial requires distinct GNU descriptor labels as exact addressed symbol
+rows within the linked memory map (not archive-cause or discarded rows), both imports
+under the same fixture DLL, archive-candidate evidence, and positive Wine
+return-value checks. A stable-trial comparison then requires exact generated
+import library SHA and bytes, exact two Rust rlib and aggregate staticlib bytes,
+and exact linked fixture executable bytes across the two scratch roots.
+A tiny fixture pass remains only a narrow proof, not approval for production
+adapter, libsubrandr, media distribution or release. The workflow only runs on
+the exact public proof branch `proof/gnu-dlltool-micro-20261226`; all outputs
+uploaded are bounded text metadata, never fixture binaries or runtime archives.

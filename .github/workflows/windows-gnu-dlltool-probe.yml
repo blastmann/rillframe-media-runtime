@@ -1,0 +1,40 @@
+name: Windows GNU dlltool deterministic label micro proof
+on:
+  push:
+    branches: [proof/gnu-dlltool-micro-20261226]
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: ${{ github.repository == 'blastmann/rillframe-media-runtime' && github.ref == 'refs/heads/proof/gnu-dlltool-micro-20261226' && github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    container:
+      image: ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-lgpl@sha256:dab52ef55a953011d2b476462d16ca5948f982fad4f9c4cca2662b441ee6bedf
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Source-only fixture tests
+        shell: bash
+        run: python3 -B -m unittest discover -s windows -p 'test_*.py'
+      - name: Tiny GNU baseline and deterministic label adapter proof
+        shell: bash
+        run: bash windows/gnu-dlltool-proof/probe.sh
+      - name: Bound fixture metadata before upload
+        id: bound_metadata
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          present=$(python3 -B windows/llvm-dlltool-proof/check.py bounds gnu-dlltool-probe-evidence)
+          [[ "$present" == true || "$present" == false ]]
+          echo "present=$present" >> "$GITHUB_OUTPUT"
+      - name: Retain fixture metadata (no binaries or release)
+        if: ${{ always() && steps.bound_metadata.outcome == 'success' && steps.bound_metadata.outputs.present == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rillframe-windows-gnu-dlltool-probe-${{ github.sha }}
+          path: gnu-dlltool-probe-evidence/
+          if-no-files-found: error
+          retention-days: 14
