@@ -326,6 +326,50 @@ The existing online `build.sh` path and release workflows are unchanged.
 This is a prerequisite for a future offline producer lane, not an option
 that silently trusts or substitutes prebuilt materials for those actual
 inputs.
+## Reusable exact GNU ar / ordinary AMD64 COFF comparison
+
+The offline verification command is intentionally separate from the
+existing selected-member linker-candidate intake and build workflows:
+
+```sh
+python3 -B windows/archive_compare.py \
+  --left /absolute/new/raw/libz.a --left-sha256 <independently-pinned-64-hex> \
+  --left-role raw_install \
+  --right /absolute/new/post/libz.a --right-sha256 <independently-pinned-64-hex> \
+  --right-role postprocess_install --historical-sha256 <optional-reference-64-hex>
+```
+
+The command takes only explicit Linux local regular files through the
+existing held-descriptor/no-follow staged-input guard. It reads bounded
+bytes, checks both caller-pinned exact SHA-256 digests, and never extracts
+members or invokes archive/object tools. It supports ordinary GNU ar,
+including GNU 32/64-bit symbol indexes and long-name tables, and regular
+AMD64 COFF objects. It verifies member boundaries, numeric metadata,
+padding, index offsets, safe basenames, file type and basic COFF header,
+section, symbol, string and relocation structural ranges. Thin/BSD
+archives, unsafe names, nonregular members, short import-object headers,
+PE images, bigobj, relocation-overflow extensions and malformed/trailing structures
+are out of scope and fail closed. This is not a full linker/COFF semantic
+validator. Ordinary AMD64 COFF import-thunk semantics (for example,
+objects using .idata$ sections) are not classified by this structural
+parser; the explicit classification flag remains false.
+
+The canonical JSON reports archive and member exact hashes, header and
+payload offsets, archive timestamp/uid/gid/mode, COFF timestamp and
+architecture/section metadata, regular member order, and per-occurrence
+diffs (duplicate names are paired by occurrence, not guessed unique).
+A metadata-only change is not an exact archive match. It does not
+normalize timestamps, symbols, names, or any bytes. The optional historical
+reference is only a caller-supplied digest equality observation; caller role
+labels and historical provenance remain unverified. Full historical
+correspondence, source assembly, toolchain source, link closure, relink and
+release authorization remain explicitly false, even when exact archives
+match. Limits are 128 MiB per archive, 32 MiB per member, 16 MiB combined special metadata per archive,
+4,096 regular members and 32,768 aggregate COFF sections per archive,
+bounded symbol/name parsing, 16 MiB receipt and a shared 120-second
+cooperative operation budget (not a hard kernel I/O timeout).
+No workflow trigger, download, producer build or release is added.
+
 ## Versioned evaluation archives
 
 Both workflows retain their existing 14-day Actions artifacts. To additionally
