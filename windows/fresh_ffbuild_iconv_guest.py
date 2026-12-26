@@ -69,61 +69,116 @@ def verify_boundary():
         info=os.statvfs(p);need(info.f_blocks*info.f_frsize<=cap,"scratch tmpfs cap")
     need(not any(k in os.environ for k in ("GH_TOKEN","GITHUB_TOKEN","ACTIONS_RUNTIME_TOKEN")),"unexpected guest credentials")
 
+class ScratchDirectoryChurn(ValueError):
+    """Only a same-volume ordinary child inode replacement is retryable."""
+
+
+def scratch_directory_identity(path):
+    info=path.lstat()
+    need(stat.S_ISDIR(info.st_mode) and not getattr(info,"st_file_attributes",0)&getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0x400),
+         "guest scratch directory unsafe type")
+    return (info.st_dev,info.st_ino,info.st_mode)
+
+
+def check_scratch_roots(roots):
+    for path,witness in roots.items():
+        try:actual=scratch_directory_identity(path)
+        except FileNotFoundError as exc:
+            if exc.errno==errno.ENOENT:raise ValueError("guest scratch root missing") from None
+            raise
+        need(actual==witness,"guest scratch root identity changed")
+
+
 def strict_scratch_size(root,deadline):
-    """Complete sampled traversal, never silence directory or leaf errors."""
+    """Complete sampled traversal; only ordinary child replacement retries."""
     def check():need(time.monotonic()<deadline,"proof deadline")
     def fail(exc):raise exc
-    def dir_identity(p):
-        info=p.lstat()
-        need(stat.S_ISDIR(info.st_mode),"guest scratch sample directory changed")
-        return (info.st_dev,info.st_ino,info.st_mode)
     check()
-    expected={root:dir_identity(root)};visited=set();total=0
-    # onerror is mandatory. The shared source-stage size() is intentionally
-    # unchanged; only the active guest's private scratch is sampled here.
+    root_info=scratch_directory_identity(root)
+    expected={root:root_info};visited=set();total=0
+    def verify_dir(path):
+        need(path in expected,"guest scratch sample unexpected directory")
+        actual=scratch_directory_identity(path);old=expected[path]
+        need(actual[0]==root_info[0],"guest scratch sample volume changed")
+        if actual!=old:
+            need(path!=root,"guest scratch root identity changed")
+            need(actual[2]==old[2] and actual[1]!=old[1],"guest scratch sample directory changed")
+            raise ScratchDirectoryChurn("ordinary child directory inode changed")
+    def verify_chain(base):
+        try:parts=base.relative_to(root).parts
+        except ValueError:raise ValueError("guest scratch sample unexpected directory") from None
+        p=root;verify_dir(p)
+        for name in parts:
+            need(name not in (".",".."),"guest scratch sample unexpected directory")
+            p=p/name;verify_dir(p)
+    def child(base,name):
+        need(type(name) is str and name not in ("",".","..") and Path(name).parts==(name,),
+             "guest scratch sample inconsistent entry")
+        return base/name
+    # onerror mandatory; no partial subtree silently omitted.
     for parent,dirs,files in os.walk(root,followlinks=False,onerror=fail):
         check();base=Path(parent)
-        need(base in expected and base not in visited and dir_identity(base)==expected[base],"guest scratch sample directory changed")
-        visited.add(base)
+        need(base not in visited,"guest scratch sample unexpected directory")
+        verify_chain(base);visited.add(base)
         for name in list(dirs):
-            check();p=base/name;info=p.lstat()
+            check();verify_chain(base);p=child(base,name);info=p.lstat()
+            need(info.st_dev==root_info[0],"guest scratch sample volume changed")
             if stat.S_ISLNK(info.st_mode):
-                dirs.remove(name) # declared link, never traverse
+                dirs.remove(name) # existing declared link, never traverse
             else:
                 need(stat.S_ISDIR(info.st_mode) and p not in expected,"guest scratch sample inconsistent entry")
+                need(not getattr(info,"st_file_attributes",0)&getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0x400),
+                     "guest scratch directory unsafe type")
                 expected[p]=(info.st_dev,info.st_ino,info.st_mode)
         for name in files:
-            check();info=(base/name).lstat()
-            # An entry classified as a non-directory by walk must not
-            # silently turn into a directory (that would omit its subtree).
+            check();verify_chain(base);info=child(base,name).lstat()
+            need(info.st_dev==root_info[0],"guest scratch sample volume changed")
             need(not stat.S_ISDIR(info.st_mode),"guest scratch sample inconsistent entry")
+            need(stat.S_ISLNK(info.st_mode) or not getattr(info,"st_file_attributes",0)&getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0x400),
+                 "guest scratch directory unsafe type")
             if stat.S_ISREG(info.st_mode):total+=info.st_size
-    # os.walk may skip a previously observed directory if it becomes a
-    # symlink before descent. Recheck every enumerated directory identity
-    # and exact visited set; vanished directories surface actual ENOENT.
-    for p,witness in expected.items():
-        check();need(dir_identity(p)==witness,"guest scratch sample directory changed")
+    for p in expected:
+        check();verify_chain(p)
     need(visited==set(expected),"guest scratch sample incomplete directory walk")
     return total
 
+
 class GuestRunner(stage.Runner):
+    def __init__(self,scratch,output):
+        super().__init__(scratch,output)
+        # Exact owned private mount roots were established by verify_boundary.
+        # Pin their ordinary directory identities across the runner lifetime,
+        # not merely within an individual resample.
+        self.scratch_roots={p:scratch_directory_identity(p) for p in
+                            (self.scratch,self.output,Path("/work"),Path("/tmp"),Path("/out"))}
+
+    def verify_scratch_roots(self):
+        check_scratch_roots(self.scratch_roots)
+
     def check(self):
-        # Active make can remove an enumerated transient file/dir before
-        # lstat/scandir. Repeat the ENTIRE original inherited-equivalent
-        # scratch+output AND combined guest sample; never accept partial
-        # counts. Only exact ENOENT permits bounded resampling.
+        # Never accept partial counts. Only exact ENOENT under a still-valid
+        # root, or a typed ordinary child inode replacement, retries the
+        # entire original inherited and combined scratch sample.
         for attempt in range(3):
+            need(time.monotonic()<self.deadline,"proof deadline")
+            self.verify_scratch_roots()
             try:
-                need(time.monotonic()<self.deadline,"proof deadline")
                 need(strict_scratch_size(self.scratch,self.deadline)+strict_scratch_size(self.output,self.deadline)<=stage.SCRATCH_CAP,"sampled scratch cap")
                 need(sum(strict_scratch_size(p,self.deadline) for p in (Path("/work"),Path("/tmp"),Path("/out")))<=608*1024**2,"combined guest scratch limit")
+                self.verify_scratch_roots()
                 return
+            except ScratchDirectoryChurn:
+                self.verify_scratch_roots()
+                if attempt==2:raise ValueError("guest scratch sample repeated directory churn") from None
+                need(time.monotonic()<self.deadline,"proof deadline")
             except FileNotFoundError as exc:
                 if exc.errno!=errno.ENOENT:raise diag.ScratchSampleIOError(exc.errno) from None
+                self.verify_scratch_roots()
                 if attempt==2:raise ValueError("guest scratch sample repeated ENOENT") from None
                 need(time.monotonic()<self.deadline,"proof deadline")
             except OSError as exc:
                 raise diag.ScratchSampleIOError(exc.errno) from None
+
 
 def read(path,cap):
     need(path.is_file() and not path.is_symlink() and 0<path.stat().st_size<=cap,"guest evidence bound")
