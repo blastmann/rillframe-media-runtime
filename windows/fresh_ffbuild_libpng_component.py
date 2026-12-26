@@ -104,6 +104,18 @@ def validate_guest(files,ident,source_pin,dependency_receipt,expected_prefix,pre
 
 def zlib_identity(ident,source_pin):return dependency.zlib.prefix_identity(ident,source_pin)
 
+def candidate_receipt(ident,source_pin,zlib_pin,dep_receipt,runner_hash,published,files):
+    final={"schema":"fresh-ffbuild-libpng-component-candidate-v1",**ident,"component":"libpng","source_group":dep_receipt["source_group"],
+           "artifact_name":"rillframe-media-windows-libpng-candidate-"+ident["candidate_version"]+"-"+ident["producer_revision"],
+           "status":"LIBPNG_DEPENDENT_COMPONENT_BUILT_NOT_RUNTIME_OR_RELEASE","source_artifact_id":source_pin["id"],"source_artifact_sha256":source_pin["digest"],
+           "stage_manifest_sha256":source_pin["manifest_sha256"],"zlib_artifact_id":zlib_pin["id"],"zlib_artifact_sha256":zlib_pin["digest"],
+           "image_manifest":host.IMAGE.split("@",1)[1],"image_config":host.CONFIG,"runner_files":runner_hash,
+           "files":{n:material(b) for n,b in published.items()},"raw_libpng_archive_sha256":sha(files["raw-libpng18.a"]),
+           "source_zip_bytes_verified":True,"same_run_zlib_prefix_verified":True,"readonly_guest_mount_verified":True,
+           "original_ffbuild_prefix_masked_for_libpng":True,"actual_target_recipe_observed":True,"target_link_probe_observed":True,
+           "probe_input_bytes_unchanged_observed":True,"probe_pe_byte_rehash_verified":False,"full_runtime_built":False,**{k:False for k in guest.NEGATIVE}}
+    return final
+
 def build(work,cwd,ident,source_pin,zlib_pin,source_receipt,dep_receipt,expected_prefix,stage_witness):
     stage=work/"stage";manifest=work/"staged.json";prefix_root=work/"zlib-prefix"
     before=prefix.verify_materialized(prefix_root,expected_prefix)
@@ -157,15 +169,7 @@ def build(work,cwd,ident,source_pin,zlib_pin,source_receipt,dep_receipt,expected
     published={**files,"source-intake.json":canonical(source_receipt),"dependency-intake.json":canonical(dep_receipt),
                "prefix-manifest.json":canonical(expected_prefix),"container-boundary.json":canonical(container),
                "oci-manifest.json":oci,"stage-post-verify.json":after,"prefix-post-verify.json":canonical(before)}
-    final={"schema":"fresh-ffbuild-libpng-component-candidate-v1",**ident,"component":"libpng","source_group":intake.stage.LIBPNG_GROUP,
-           "artifact_name":"rillframe-media-windows-libpng-candidate-"+ident["candidate_version"]+"-"+ident["producer_revision"],
-           "status":"LIBPNG_DEPENDENT_COMPONENT_BUILT_NOT_RUNTIME_OR_RELEASE","source_artifact_id":source_pin["id"],"source_artifact_sha256":source_pin["digest"],
-           "stage_manifest_sha256":source_pin["manifest_sha256"],"zlib_artifact_id":zlib_pin["id"],"zlib_artifact_sha256":zlib_pin["digest"],
-           "image_manifest":host.IMAGE.split("@",1)[1],"image_config":host.CONFIG,"runner_files":runner_hash,
-           "files":{n:material(b) for n,b in published.items()},"raw_libpng_archive_sha256":sha(files["raw-libpng18.a"]),
-           "source_zip_bytes_verified":True,"same_run_zlib_prefix_verified":True,"readonly_guest_mount_verified":True,
-           "original_ffbuild_prefix_masked_for_libpng":True,"actual_target_recipe_observed":True,"target_link_probe_observed":True,
-           "probe_input_bytes_unchanged_observed":True,"probe_pe_byte_rehash_verified":False,"full_runtime_built":False,**{k:False for k in guest.NEGATIVE}}
+    final=candidate_receipt(ident,source_pin,zlib_pin,dep_receipt,runner_hash,published,files)
     published["receipt.json"]=canonical(final)
     need(sum(map(len,published.values()))<=35*1024**2,"component candidate output cap")
     out=cwd/OUT;out.mkdir(exist_ok=False)
@@ -182,9 +186,10 @@ def main():
     need(shutil.disk_usage(tmp).free>=13*1024**3,"initial disk floor")
     with tempfile.TemporaryDirectory(prefix="fresh-libpng-component-",dir=tmp) as directory:
         work=Path(directory);cwd=Path.cwd()
-        source=intake.prepare_group(source_raw,ident,source_pin,cwd,work,group=intake.stage.LIBPNG_GROUP);del source_raw
+        group=intake.stage.source_group_from_env(os.environ)
+        source=intake.prepare_group(source_raw,ident,source_pin,cwd,work,group=group);del source_raw
         witness=canonical(intake.stage.manifest.verify(str(work/"stage"),str(work/"staged.json"),source_pin["manifest_sha256"]))
-        pm,dep=dependency.prepare(zlib_raw,ident,source_pin,zlib_pin,source,witness,cwd,work/"zlib-prefix");del zlib_raw
+        pm,dep=dependency.prepare(zlib_raw,ident,source_pin,zlib_pin,source,witness,cwd,work/"zlib-prefix",group=group);del zlib_raw
         result=build(work,cwd,ident,source_pin,zlib_pin,source,dep,pm,witness)
         print(canonical({"artifact_name":result["artifact_name"],"status":result["status"],"release_authorized":False}).decode().strip())
 if __name__=="__main__":

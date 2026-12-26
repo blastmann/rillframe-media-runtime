@@ -26,7 +26,7 @@ def check_iconv_pin(ident,pin):
 
 def request_identity(env):
     ident,source_pin=intake.request_identity(env)
-    need(intake.stage.source_group_from_env(env)==GROUP,"explicit base-xz source group required")
+    need(intake.stage.source_group_from_env(env)in (GROUP,intake.stage.FOUNDATION_GROUP),"explicit base-xz source group required")
     def pin(role,name):
         aid=env.get(role+"_ARTIFACT_ID","");digest=env.get(role+"_ARTIFACT_DIGEST","")
         need(intake.stage.RUN.fullmatch(aid) and re.fullmatch("[0-9a-f]{64}",digest),"base dependency output identity")
@@ -57,20 +57,20 @@ def unzip_iconv(raw,ident,pin):
             out[r.filename]=b
     return out
 
-def verify_iconv(raw,ident,source_pin,iconv_pin,current_source,stage_witness,m,tree_raw,metadata,stage_root,cwd):
+def verify_iconv(raw,ident,source_pin,iconv_pin,current_source,stage_witness,m,tree_raw,metadata,stage_root,cwd,*,group=GROUP):
     files=unzip_iconv(raw,ident,iconv_pin)
     producer=intake.load(files["source-intake.json"])
-    zdep.compare_source_intakes(producer,current_source,group=GROUP)
+    zdep.compare_source_intakes(producer,current_source,group=group)
     need(files["stage-post-verify.json"]==stage_witness,"iconv source stage witness mismatch")
     container=intake.load(files["container-boundary.json"])
-    zdep.check_boundary(container,source_pin,component_profile="libiconv_prefix_xz")
+    zdep.check_boundary(container,source_pin,component_profile=iconv.prefix_profile(group))
     iconv.host.check_oci(files["oci-manifest.json"])
     selected={n:files[n] for n in boundary.ICONV_PREFIX_LIMITS}
     guest=iconv.validate_guest(selected,producer,m,tree_raw,metadata,stage_root,cwd)
     tool={n:iconv.record(zdep.read_runner_file(cwd/"windows"/n,512*1024))
           for n in iconv.RUNNER_FILES+("fresh_ffbuild_prefix_bundle.py","fresh_ffbuild_zlib_prefix_guest.py")}
     published={n:b for n,b in files.items() if n!="receipt.json"}
-    expected=iconv.build_receipt(ident,source_pin,producer,selected,published,guest,container,tool,capture_prefix=True,group=GROUP)
+    expected=iconv.build_receipt(ident,source_pin,producer,selected,published,guest,container,tool,capture_prefix=True,group=group)
     need(canonical(expected)==files["receipt.json"],"iconv candidate receipt or material mismatch")
     value=prefix.parse(files["development-prefix.tar"],"libiconv",zdep.zlib.prefix_identity(ident,source_pin),
                        {"lib/"+n:sha(files["raw-"+n]) for n in iconv.recipe.ARCHIVES})
@@ -80,12 +80,12 @@ def verify_iconv(raw,ident,source_pin,iconv_pin,current_source,stage_witness,m,t
                   "iconv_development_prefix_sha256":sha(files["development-prefix.tar"]),
                   "raw_iconv_archive_digests":value[0]["raw_archive_digests"]}
 
-def prepare(zraw,iraw,ident,source_pin,zpin,ipin,current_source,stage_witness,m,tree_raw,metadata,stage_root,cwd,dest):
+def prepare(zraw,iraw,ident,source_pin,zpin,ipin,current_source,stage_witness,m,tree_raw,metadata,stage_root,cwd,dest,*,group=GROUP):
     need(len({zpin["id"],ipin["id"],source_pin["id"]})==3,"base dependency artifact ID collision")
-    z,zrec=zdep.verify(zraw,ident,source_pin,zpin,current_source,stage_witness,cwd,group=GROUP)
-    i,irec=verify_iconv(iraw,ident,source_pin,ipin,current_source,stage_witness,m,tree_raw,metadata,stage_root,cwd)
+    z,zrec=zdep.verify(zraw,ident,source_pin,zpin,current_source,stage_witness,cwd,group=group,dependent="xz")
+    i,irec=verify_iconv(iraw,ident,source_pin,ipin,current_source,stage_witness,m,tree_raw,metadata,stage_root,cwd,group=group)
     manifest=prefix.materialize_base([z,i],zdep.zlib.prefix_identity(ident,source_pin),dest)
-    receipt={"schema":"fresh-xz-base-dependency-intake-v1","source_group":GROUP,
+    receipt={"schema":"fresh-xz-base-dependency-intake-v1","source_group":group,
              "source_artifact_id":source_pin["id"],"source_artifact_sha256":source_pin["digest"],
              "stage_manifest_sha256":source_pin["manifest_sha256"],"materialized_prefix_manifest_sha256":sha(canonical(manifest)),
              "zlib_dependency":zrec,"iconv_dependency":irec,"same_run_base_dependency_intake_verified":True,

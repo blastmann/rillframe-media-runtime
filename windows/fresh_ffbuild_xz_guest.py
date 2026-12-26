@@ -37,11 +37,11 @@ def dependency_identity(d,p,digest,stage_digest,revision):
     need(sha(canonical(p))==digest and i["stage_manifest_sha256"]==stage_digest and i["producer_revision"]==revision,"base prefix identity")
     fields={"schema","source_group","source_artifact_id","source_artifact_sha256","stage_manifest_sha256","materialized_prefix_manifest_sha256",
             "zlib_dependency","iconv_dependency","same_run_base_dependency_intake_verified","actual_xz_mount_verified","xz_build_performed","actual_link_closure_verified","release_authorized"}
-    need(type(d) is dict and set(d)==fields and d["schema"]=="fresh-xz-base-dependency-intake-v1" and d["source_group"]==GROUP and
+    need(type(d) is dict and set(d)==fields and d["schema"]=="fresh-xz-base-dependency-intake-v1" and d["source_group"] in (GROUP,stage.FOUNDATION_GROUP) and
          d["same_run_base_dependency_intake_verified"] is True and all(d[k] is False for k in ("actual_xz_mount_verified","xz_build_performed","actual_link_closure_verified","release_authorized")) and
          all(d[k]==i[k] for k in ("source_artifact_id","source_artifact_sha256","stage_manifest_sha256")) and d["materialized_prefix_manifest_sha256"]==digest,"exact base dependency intake")
     z=d["zlib_dependency"];iv=d["iconv_dependency"]
-    need(type(z) is dict and z.get("schema")=="fresh-xz-zlib-dependency-intake-v1" and z.get("source_group")==GROUP and
+    need(type(z) is dict and z.get("schema")=="fresh-xz-zlib-dependency-intake-v1" and z.get("source_group")==d["source_group"] and
          all(z.get(k)==i[k] for k in ("source_artifact_id","source_artifact_sha256","stage_manifest_sha256")) and
          z["raw_zlib_archive_sha256"]==p["files"]["lib/libz.a"]["sha256"] and z.get("same_run_dependency_intake_verified") is True and
          all(z.get(k) is False for k in ("actual_xz_mount_verified","xz_build_performed","actual_link_closure_verified","release_authorized")),"zlib base witness")

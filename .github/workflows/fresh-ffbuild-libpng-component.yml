@@ -3,6 +3,9 @@ name: Fresh Windows FFBuild libpng candidate
 on:
   workflow_call:
     inputs:
+      source_group:
+        type: string
+        default: base-libpng
       candidate_version:
         required: true
         type: string
@@ -55,7 +58,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
-          RILLFRAME_SOURCE_GROUP: base-libpng
+          RILLFRAME_SOURCE_GROUP: ${{ inputs.source_group }}
           SOURCE_ARTIFACT_ID: ${{ inputs.source_artifact_id }}
           SOURCE_ARTIFACT_DIGEST: ${{ inputs.source_artifact_digest }}
           SOURCE_ARTIFACT_NAME: ${{ inputs.source_artifact_name }}
