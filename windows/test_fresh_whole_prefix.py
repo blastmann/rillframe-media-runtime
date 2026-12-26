@@ -112,6 +112,70 @@ class Fixtures(unittest.TestCase):
             (root/"vendor/unexpected-1.0.0").mkdir()
             with self.assertRaises(ValueError):p.cargo_vendor_observation(root,lock)
 
+    def test_cargo_vendor_official_comment_and_strict_manifest_shape(self):
+        # Cargo's old and new writer shapes, using the exact new comment
+        # from cargo/ops/cargo_vendor.rs (not a permissive arbitrary field).
+        comment=("This file only protects against accidental modifications. "
+                 "It is not a security mechanism and does not protect against malicious changes.")
+        lock=('version = 4\n\n[[package]]\nname = "foo"\nversion = "1.0.0"\nsource = "'+p.CRATES_IO
+              +'"\nchecksum = "'+("a"*64)+'"\n').encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);(root/".cargo").mkdir()
+            (root/".cargo/config.toml").write_text('[source.crates-io]\nreplace-with = "vendored-sources"\n[source.vendored-sources]\ndirectory = "vendor"\n')
+            pkg=root/"vendor/foo-1.0.0";pkg.mkdir(parents=True)
+            member=pkg/"lib.rs";member.write_bytes(b"abc")
+            manifest=pkg/".cargo-checksum.json"
+            old={"package":"a"*64,"files":{"lib.rs":hashlib.sha256(b"abc").hexdigest()}}
+            modern={"$comment":comment,**old}
+            def observe(data):
+                manifest.write_bytes(json.dumps(data,separators=(",",":")).encode())
+                return p.cargo_vendor_observation(root,lock)
+            legacy=observe(old);current=observe(modern)
+            for field in ("registry_packages","vendor_members","vendor_payload_bytes","vendor_config_sha256"):
+                self.assertEqual(legacy[field],current[field])
+            # Preserve the exact raw manifest digest in the inventory.
+            self.assertNotEqual(legacy["registry_inventory_sha256"],current["registry_inventory_sha256"])
+            self.assertEqual((legacy["legacy_manifest_count"],legacy["commented_manifest_count"]),(1,0))
+            self.assertEqual((current["legacy_manifest_count"],current["commented_manifest_count"]),(0,1))
+            for bad,reason in (
+                ({**modern,"$comment":comment+" "},"manifest shape"),
+                ({**modern,"$comment":None},"manifest shape"),
+                ({**modern,"extra":True},"manifest shape"),
+                ({**old,"comment":comment},"manifest shape"),
+                ({"files":{}},"manifest shape"),
+                ([], "manifest shape"),
+                ({**modern,"package":"b"*64},"registry checksum"),
+                ({**modern,"files":[]},"file table"),
+                ({**modern,"files":{"lib.rs":7}},"unrecorded Cargo vendor member"),
+                ({**modern,"files":{"other.rs":"a"*64}},"unrecorded Cargo vendor member"),
+                ({**modern,"files":{"lib.rs":"a"*64}},"Cargo vendor member checksum"),
+                ({**modern,"files":{**old["files"],"missing.rs":"a"*64}},"missing Cargo vendor member"),
+            ):
+                with self.subTest(reason=reason,bad=bad),self.assertRaisesRegex(ValueError,reason):
+                    observe(bad)
+            for invalid in (b'{',b'{"package":1,"package":2,"files":{}}',
+                            b'{"files":{"lib.rs":1,"lib.rs":2},"package":"x"}'):
+                manifest.write_bytes(invalid)
+                with self.assertRaisesRegex(ValueError,r"Cargo vendor manifest JSON.*foo-1\.0\.0"):
+                    p.cargo_vendor_observation(root,lock)
+            observe(modern)
+            member.write_bytes(b"tampered")
+            # The identity fence may reject changed filesystem metadata
+            # before hashing a freshly modified file; either must fail closed.
+            with self.assertRaises(ValueError):
+                p.cargo_vendor_observation(root,lock)
+
+    def test_cargo_version_line_has_bounded_standard_shape(self):
+        for text in (b"cargo 1.98.0 (abcdef123 2026-12-01)\n",
+                     b"cargo 1.98.0-nightly (abcdef123 2026-12-01)\r\n",
+                     b"cargo 1.98.0-beta.2 (abcdef123 2026-12-01)",
+                     b"cargo 1.98.0\n"):
+            self.assertEqual(p.cargo_version_line(text),text.decode().rstrip("\r\n"))
+        for bad in (b"cargo 1.98.0\nsecond line",b"cargo 1.98.0 \x1b",b"cargo 1.98.0 (bad 2026-12-01)",
+                    b"cargo "+b"1"*128,b"cargo 1.98.0 "+b"\xff"):
+            with self.assertRaisesRegex(ValueError,"unexpected Cargo version output"):
+                p.cargo_version_line(bad)
+
     def test_vendor_does_not_accept_remote_source_replacement(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);(root/".cargo").mkdir()
