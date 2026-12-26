@@ -10,6 +10,10 @@ on:
         description: Fresh candidate version (MAJOR.MINOR.PATCH); source-stage validation only
         type: string
         required: true
+      leaf_b:
+        description: Build the fixed Ogg, GMP and libsamplerate matrix (candidate only)
+        type: boolean
+        default: false
       foundation:
         description: Build and merge four fixed same-run foundation components (candidate only)
         type: boolean
@@ -61,6 +65,7 @@ jobs:
         env:
           VERSION: ${{ inputs.candidate_version }}
           FOUNDATION: ${{ inputs.foundation }}
+          LEAF_B: ${{ inputs.leaf_b }}
           STAGE_LIBPNG: ${{ inputs.stage_libpng }}
           BUILD_ZLIB: ${{ inputs.build_zlib }}
           BUILD_ICONV: ${{ inputs.build_iconv }}
@@ -70,6 +75,7 @@ jobs:
           BUILD_XZ: ${{ inputs.build_xz }}
         run: |
           set -euo pipefail
+          [[ "$LEAF_B" == false || ( "$LEAF_B" == true && "$FOUNDATION" == false && "$STAGE_LIBPNG" == false && "$BUILD_LIBPNG" == false && "$STAGE_XZ" == false && "$BUILD_XZ" == false && "$BUILD_ZLIB" == false && "$BUILD_ICONV" == false && "$CAPTURE_ICONV_PREFIX" == false ) ]]
           [[ "$FOUNDATION" == false || ( "$FOUNDATION" == true && "$STAGE_LIBPNG" == false && "$BUILD_LIBPNG" == false && "$STAGE_XZ" == false && "$BUILD_XZ" == false && "$BUILD_ZLIB" == false && "$BUILD_ICONV" == false && "$CAPTURE_ICONV_PREFIX" == false ) ]]
           [[ "$CAPTURE_ICONV_PREFIX" == false || ( "$CAPTURE_ICONV_PREFIX" == true && "$BUILD_ICONV" == true ) ]]
           [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/feat/windows-link-evidence-20261226 ]]
@@ -89,14 +95,14 @@ jobs:
     uses: ./.github/workflows/fresh-ffbuild-source-stage.yml
     with:
       candidate_version: ${{ inputs.candidate_version }}
-      source_group: ${{ inputs.foundation && 'foundation-v1' || inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
+      source_group: ${{ inputs.leaf_b && 'base-leaf-b' || inputs.foundation && 'foundation-v1' || inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
   consume:
     # Same exact caller run, never a previous-run artifact or a release.
     needs: stage
     uses: ./.github/workflows/fresh-ffbuild-source-consumer.yml
     with:
       candidate_version: ${{ inputs.candidate_version }}
-      source_group: ${{ inputs.foundation && 'foundation-v1' || inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
+      source_group: ${{ inputs.leaf_b && 'base-leaf-b' || inputs.foundation && 'foundation-v1' || inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
       source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
       source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
       source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
@@ -107,7 +113,7 @@ jobs:
     uses: ./.github/workflows/fresh-ffbuild-zlib-component.yml
     with:
       candidate_version: ${{ inputs.candidate_version }}
-      source_group: ${{ inputs.foundation && 'foundation-v1' || inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
+      source_group: ${{ inputs.leaf_b && 'base-leaf-b' || inputs.foundation && 'foundation-v1' || inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
       source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
       source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
       source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
@@ -258,7 +264,7 @@ jobs:
           ARTIFACT_DIGEST: ${{ needs.stage.outputs.source_stage_artifact_digest }}
           MANIFEST_SHA: ${{ needs.stage.outputs.stage_manifest_sha256 }}
           ARTIFACT_NAME: ${{ needs.stage.outputs.source_stage_artifact_name }}
-          SOURCE_GROUP: ${{ inputs.foundation && 'foundation-v1' || inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
+          SOURCE_GROUP: ${{ inputs.leaf_b && 'base-leaf-b' || inputs.foundation && 'foundation-v1' || inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/feat/windows-link-evidence-20261226 ]]
@@ -320,3 +326,15 @@ jobs:
           retention-days: 14
           overwrite: false
           compression-level: 0
+
+  leaf-b:
+    if: inputs.leaf_b
+    needs: [stage, consume]
+    uses: ./.github/workflows/fresh-ffbuild-leaf-b.yml
+    with:
+      enabled: true
+      candidate_version: ${{ inputs.candidate_version }}
+      source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
+      source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
+      source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
+      source_manifest_sha256: ${{ needs.stage.outputs.stage_manifest_sha256 }}

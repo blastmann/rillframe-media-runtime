@@ -18,6 +18,8 @@ LIBPNG_LIMITS={"png.h":512*1024,"pngconf.h":512*1024,"pnglibconf.h":512*1024,"ra
                "libpng18.pc":64*1024,"probe-link.map":4*1024**2,"probe-link.trace":256*1024,"component-guest.json":256*1024}
 ICONV_PREFIX_LIMITS={**ICONV_LIMITS,"development-prefix.tar":18*1024**2,"prefix-mask.json":64*1024}
 XZ_LIMITS={"raw-liblzma.a":8*1024**2,"development-prefix.tar":18*1024**2,"component-guest.json":256*1024}
+LEAF_LIMITS={n:{"raw-"+a:8*1024**2,"development-prefix.tar":18*1024**2,"component-guest.json":256*1024}
+             for n,a in (("ogg","libogg.a"),("gmp","libgmp.a"),("libsamplerate","libsamplerate.a"))}
 MAX_OUTPUT=32*1024**2
 MAX_STREAM=34*1024**2
 TMPFS={"/work":"rw,exec,nosuid,nodev,size=512m,mode=1777",
@@ -42,8 +44,8 @@ def exact_boundary(rows, cid, image, user, stage, evidence, runner, digest, *, p
     need(isinstance(rows,list) and len(rows)==1 and isinstance(rows[0],dict),"Container inspect cardinality")
     row=rows[0]; host=row["HostConfig"]; cfg=row["Config"]
     need(re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*",user), "Expected nonroot numeric user")
-    need(profile in ("zlib","libiconv","zlib_prefix","libpng","libiconv_prefix","libiconv_prefix_xz","libiconv_prefix_foundation","xz"),"Unknown fixed component profile")
-    need((prefix_root is not None)==(profile in ("zlib_prefix","libpng","libiconv_prefix","libiconv_prefix_xz","libiconv_prefix_foundation","xz")),"Exact prefix mask profile required")
+    need(profile in ("zlib","libiconv","zlib_prefix","libpng","libiconv_prefix","libiconv_prefix_xz","libiconv_prefix_foundation","xz") or profile in LEAF_LIMITS,"Unknown fixed component profile")
+    need((prefix_root is not None)==(profile in ("zlib_prefix","libpng","libiconv_prefix","libiconv_prefix_xz","libiconv_prefix_foundation","xz") or profile in LEAF_LIMITS),"Exact prefix mask profile required")
     need((prefix_digest is not None)==(profile in ("libpng","xz")),"Exact dependent prefix manifest digest required")
     if profile in ("zlib","zlib_prefix"):
         entrypoint=["/bin/bash"]
@@ -54,6 +56,9 @@ def exact_boundary(rows, cid, image, user, stage, evidence, runner, digest, *, p
         if profile=="libiconv_prefix":expected_cmd.append("capture-prefix")
         elif profile=="libiconv_prefix_xz":expected_cmd.append("capture-prefix-base-xz")
         elif profile=="libiconv_prefix_foundation":expected_cmd.append("capture-prefix-foundation")
+    elif profile in LEAF_LIMITS:
+        entrypoint=["/usr/bin/python3"]
+        expected_cmd=["-B","/runner/windows/fresh_ffbuild_leaf_b_guest.py",profile,digest]
     else:
         need(type(prefix_digest) is str and re.fullmatch("[0-9a-f]{64}",prefix_digest),"Invalid dependency prefix digest")
         entrypoint=["/usr/bin/python3"]
@@ -77,7 +82,7 @@ def exact_boundary(rows, cid, image, user, stage, evidence, runner, digest, *, p
     expected={"/stage":str(Path(stage).resolve(strict=True)),
               "/evidence":str(Path(evidence).resolve(strict=True)),
               "/runner":str(Path(runner).resolve(strict=True))}
-    if profile in ("zlib_prefix","libpng","libiconv_prefix","libiconv_prefix_xz","libiconv_prefix_foundation","xz"):
+    if profile in ("zlib_prefix","libpng","libiconv_prefix","libiconv_prefix_xz","libiconv_prefix_foundation","xz") or profile in LEAF_LIMITS:
         path=Path(prefix_root)
         need(path.is_absolute() and path.is_dir() and not path.is_symlink(),"Exact prefix mount directory required")
         need(any(path.iterdir())==(profile in ("libpng","xz")),"Expected empty leaf or nonempty verified dependency prefix")
@@ -134,8 +139,8 @@ def read_regular(path, max_bytes):
 
 
 def parse_output(raw, *, profile='zlib'):
-    need(profile in ('zlib','libiconv','zlib_prefix','libpng','libiconv_prefix','libiconv_prefix_xz','libiconv_prefix_foundation','xz'),'Unknown fixed component profile')
-    limits={'zlib':LIMITS,'libiconv':ICONV_LIMITS,'zlib_prefix':ZLIB_PREFIX_LIMITS,'libpng':LIBPNG_LIMITS,'libiconv_prefix':ICONV_PREFIX_LIMITS,'libiconv_prefix_xz':ICONV_PREFIX_LIMITS,'libiconv_prefix_foundation':ICONV_PREFIX_LIMITS,'xz':XZ_LIMITS}[profile]
+    need(profile in ('zlib','libiconv','zlib_prefix','libpng','libiconv_prefix','libiconv_prefix_xz','libiconv_prefix_foundation','xz') or profile in LEAF_LIMITS,'Unknown fixed component profile')
+    limits={'zlib':LIMITS,'libiconv':ICONV_LIMITS,'zlib_prefix':ZLIB_PREFIX_LIMITS,'libpng':LIBPNG_LIMITS,'libiconv_prefix':ICONV_PREFIX_LIMITS,'libiconv_prefix_xz':ICONV_PREFIX_LIMITS,'libiconv_prefix_foundation':ICONV_PREFIX_LIMITS,'xz':XZ_LIMITS,**LEAF_LIMITS}[profile]
     # The guest emits POSIX ustar, not a generic archive. Parse only literal
     # regular headers; tarfile's higher-level PAX/GNU extension processing is
     # intentionally not used. Entire bounded stream is checked before writes.
