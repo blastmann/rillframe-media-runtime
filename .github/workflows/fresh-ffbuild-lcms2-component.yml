@@ -3,6 +3,9 @@ name: Fresh Windows FFBuild lcms2 candidate
 on:
   workflow_call:
     inputs:
+      diagnostic_only:
+        type: boolean
+        default: false
       source_group:
         type: string
         default: base-leaf-c
@@ -44,6 +47,7 @@ jobs:
       - name: Offline fixed lcms2/base-prefix fixtures
         run: |
           python3 -B -m unittest discover -s windows -p 'test_fresh_ffbuild_leaf_c*.py'
+          python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_meson_diagnostics.py
           python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_source_consumer.py
           python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_iconv_component.py
           python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_zlib_component.py
@@ -65,6 +69,7 @@ jobs:
           python3 -B windows/fresh_ffbuild_lcms2_component.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         id: upload
+        if: ${{ !inputs.diagnostic_only }}
         with:
           name: rillframe-media-windows-leaf-c-lcms2-metadata-candidate-${{ inputs.candidate_version }}-${{ github.sha }}
           path: |

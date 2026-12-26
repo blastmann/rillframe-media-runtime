@@ -15,6 +15,7 @@ import fresh_ffbuild_lcms2_guest as guest
 import fresh_ffbuild_zlib_prefix_guest as mask
 import fresh_ffbuild_zlib_component as zlib
 import zlib_proof_boundary as boundary
+import fresh_ffbuild_meson_diagnostics as meson_diag
 
 OUT="fresh-ffbuild-lcms2-component-out"
 # Explicit portable metadata-only public artifact; raw GPL plugin builds
@@ -22,7 +23,7 @@ OUT="fresh-ffbuild-lcms2-component-out"
 PUBLIC_LIMITS={"component-guest.json":256*1024,"source-intake.json":128*1024,
                "container-boundary.json":64*1024,"oci-manifest.json":1024**2,
                "stage-post-verify.json":64*1024,"receipt.json":512*1024}
-RUNNER_FILES=prior.RUNNER_FILES+("fresh_ffbuild_lcms2_guest.py","fresh_ffbuild_zlib_prefix_guest.py","zlib_proof_boundary.py")
+RUNNER_FILES=prior.RUNNER_FILES+("fresh_ffbuild_lcms2_guest.py","fresh_ffbuild_zlib_prefix_guest.py","zlib_proof_boundary.py","fresh_ffbuild_meson_diagnostics.py")
 FIELDS={"schema","component","identity","stage_manifest_sha256","prefix_mount","plugin_notice_materials","copied_source","original_recipe_sha256",
         "target_context","extra_toolchain","generator_tools","original_recipe_log","scratch_monitor","raw_archives","development_prefix_sha256","files",*guest.TRUE,*guest.NEGATIVE}
 need=intake.need
@@ -164,7 +165,7 @@ def build(component,work,cwd,ident,pin,source,m,witness):
         try:output=d.run(["start","-a",cid],600,boundary.MAX_STREAM)
         except Exception:
             # Sanitized, closed phase names and codes only; no raw logs.
-            p=None;reason=None
+            p=None;reason=None;raw=b""
             try:
                 raw=boundary.read_regular(work/"command.err",1024**2)
                 for line in raw.splitlines():
@@ -175,7 +176,7 @@ def build(component,work,cwd,ident,pin,source,m,witness):
                         a,b=line.removeprefix(b"RF_FRESH_LCMS2_REFUSED ").decode("ascii").split(" ")
                         if a==p and b in set(guest.FAILURES.values())|guest.existing.diag.ERRORS:reason=b
             except Exception:p=reason=None
-            print(canonical({"schema":"fresh-lcms2-component-failure-v1","component":component,"phase":p,"reason":reason,"docker_cli_exit_code":d.last_returncode,"release_authorized":False}).decode().strip(),file=sys.stderr)
+            print(canonical({"schema":"fresh-lcms2-component-failure-v2","component":component,"phase":p,"reason":reason,"docker_cli_exit_code":d.last_returncode,"meson_detail":meson_diag.from_stderr(raw,component) if p=="original_recipe" and reason=="bounded_command_failed" else None,"release_authorized":False}).decode().strip(),file=sys.stderr)
             raise
         need(d.run(["inspect","--format","{{.State.ExitCode}}",cid],30).decode().strip()=="0","component container exit")
     finally:d.cleanup(cid)

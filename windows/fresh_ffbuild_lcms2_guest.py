@@ -13,6 +13,7 @@ import fresh_ffbuild_source_consumer as intake
 import fresh_ffbuild_libpng_guest as common
 import fresh_ffbuild_zlib_prefix_guest as mask
 import zlib_proof_boundary as boundary
+import fresh_ffbuild_meson_diagnostics as meson_diag
 
 COMPONENTS=("lcms2",)
 TOOLS={"lcms2":("meson","ninja","pkg-config")}
@@ -112,10 +113,19 @@ def run():
     context=target.target_context(r,source,install,os.environ,upstream)
     extra=extra_context(r,component);r.env.update(PKG_CONFIG_LIBDIR="/opt/ffbuild/lib/pkgconfig",PKG_CONFIG_PATH="",PKG_CONFIG_SYSROOT_DIR="")
     inv=generator_tools(r,source,component)
+    meson_ctx=None
+    if component in meson_diag.COMPONENTS:
+        try:
+            meson_ctx=meson_diag.context(r.env,read(Path("/cross.meson"),64*1024),inv)
+            need(meson_ctx["cross_file"]["material"]=={k:extra[k] for k in ("bytes","sha256")},"Meson diagnostics cross-file identity")
+        except Exception:meson_ctx=None
     phase("original_recipe");recipe=copy/row["staged_recipe"]
     need(sha(read(recipe,4096))==row["recipe_sha256"],"exact pinned leaf recipe")
     log=scratch/"recipe.log"
-    r.run(["/bin/bash","-ex","-c",'source "$1"; ffbuild_dockerbuild',"_",str(recipe)],source,target=log,cap=8*1024**2)
+    try:r.run(["/bin/bash","-ex","-c",'source "$1"; ffbuild_dockerbuild',"_",str(recipe)],source,target=log,cap=8*1024**2)
+    except ValueError as exc:
+        if exc.args==("bounded command failed",) and meson_ctx is not None:meson_diag.emit(component,source,meson_ctx)
+        raise
     recipe_log={"stdout":material(log.read_bytes()),"stderr":material((scratch/"cmd.stderr").read_bytes()),"exit_code":0}
     phase("capture");root=install/"opt/ffbuild";data,excluded=prefix.capture(root,component)
     archives={};digests={}

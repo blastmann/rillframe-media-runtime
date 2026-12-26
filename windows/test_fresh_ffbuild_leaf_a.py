@@ -69,7 +69,7 @@ class LeafFixtures(unittest.TestCase):
         prefix=b"RF_FRESH_LEAF_A_PHASE original_recipe\n";suffix=b"RF_FRESH_LEAF_A_REFUSED original_recipe bounded_command_failed\n";marker=guest.FRIBIDI_DETAIL_MARK
         encode=lambda item:guest.canonical(item)
         actual=component.failure_observation(prefix+marker+encode(detail)+suffix,"fribidi",1)
-        self.assertEqual(actual["schema"],"fresh-leaf-a-component-failure-v2");self.assertEqual(actual["fribidi_detail"],detail);self.assertFalse(actual["release_authorized"])
+        self.assertEqual(actual["schema"],"fresh-leaf-a-component-failure-v3");self.assertEqual(actual["fribidi_detail"],detail);self.assertFalse(actual["release_authorized"])
         for bad in (dict(detail,step="/private/token"),dict(detail,recipe_exit_code=True),dict(detail,observed_hint="raw secret"),dict(detail,extra="secret")):
             obs=component.failure_observation(prefix+marker+encode(bad)+suffix,"fribidi",1)
             self.assertIsNone(obs["fribidi_detail"]);self.assertNotIn("secret",json.dumps(obs));self.assertNotIn("private",json.dumps(obs))
