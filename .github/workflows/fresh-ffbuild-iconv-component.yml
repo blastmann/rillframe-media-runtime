@@ -44,6 +44,7 @@ jobs:
           python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_source_consumer.py
           python3 -B -m unittest discover -s windows -p test_archive_compare.py
           python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_iconv_guest.py
+          python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_iconv_diagnostics.py
       - name: Intake exact same-run source and build only libiconv/libcharset offline
         shell: bash
         env:
