@@ -166,7 +166,8 @@ def main():
          and os.environ.get("GITHUB_REPOSITORY")=="blastmann/rillframe-media-runtime"
          and os.environ.get("GITHUB_EVENT_NAME")=="push"
          and os.environ.get("GITHUB_REF") in ("refs/heads/proof/windows-media-libiconv-index-20261226",
-                                           "refs/heads/proof/windows-media-libiconv-bootstrap-20261226"),"exact hosted index proof branch")
+                                           "refs/heads/proof/windows-media-libiconv-bootstrap-20261226",
+                                           "refs/heads/proof/windows-media-libiconv-full-recipe-20261226"),"exact hosted index proof branch")
     import sys
     need(len(sys.argv)==2,"explicit scratch required")
     root=Path(sys.argv[1]);stage.no_symlink_chain(root)
