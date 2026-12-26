@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 import zlib_full_git_tree as z
 import zlib_proof_boundary as boundary
+import zlib_postprocess_projection as projection
 
 
 def oid(raw):
@@ -179,6 +180,81 @@ class BoundaryFixtures(unittest.TestCase):
             host.write_bytes(b'different')
             with self.assertRaises(ValueError):
                 boundary.exact_stage_verification(guest,host)
+
+
+class PostprocessFixtures(unittest.TestCase):
+    def test_pinned_full_script_and_exact_projection(self):
+        raw=(Path(__file__).parent/"zlib_ffbuild_run_stage.sh.txt").read_bytes()
+        block=projection.projection(raw)
+        self.assertEqual(hashlib.sha256(block).hexdigest(),projection.BLOCK_SHA)
+        self.assertEqual(block,b"".join(raw.splitlines(keepends=True)[28:58]))
+        self.assertIn(b'cp -p "$lib" "$tmp"',block)
+        self.assertNotIn(b"ffbuild_dockerbuild",block)
+        self.assertNotIn(b"cache.tar",block)
+        self.assertNotIn(b"rm -rf",block)
+        with self.assertRaises(ValueError):
+            projection.projection(raw.replace(b"strip-debug",b"strip-other"))
+
+    def test_postprocess_profile_rejects_raw_or_extra_stream(self):
+        raw=tar_stream()
+        both=tar_stream(list(boundary.POSTPROCESS_LIMITS))
+        self.assertEqual(set(boundary.parse_output(both,postprocess=True)),set(boundary.POSTPROCESS_LIMITS))
+        with self.assertRaises(ValueError):
+            boundary.parse_output(raw,postprocess=True)
+        with self.assertRaises(ValueError):
+            boundary.parse_output(both)
+        with tempfile.TemporaryDirectory() as d:
+            stage=Path(d)/"s";stage.mkdir()
+            evidence=Path(d)/"e";evidence.mkdir()
+            rows=BoundaryFixtures().fixture(stage,evidence)
+            with self.assertRaises(ValueError):
+                boundary.exact_boundary(rows,"exact","image","1001:1001",stage,evidence,"1"*64,postprocess=True)
+            rows[0]["Config"]["Cmd"][1]="build-postprocess"
+            self.assertEqual(boundary.exact_boundary(rows,"exact","image","1001:1001",stage,evidence,"1"*64,postprocess=True)["writable_host_bind_count"],0)
+
+    def test_install_requires_only_one_plain_archive(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); archive=root/"opt/ffbuild/lib/libz.a"
+            archive.parent.mkdir(parents=True); archive.write_bytes(b"raw")
+            projection.validate_install(root)
+            extra=archive.parent/"extra.a";extra.write_bytes(b"x")
+            with self.assertRaises(ValueError):
+                projection.validate_install(root)
+            extra.unlink()
+            stale=archive.parent/"libz.a.strip";stale.write_bytes(b"x")
+            with self.assertRaises(ValueError):
+                projection.validate_install(root)
+
+    @unittest.skipUnless(sys.platform=="linux","Synthetic shell projection")
+    def test_exact_projection_shrink_no_shrink_and_failure(self):
+        import os
+        raw=(Path(__file__).parent/"zlib_ffbuild_run_stage.sh.txt").read_bytes()
+        for mode,version,addins,ranlib_ok,expected in (
+            ("shrink","GNU strip","",True,b"x"),
+            ("equal","GNU strip","",True,b"original"),
+            ("fail","GNU strip","",True,b"original"),
+            ("shrink","GNU strip","",False,b"original"),
+            ("shrink","LLVM strip","debug",True,b"original")):
+            with self.subTest(mode=mode,version=version,addins=addins,ranlib=ranlib_ok),tempfile.TemporaryDirectory() as d:
+                base=Path(d); root=base/"install";root.mkdir()
+                archive=root/"libz.a";archive.write_bytes(b"original")
+                la=root/"legacy.la";la.write_bytes(b"legacy")
+                block=base/"projection.sh";block.write_bytes(projection.projection(raw))
+                strip=base/"strip";strip.write_text("#!/bin/bash\nif [[ $1 == --version ]]; then echo \"$FAKE_VERSION\"; exit; fi\nprintf '%s\\n' \"$@\" > \"$FAKE_ARGS\"\ncase $FAKE_MODE in shrink) printf x > \"${@: -1}\";; equal) :;; fail) exit 1;; esac\n")
+                ranlib=base/"ranlib";ranlib.write_text("#!/bin/bash\nexit \"$FAKE_RANLIB\"\n")
+                strip.chmod(0o755);ranlib.chmod(0o755)
+                args=base/"args"
+                env={**os.environ,"FFBUILD_DESTDIR":str(root),"STRIP":str(strip),"RANLIB":str(ranlib),
+                    "ADDINS_STR":addins,"FAKE_VERSION":version,"FAKE_MODE":mode,
+                    "FAKE_RANLIB":"0" if ranlib_ok else "1","FAKE_ARGS":str(args)}
+                subprocess.run(["bash","-c",'set -e; source "$1"',"fixture",str(block)],env=env,check=True,timeout=10)
+                self.assertEqual(archive.read_bytes(),expected)
+                self.assertFalse(la.exists())
+                self.assertFalse((root/"libz.a.strip").exists())
+                if version.startswith("LLVM") and addins=="debug":
+                    self.assertFalse(args.exists())
+                else:
+                    self.assertEqual(args.read_text().splitlines()[:2],["--strip-unneeded","--strip-debug"])
 
 
 if __name__=="__main__":

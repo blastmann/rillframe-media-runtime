@@ -12,6 +12,10 @@ import tarfile
 LIMITS={"libz.a":16*1024**2,"build.log":16*1024**2,
         "archive-members.txt":128*1024,"archive-architecture.txt":1024*1024,
         "stage-verification.json":64*1024}
+POSTPROCESS_LIMITS={**LIMITS,"libz.a":8*1024**2,"build.log":8*1024**2,
+    "libz-postprocess.a":8*1024**2,"postprocess.log":1024*1024,
+    "postprocess-archive-members.txt":128*1024,"postprocess-archive-architecture.txt":1024*1024,
+    "postprocess-projection.sh":4096}
 MAX_OUTPUT=32*1024**2
 MAX_STREAM=34*1024**2
 TMPFS={"/work":"rw,exec,nosuid,nodev,size=512m,mode=1777",
@@ -32,11 +36,11 @@ def unique_pairs(rows):
     return result
 
 
-def exact_boundary(rows, cid, image, user, stage, evidence=None, digest=None):
+def exact_boundary(rows, cid, image, user, stage, evidence=None, digest=None, postprocess=False):
     need(isinstance(rows,list) and len(rows)==1 and isinstance(rows[0],dict),"Container inspect cardinality")
     row=rows[0]; host=row["HostConfig"]; cfg=row["Config"]
     need(re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*",user), "Expected nonroot numeric user")
-    expected_cmd=["/stage/tools/zlib_offline_container.sh","tools"] if evidence is None else ["/stage/tools/zlib_offline_container.sh","build",digest]
+    expected_cmd=["/stage/tools/zlib_offline_container.sh",("tools-postprocess" if postprocess else "tools")] if evidence is None else ["/stage/tools/zlib_offline_container.sh",("build-postprocess" if postprocess else "build"),digest]
     need((evidence is None and digest is None) or (isinstance(digest,str) and re.fullmatch(r"[0-9a-f]{64}",digest)), "Invalid expected stage digest")
     need(row["Id"]==cid and row["Image"]==image and cfg["User"]==user
          and cfg["Entrypoint"]==["/bin/bash"] and cfg["Cmd"]==expected_cmd,
@@ -78,7 +82,7 @@ def exact_boundary(rows, cid, image, user, stage, evidence=None, digest=None):
             "cap_drop":["ALL"],"no_new_privileges":True,"log_driver":"none",
             "memory_bytes":2*1024**3,"nano_cpus":2_000_000_000,"pids_limit":128,
             "tmpfs":TMPFS,"bind_targets_readonly_rprivate":sorted(expected),
-            "writable_host_bind_count":0}
+            "writable_host_bind_count":0,**({"proof_profile":"postprocess","expected_stage_manifest_sha256":digest} if postprocess else {})}
 
 
 def read_regular(path, max_bytes):
@@ -105,7 +109,8 @@ def read_regular(path, max_bytes):
         os.close(pathfd)
 
 
-def parse_output(raw):
+def parse_output(raw,postprocess=False):
+    limits=POSTPROCESS_LIMITS if postprocess else LIMITS
     # The guest emits POSIX ustar, not a generic archive. Parse only literal
     # regular headers; tarfile's higher-level PAX/GNU extension processing is
     # intentionally not used. Entire bounded stream is checked before writes.
@@ -115,17 +120,17 @@ def parse_output(raw):
         header=raw[pos:pos+512]
         if header==b"\0"*512:
             need(len(raw)-pos>=1024 and not any(raw[pos:]),"Nonzero/truncated proof archive tail")
-            need(set(result)==set(LIMITS),"Missing fixed proof output")
+            need(set(result)==set(limits),"Missing fixed proof output")
             return result
         need(header[257:263]==b"ustar\0" and header[263:265]==b"00"
              and header[156:157]==b"0" and not any(header[157:257])
              and not any(header[345:500]),"Unexpected proof header/type/link/extension")
         info=tarfile.TarInfo.frombuf(header,"ascii","strict")
         name=info.name
-        need(name in LIMITS and header[:100]==name.encode("ascii").ljust(100,b"\0")
+        need(name in limits and header[:100]==name.encode("ascii").ljust(100,b"\0")
              and re.fullmatch(rb"[0-7]{11}\0",header[124:136])
              and name not in result and type(info.size) is int
-             and 0<info.size<=LIMITS[name],"Unexpected/duplicate proof member")
+             and 0<info.size<=limits[name],"Unexpected/duplicate proof member")
         pos+=512
         end=pos+info.size
         padded=(end+511)//512*512
@@ -137,8 +142,8 @@ def parse_output(raw):
     raise ValueError("Proof stream missing termination")
 
 
-def extract_output(path,dest):
-    result=parse_output(read_regular(path,MAX_STREAM))
+def extract_output(path,dest,postprocess=False):
+    result=parse_output(read_regular(path,MAX_STREAM),postprocess)
     dest.mkdir(exist_ok=False)
     for name,raw in result.items():
         with (dest/name).open("xb") as stream:
@@ -154,16 +159,16 @@ def exact_stage_verification(guest,host):
 def main():
     try:
         command=sys.argv[1]
-        if command=="inspect" and len(sys.argv) in (6,8):
+        if command in ("inspect","inspect-postprocess") and len(sys.argv) in (6,8):
             raw=sys.stdin.buffer.read(1024*1024+1)
             need(0<len(raw)<=1024*1024,"Container inspect bound")
             report=exact_boundary(json.loads(raw,object_pairs_hook=unique_pairs),
                                   *sys.argv[2:6],evidence=sys.argv[6] if len(sys.argv)==8 else None,
-                                  digest=sys.argv[7] if len(sys.argv)==8 else None)
+                                  digest=sys.argv[7] if len(sys.argv)==8 else None,postprocess=command=="inspect-postprocess")
             # command, cid, image, user, stage, optional evidence
             sys.stdout.write(json.dumps(report,sort_keys=True,separators=(",",":"))+"\n")
-        elif command=="extract" and len(sys.argv)==4:
-            extract_output(Path(sys.argv[2]),Path(sys.argv[3]))
+        elif command in ("extract","extract-postprocess") and len(sys.argv)==4:
+            extract_output(Path(sys.argv[2]),Path(sys.argv[3]),command=="extract-postprocess")
         elif command=="compare" and len(sys.argv)==4:
             exact_stage_verification(Path(sys.argv[2]),Path(sys.argv[3]))
         else:

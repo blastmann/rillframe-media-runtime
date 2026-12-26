@@ -375,6 +375,41 @@ limits. The compiler phase itself has no external network. Failure
 produces no uploaded artifact; the hosted job has a 16-minute timeout.
 No release or other product workflow is modified.
 
+## Separate zlib post-install projection proof
+
+The fixed proof-only branch `proof/windows-media-zlib-postprocess-20261226`
+runs the same bounded offline producer with the additional
+`--postprocess` profile. The prior raw-only branch and workflow retain
+their existing default profile and artifact name. The exact original
+FFBuild `util/run_stage.sh` at the same pinned commit is preserved as
+inert data: Git blob `f1c42bb24252b0ed75576fefec49302c64258cd7`, SHA-256
+`99de8aa4f18cd7d8fb90b36ddd040ae6b383b3814a87b693d884e99f12150fc5`.
+The independently pinned 1,195-byte projection is exactly lines 29–58
+(SHA-256 `dc60156df100514e3a49a33b6475a5c8a63047868cec3bfe55acafddb8e170d4`).
+Neither the full script nor its cache extraction, prefix hardlink-copy,
+or directory cleanup stages execute. Only the extracted post-install
+block executes against the fresh guest installation after retaining the
+raw installed archive; the validator requires exactly one eligible plain
+archive `opt/ffbuild/lib/libz.a`, no special/hardlink/symlink objects, and
+a bounded installation. The original block deletes legacy libtool .la,
+selects strip and ranlib according to its environment/version logic,
+and replaces the archive only after successful strip/ranlib and shrink.
+If replacement does not occur, exact raw bytes must remain.
+
+The selected strip/ranlib tools, executable hashes, version outputs and
+ADDINS_STR are included in the staged tool report and rechecked in the
+build container. The copied projection, its separate Bash trace, both raw
+and postprocess archives, member names, PE/AMD64 architecture observations,
+and digests are returned within the existing bounded fixed-name stream
+(no writable host bind or increased aggregate output cap). The same
+pre/post stage verification equality and exact container config checks
+apply. The projection trace is not a complete observation of every tool
+invocation. The receipt distinguishes replacement observed from mere
+execution and distinguishes raw and postprocess hash observations against
+the prior archive. Even an exact matching digest does not establish
+historical cache/source, environment, full run_stage replay, link closure,
+relink or release authorization; those claims remain false.
+
 ## Versioned evaluation archives
 
 Both workflows retain their existing 14-day Actions artifacts. To additionally
