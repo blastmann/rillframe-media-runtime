@@ -12,13 +12,24 @@ import fresh_ffbuild_iconv_recipe as recipe
 import fresh_ffbuild_iconv_bootstrap as boot
 import fresh_ffbuild_component_host as host
 import zlib_proof_boundary as boundary
+import fresh_ffbuild_iconv_diagnostics as diag
+
+current_phase="request"
+last_docker=None
+guest_observation=None
+cleanup_failed=False
+failed_docker_rc=None
+
+def phase(value):
+    global current_phase
+    current_phase=value
 
 OUT="fresh-ffbuild-iconv-component-out"
 EVIDENCE=("staged.json","full-git-trees.json","libiconv.commit-body","libiconv.shallow",
           "libiconv-commit-metadata.json")
 RUNNER_FILES=("fresh_ffbuild_source_stage.py","staged_source_manifest.py","fresh_ffbuild_source_consumer.py",
               "fresh_libiconv_index.py","fresh_ffbuild_iconv_guest.py","fresh_ffbuild_iconv_bootstrap.py",
-              "fresh_ffbuild_iconv_recipe.py","fresh_ffbuild_iconv_run_stage.sh.txt","archive_compare.py")
+              "fresh_ffbuild_iconv_recipe.py","fresh_ffbuild_iconv_run_stage.sh.txt","archive_compare.py","fresh_ffbuild_iconv_diagnostics.py")
 NEGATIVE=("all_required_inputs_verified","source_assembly_verified","opaque_ffbuild_inputs_replaced",
           "complete_toolchain_source_verified","historical_binary_correspondence_verified","actual_link_closure_verified",
           "notice_completeness_verified","relink_verified","release_authorized",
@@ -133,6 +144,8 @@ def validate_guest(files,source_receipt,m,tree_receipt,metadata,stage_dir,runner
     return rec
 
 def build(work,cwd,ident,pin,raw,source):
+    global last_docker,guest_observation,cleanup_failed,failed_docker_rc
+    phase("prepare_evidence")
     need(source["status"]=="SOURCE_STAGE_AND_LOCAL_INDEX_VERIFIED_NOT_BUILT" and
          all(source.get(k)==v for k,v in ident.items()) and source["source_artifact_id"]==pin["id"] and
          source["source_artifact_sha256"]==pin["digest"] and source["stage_manifest_sha256"]==pin["manifest_sha256"] and
@@ -144,14 +157,18 @@ def build(work,cwd,ident,pin,raw,source):
     materials["host-stage-verification.json"]=before
     need(materials["staged.json"]==manifest.read_bytes(),"manifest mismatch")
     for n,b in materials.items():(evidence/n).write_bytes(b)
+    phase("prepare_runner")
     runner=work/"runner";(runner/"windows").mkdir(parents=True)
     tool={}
     for n in RUNNER_FILES:
         b=boundary.read_regular(cwd/"windows"/n,512*1024);p=runner/"windows"/n;p.write_bytes(b);tool[n]=record(b)
     need(shutil.disk_usage(work).free>=12*1024**3,"hosted disk floor")
-    d=host.Docker(work)
+    d=host.Docker(work);last_docker=d
+    phase("image_manifest")
     oci=d.run(["manifest","inspect",host.IMAGE],60);host.check_oci(oci)
+    phase("image_pull")
     d.run(["pull","--platform","linux/amd64",host.IMAGE],300)
+    phase("image_verify")
     need(d.run(["image","inspect","--format","{{.Id}}",host.IMAGE],30).decode().strip()==host.CONFIG,"image config identity")
     need(d.run(["image","inspect","--format","{{.Architecture}}/{{.Os}}",host.IMAGE],30).decode().strip()=="amd64/linux","image platform")
     size=d.run(["image","inspect","--format","{{.Size}}",host.IMAGE],30).decode().strip()
@@ -162,17 +179,52 @@ def build(work,cwd,ident,pin,raw,source):
     for target,options in boundary.TMPFS.items():args+=["--tmpfs",target+":"+options]
     for src,dst in ((stage,"/stage"),(evidence,"/evidence"),(runner,"/runner")):args+=["--mount",host.bind(src,dst)]
     args+=["--entrypoint","/usr/bin/python3",host.IMAGE,"-B","/runner/windows/fresh_ffbuild_iconv_guest.py",pin["manifest_sha256"]]
+    phase("container_create")
     cid=d.run(args,30).decode().strip();need(re.fullmatch("[0-9a-f]{64}",cid),"exact container ID")
     try:
+        phase("container_inspect")
         container=boundary.exact_boundary(host.strict_json(d.run(["inspect",cid],30)),cid,host.CONFIG,user,stage,evidence,runner,pin["manifest_sha256"],profile="libiconv")
-        output=d.run(["start","-a",cid],600,boundary.MAX_STREAM)
-        need(d.run(["inspect","--format","{{.State.ExitCode}}",cid],30).decode().strip()=="0","iconv container exit")
-    finally:d.cleanup(cid)
+        phase("guest_execute")
+        try:
+            output=d.run(["start","-a",cid],600,boundary.MAX_STREAM)
+        except Exception:
+            # Snapshot bounded stdout/stderr metadata before another Docker
+            # command overwrites the shared files. No raw text is emitted.
+            failed_docker_rc=d.last_returncode
+            guest_observation=diag.capture_guest(work,failed_docker_rc)
+            try:
+                observed=d.run(["inspect","--format","{{.State.Status}}/{{.State.ExitCode}}",cid],30)
+                guest_observation["container_exit_code"]=diag.observe_exit(observed)
+            except Exception:
+                pass
+            raise
+        guest_observation=diag.capture_guest(work,d.last_returncode)
+        phase("guest_exit")
+        # Preserve the existing exact success gate; additionally bind observed
+        # stopped status for diagnostics. No guest outcome inferred from CLI.
+        result=d.run(["inspect","--format","{{.State.Status}}/{{.State.ExitCode}}",cid],30)
+        guest_observation["container_exit_code"]=diag.observe_exit(result)
+        need(guest_observation["container_exit_code"]==0,"iconv container exit")
+    except Exception:
+        if failed_docker_rc is None and current_phase!="guest_execute":
+            failed_docker_rc=d.last_returncode
+        try:d.cleanup(cid)
+        except Exception:cleanup_failed=True
+        raise
+    else:
+        phase("container_cleanup")
+        try:d.cleanup(cid)
+        except Exception:
+            cleanup_failed=True
+            raise
+    phase("output_verify")
     files=boundary.parse_output(output,profile="libiconv")
+    phase("stage_reverify")
     after=canonical(intake.stage.manifest.verify(str(stage),str(manifest),pin["manifest_sha256"]))
     need(before==after,"host stage changed")
     for n,b in materials.items():need(boundary.read_regular(evidence/n,len(b))==b,"evidence changed")
     for n,r in tool.items():need(record(boundary.read_regular(runner/"windows"/n,512*1024))==r,"guest runner changed")
+    phase("result_validate")
     m=intake.stage.manifest.parse_manifest(materials["staged.json"],pin["manifest_sha256"])
     rec=validate_guest(files,source,m,materials["full-git-trees.json"],load(materials["libiconv-commit-metadata.json"]),stage,runner)
     published={**files,"source-intake.json":canonical(source),"container-boundary.json":canonical(container),
@@ -187,22 +239,33 @@ def build(work,cwd,ident,pin,raw,source):
            "host_stage_unchanged":True,"guest_stage_verified_and_unchanged":True,"full_runtime_built":False,**{k:False for k in NEGATIVE}}
     published["receipt.json"]=canonical(final)
     need(sum(map(len,published.values()))<=36*1024**2,"component artifact bound")
+    phase("result_move")
     out=cwd/OUT;out.mkdir(exist_ok=False)
     for n,b in published.items():
         with (out/n).open("xb") as f:f.write(b)
     return final
 
 def main():
+    phase("request")
     need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_OS")=="Linux","hosted proof only")
     ident,pin=intake.request_identity(os.environ)
+    phase("artifact_download")
     token=os.environ.pop("GH_TOKEN","");raw=intake.download(ident,pin,token);del token
     tmp=Path(os.environ["RUNNER_TEMP"]);intake.stage.no_symlink_chain(tmp)
     need(shutil.disk_usage(tmp).free>=13*1024**3,"initial disk floor")
     with tempfile.TemporaryDirectory(prefix="fresh-iconv-component-",dir=tmp) as d:
         cwd=Path.cwd();work=Path(d)
+        phase("prepare_group")
         source=intake.prepare_group(raw,ident,pin,cwd,work)
         result=build(work,cwd,ident,pin,raw,source)
         print(canonical({"artifact_name":result["artifact_name"],"status":result["status"],"release_authorized":False}).decode().strip())
 if __name__=="__main__":
     try:main()
-    except Exception:raise SystemExit("fresh_iconv_component_refused")
+    except Exception as exc:
+        # Only a fixed, bounded diagnostic object. No raw exception or
+        # command logs, paths, source content, credentials or signed URLs.
+        import sys
+        rc=failed_docker_rc if failed_docker_rc is not None else (last_docker.last_returncode if last_docker is not None else None)
+        if current_phase=="guest_execute" and guest_observation is not None:rc=guest_observation["docker_cli_exit_code"]
+        print(canonical(diag.failure(current_phase,diag.reason(exc),guest_observation,cleanup_failed,rc)).decode().strip(),file=sys.stderr,flush=True)
+        raise SystemExit("fresh_iconv_component_refused")
