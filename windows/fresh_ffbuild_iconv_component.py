@@ -88,6 +88,27 @@ def validate_diff(raw):
     need(seen==sorted(set(seen)) and after==before+delta,"generated path order or count")
     return doc
 
+# Exact paths of the three uutils multicall tools observed on the same
+# pinned OCI image. Public autogen proof run51912875057, artifact17898109093:
+# ZIP SHA256 8a242270dfd9b92dc43c2ee417574094bcf0d9ba19754c9a5fadb4f5e386cce8
+# tools.json SHA256 254a9689be4c92c74af8df18bc4ec52c18138c52c1e731099fcf6c84a24e3b74.
+# No generic /usr/lib allowance and no claim of historical binary equivalence.
+UUTILS_TOOL_SHA="f84e76ea4da1e0c4e92254bd0d7dccdabe2c8b3098e734f27997dae3ee5d8e02"
+UUTILS_TOOLS={n:("/usr/lib/cargo/bin/coreutils/"+n,UUTILS_TOOL_SHA,n+" (uutils coreutils) 0.10.0")
+             for n in ("sort","chmod","touch")}
+
+def validate_generator_record(n,r):
+    need(type(r) is dict and set(r)=={"name","path","sha256","version"} and r["name"]==n and
+         type(r["path"]) is str and all(32<=ord(c)<127 for c in r["path"]) and len(r["path"])<=512 and
+         type(r["sha256"]) is str and re.fullmatch("[0-9a-f]{64}",r["sha256"]),"generator tool record")
+    path=r["path"]
+    if n in UUTILS_TOOLS:
+        need((path,r["sha256"],r["version"])==UUTILS_TOOLS[n],"generator uutils identity mismatch")
+    else:
+        need(path.startswith(("/usr/bin/","/bin/","/usr/local/bin/")),"generator tool path mismatch")
+    need(r["version"] is None if n in ("sh","awk") else recipe.bounded_text(r["version"],512),"generator tool version")
+    return r
+
 def validate_guest(files,source_receipt,m,tree_receipt,metadata,stage_dir,runner):
     rec=load(files["component-guest.json"])
     need(type(rec) is dict and set(rec)==GUEST_FIELDS and rec["schema"]=="fresh-libiconv-component-guest-v1","guest receipt schema")
@@ -122,10 +143,7 @@ def validate_guest(files,source_receipt,m,tree_receipt,metadata,stage_dir,runner
          inv["native_generator_compiler_target"]=="x86_64-linux-gnu" and inv["versions_not_supported_recorded_as_null"]==["sh","awk"],"generator context")
     need(type(inv["tool_records"]) is list and len(inv["tool_records"])==len(boot.TOOLS),"generator tool count")
     for n,r in zip(boot.TOOLS,inv["tool_records"],strict=True):
-        need(type(r) is dict and set(r)=={"name","path","sha256","version"} and r["name"]==n and
-             type(r["path"]) is str and r["path"].startswith(("/usr/bin/","/bin/","/usr/local/bin/")) and
-             all(32<=ord(c)<127 for c in r["path"]) and len(r["path"])<=512 and re.fullmatch("[0-9a-f]{64}",r["sha256"]),"generator tool record")
-        need(r["version"] is None if n in ("sh","awk") else recipe.bounded_text(r["version"],512),"generator tool version")
+        validate_generator_record(n,r)
     recipe.validate_groff(rec["additional_generator_tool"])
     upstream=(runner/"windows/fresh_ffbuild_iconv_run_stage.sh.txt").read_bytes()
     recipe.validate_target_context(rec["target_context"],upstream)
