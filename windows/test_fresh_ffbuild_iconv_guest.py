@@ -28,7 +28,7 @@ class GuestSeam(unittest.TestCase):
               "x/y/l":{"kind":"symlink","target":"../../z"},"x/l":{"kind":"symlink","target":"y/l/../.."}}
         with self.assertRaises(ValueError):boot.validate_generated_links(rows)
     def test_sampling_transient_enoent_requires_complete_second_sample(self):
-        r=object.__new__(guest.GuestRunner)
+        r=object.__new__(guest.GuestRunner);r.verify_scratch_roots=lambda:None
         r.deadline=time.monotonic()+30;r.scratch=Path("unused-scratch");r.output=Path("unused-output")
         missing=FileNotFoundError(errno.ENOENT,"synthetic transient file")
         # A real enumerated transient file can disappear just before lstat.
@@ -63,7 +63,7 @@ class GuestSeam(unittest.TestCase):
         with patch.object(guest,"strict_scratch_size",side_effect=[missing,0,0,608*1024**2+1,0,0]):
             with self.assertRaisesRegex(ValueError,"combined guest scratch limit"):r.check()
     def test_strict_sampler_vanished_directory_and_non_enoent(self):
-        r=object.__new__(guest.GuestRunner);r.deadline=time.monotonic()+30
+        r=object.__new__(guest.GuestRunner);r.deadline=time.monotonic()+30;r.verify_scratch_roots=lambda:None
         r.scratch=Path("unused-scratch");r.output=Path("unused-output")
         with tempfile.TemporaryDirectory(prefix="iconv-dir-fixture-") as d:
             root=Path(d);p=root/"transient";p.mkdir();original=Path.lstat
@@ -90,6 +90,73 @@ class GuestSeam(unittest.TestCase):
             root=Path(d);(root/"omitted").mkdir()
             with patch.object(guest.os,"walk",return_value=iter([(str(root),["omitted"],[])])):
                 with self.assertRaisesRegex(ValueError,"incomplete directory walk"):guest.strict_scratch_size(root,r.deadline)
+    def test_owned_child_inode_replacement_retries_full_aggregate(self):
+        with tempfile.TemporaryDirectory(prefix="iconv-child-churn-") as td:
+            outer=Path(td);root=outer/"root";root.mkdir();p=root/"child";p.mkdir();(p/"old").write_bytes(b"old")
+            r=object.__new__(guest.GuestRunner);r.deadline=time.monotonic()+30
+            r.scratch=Path("unused-scratch");r.output=Path("unused-output")
+            r.scratch_roots={root:guest.scratch_directory_identity(root)}
+            original=Path.lstat;seen=0
+            def replace_child(path):
+                nonlocal seen
+                if path==p:
+                    seen+=1
+                    if seen==2:
+                        p.rename(outer/"retired");p.mkdir();(p/"new").write_bytes(b"new bytes")
+                return original(path)
+            with patch.object(Path,"lstat",replace_child),self.assertRaises(guest.ScratchDirectoryChurn):
+                guest.strict_scratch_size(root,r.deadline)
+            strict=guest.strict_scratch_size
+            (outer/"retired"/"old").unlink();(outer/"retired").rmdir()
+            seen=0
+            def sample(path,deadline):return strict(root,deadline) if path==Path("/work") else 0
+            with patch.object(Path,"lstat",replace_child),patch.object(guest,"strict_scratch_size",side_effect=sample) as size:
+                r.check();self.assertEqual(size.call_count,8)
+            self.assertEqual(strict(root,r.deadline),len(b"new bytes"))
+            churn=guest.ScratchDirectoryChurn("synthetic")
+            with patch.object(guest,"strict_scratch_size",side_effect=[churn,churn,churn]) as size:
+                with self.assertRaisesRegex(ValueError,"repeated directory churn"):r.check()
+                self.assertEqual(size.call_count,3)
+            with patch.object(guest,"strict_scratch_size",side_effect=[churn,0,0,608*1024**2+1,0,0]):
+                with self.assertRaisesRegex(ValueError,"combined guest scratch limit"):r.check()
+            # Root replacement remains fatal even if the child sample reports
+            # ENOENT/churn. No retry is allowed against a different root.
+            root.rename(outer/"changed-root");root.mkdir()
+            with patch.object(guest,"strict_scratch_size") as size:
+                with self.assertRaisesRegex(ValueError,"root identity changed"):r.check()
+                size.assert_not_called()
+            root.rmdir()
+            with patch.object(guest,"strict_scratch_size") as size:
+                with self.assertRaisesRegex(ValueError,"root missing"):r.check()
+                size.assert_not_called()
+
+    def test_ordinary_child_change_to_symlink_or_volume_is_not_retryable(self):
+        with tempfile.TemporaryDirectory(prefix="iconv-unsafe-child-") as td:
+            outer=Path(td);root=outer/"root";root.mkdir();p=root/"child";p.mkdir()
+            original=Path.lstat;seen=0
+            def replace_type(path):
+                nonlocal seen
+                if path==p:
+                    seen+=1
+                    if seen==2:
+                        p.rmdir();p.write_bytes(b"not a directory")
+                return original(path)
+            with patch.object(Path,"lstat",replace_type):
+                with self.assertRaisesRegex(ValueError,"unsafe type") as cm:guest.strict_scratch_size(root,time.monotonic()+30)
+                self.assertNotIsInstance(cm.exception,guest.ScratchDirectoryChurn)
+            p.unlink();p.mkdir()
+            info=original(p)
+            class OtherDevice:
+                st_dev=info.st_dev+1;st_ino=info.st_ino;st_mode=info.st_mode
+            def volume(path):return OtherDevice() if path==p else original(path)
+            with patch.object(Path,"lstat",volume):
+                with self.assertRaisesRegex(ValueError,"volume changed"):guest.strict_scratch_size(root,time.monotonic()+30)
+            class Reparse:
+                st_dev=info.st_dev;st_ino=info.st_ino;st_mode=info.st_mode;st_file_attributes=0x400
+            def reparse(path):return Reparse() if path==p else original(path)
+            with patch.object(Path,"lstat",reparse):
+                with self.assertRaisesRegex(ValueError,"unsafe type"):guest.strict_scratch_size(root,time.monotonic()+30)
+
     def test_recipe_exact_and_flag_projection(self):
         p=Path(__file__).parent/"fresh_ffbuild_iconv_run_stage.sh.txt"
         data=p.read_bytes();image={**recipe.IMAGE_FIELDS,**{k:v for k,v in recipe.IMAGE_FLAG_SELECTION.items() if v is not None}}
