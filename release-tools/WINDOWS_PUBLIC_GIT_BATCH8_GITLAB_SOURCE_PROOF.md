@@ -1,0 +1,5 @@
+# Public Windows source projection: batch 8 GitLab
+
+A separate exact source-only proof of libudfread, librist and libssh using original recipe-declared GitLab HTTPS repositories, no alternate mirror or redirect. Official exact commit metadata and complete single-page nonrecursive root-tree metadata were independently checked; canonical Git root object SHA-1 reconstructed with canonical mode, raw names, OIDs and Git ordering. Actual hosted fetch must independently match exact commit and tree. No parent assembly, actual build membership or complete source distribution claim.
+
+Reuses bounded stock Git exporter, no source execution/build/install/publication. Exact branch-only hosted success requires all three projections and artifact upload; 14-minute overall, 4-minute per command, 25-minute job, 384 MiB per file/uncompressed tar, 60,000 members, 192 MiB artifact, 1 GiB sampled scratch, 3-day retention. All closure/relink/release flags false. Git export attributes can omit or transform bytes. Other sources outside this proof.
