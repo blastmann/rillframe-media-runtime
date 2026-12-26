@@ -1,0 +1,5 @@
+# Public Windows source projection: SourceForge independently pinned tree follow-up
+
+This separate strict follow-up uses the same two original SourceForge HTTPS repositories and exact commits as successful first-observation run 51908599176. In that run the exact fixed commits bound their observed tree, with no prior independent tree pin. Both artifacts were separately verified. This follow-up freezes those exact observed tree IDs and uses the existing strict stock-Git exporter, requires both exact commit and exact tree, no mirror or redirect, no first-observation code path. Prior raw tar hashes are retained in independent evidence for comparison, not inferred from tree identity.
+
+No source execution/build/install/publication. Exact branch-only hosted success requires both projections, complete receipt and artifact upload; 14-minute overall, 4-minute commands, 25-minute job, 384 MiB per file/uncompressed tar, 60,000 members, 192 MiB artifact, 1 GiB sampled scratch, 3-day retention. All closure/relink/release flags false. Git export attributes can omit or transform bytes; this is not a durable source distribution or actual build membership proof.
