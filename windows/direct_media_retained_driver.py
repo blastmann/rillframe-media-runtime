@@ -231,12 +231,17 @@ class GuestRunner(process.GuestRunner):
         self.check()
         return {"schema":"direct-retained-scratch-monitor-v1","mount_caps":MOUNT_CAPS,"aggregate_allocated_cap":sum(MOUNT_CAPS.values()),"peak_observed_allocated_bytes":self.peak_allocated_bytes,"live_samples":self.live_samples,"drained_commands":self.drained_commands,"quiescent_command_checks":self.quiescent_samples,"final_logical_bytes":logical,"continuous_logical_byte_bound_verified":False}
 
-def cargo_metadata(runner,requested,lock):
+def cargo_metadata(runner,requested,lock, *, whole_tool=None):
     if not requested:return {"status":"NOT_RUN","metadata_verified":False}
     cwd=Path("/work/producer/work/mpv/subrandr");cargo_home=Path("/work/cargo-home")
     need(read(cwd/"Cargo.lock",62600)==lock,"Cargo lock before metadata")
     # Fixed tool in the immutable image. No network, bootstrap or toolchain install.
     tool=Path("/usr/local/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo")
+    if whole_tool is not None:
+        # The fresh image selects its already present toolchain explicitly.
+        # Do not let this option reinterpret the older proof's fixed path.
+        need(isinstance(whole_tool,Path) and whole_tool.name=="cargo" and whole_tool.is_relative_to(Path("/opt/rustup/toolchains")),"whole concrete Cargo identity")
+        tool=whole_tool
     rustc=tool.with_name("rustc")
     # Invoke concrete toolchain executables, not rustup shims (which could
     # attempt toolchain installation). Missing fixed binaries refuse safely.

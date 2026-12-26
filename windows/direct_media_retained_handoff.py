@@ -49,8 +49,18 @@ class Retained:
     schema: str="direct-media-retained-v2"
 
 
-def expected_identity(env):
-    return review.identity(env)
+def expected_identity(env, *, whole=False):
+    if not whole:
+        return review.identity(env)
+    # Distinct current whole producer, never impersonate the old proof ref.
+    fields={"GITHUB_ACTIONS":"true","RUNNER_OS":"Linux","RUNNER_ENVIRONMENT":"github-hosted","GITHUB_REPOSITORY":review.REPO,
+            "GITHUB_REF":"refs/heads/main","GITHUB_EVENT_NAME":"workflow_dispatch",
+            "GITHUB_RUN_ATTEMPT":"1","RILLFRAME_FRESH_WHOLE_PREFIX":"true",
+            "GITHUB_WORKFLOW_REF":review.REPO+"/.github/workflows/windows-whole-fresh-prefix.yml@refs/heads/main"}
+    need(all(env.get(k)==v for k,v in fields.items()),"fixed whole retained identity")
+    head=env.get("GITHUB_SHA","");run=env.get("GITHUB_RUN_ID","");version=env.get("RILLFRAME_CANDIDATE_VERSION","")
+    need(manifest.COMMIT.fullmatch(head) and stage.RUN.fullmatch(run) and stage.VERSION.fullmatch(version),"fixed whole retained run")
+    return {"repository":review.REPO,"ref":"refs/heads/main","revision":head,"run_id":int(run),"run_attempt":1,"candidate_version":version}
 
 
 def _checkout(runner,cwd,ident):
@@ -58,14 +68,14 @@ def _checkout(runner,cwd,ident):
 
 
 @contextmanager
-def acquire_and_retain(cwd,temp,ident):
+def acquire_and_retain(cwd,temp,ident, *, whole=False):
     """Future hosted seam only. It is not invoked by any existing workflow.
 
     Holds all owned partition contexts through the caller's handoff. Existing
     Runner limits remain; earlier completed stages have a separate 768 MiB
     retained limit. This is sampled scratch supervision, not a hard disk quota.
     """
-    need(os.name=="posix" and ident==expected_identity(os.environ) and cwd==Path(os.environ["GITHUB_WORKSPACE"])==Path.cwd() and temp==Path(os.environ["RUNNER_TEMP"]),"fixed hosted retained intake")
+    need(os.name=="posix" and ident==expected_identity(os.environ,whole=whole) and cwd==Path(os.environ["GITHUB_WORKSPACE"])==Path.cwd() and temp==Path(os.environ["RUNNER_TEMP"]),"fixed hosted retained intake")
     stage.no_symlink_chain(cwd);stage.no_symlink_chain(temp)
     need(cwd!=temp and cwd not in temp.parents and temp not in cwd.parents,"retained scratch overlap")
     lock=None;roots=[];receipts=[]
@@ -89,11 +99,11 @@ def acquire_and_retain(cwd,temp,ident):
             need(sum(stage.size(x.parent) for x in roots)<=RETAINED_CAP,"retained completed stages cap")
         need(lock is not None and tuple(x["partition"] for x in receipts)==profile.PARTITIONS,"retained partition set")
         material=Retained(dict(ident),tuple(roots),tuple(receipts),sha(profile.canonical_plan(lock)))
-        verify_retained(material,ident)
+        verify_retained(material,ident,whole=whole)
         # The caller must perform the actual Docker inspection and hold all
         # roots read-only in the guest. Nothing is copied to public artifacts.
         yield material
-        verify_retained(material,ident)
+        verify_retained(material,ident,whole=whole)
 
 
 VENDOR_FIELDS={"crate_count","compressed_bytes","expanded_bytes","entry_count_observed",
@@ -139,7 +149,7 @@ def validate_vendor_receipt(receipt):
     return chunks
 
 
-def verify_retained(material, expected_ident):
+def verify_retained(material, expected_ident, *, whole=False):
     """Recapture exact retained material, not a trust in metadata alone."""
     need(isinstance(material,Retained) and material.schema=="direct-media-retained-v2" and len(material.roots)==len(profile.PARTITIONS)==len(material.partitions),"retained shape")
     need(tuple(r["partition"] for r in material.partitions)==profile.PARTITIONS,"retained partition order")
@@ -152,7 +162,7 @@ def verify_retained(material, expected_ident):
             validate_vendor_receipt(receipt)
     ident=material.identity;revision=ident.get("revision")
     need(type(ident) is dict and set(ident)=={"repository","ref","revision","run_id","run_attempt","candidate_version"} and type(expected_ident) is dict and set(expected_ident)==set(ident) and all(type(ident[k]) is type(expected_ident[k]) and ident[k]==expected_ident[k] for k in ident),"same-run retained identity required")
-    need(type(revision) is str and manifest.COMMIT.fullmatch(revision) and ident.get("repository")==review.REPO and ident.get("ref")==review.REF and type(ident.get("run_attempt")) is int and ident["run_attempt"]==1 and type(ident.get("run_id")) is int and stage.RUN.fullmatch(str(ident["run_id"])) and type(ident.get("candidate_version")) is str and stage.VERSION.fullmatch(ident["candidate_version"]),"retained identity")
+    need(type(revision) is str and manifest.COMMIT.fullmatch(revision) and ident.get("repository")==review.REPO and ident.get("ref")==("refs/heads/main" if whole else review.REF) and type(ident.get("run_attempt")) is int and ident["run_attempt"]==1 and type(ident.get("run_id")) is int and stage.RUN.fullmatch(str(ident["run_id"])) and type(ident.get("candidate_version")) is str and stage.VERSION.fullmatch(ident["candidate_version"]),"retained identity")
     roots=material.roots;need(len(set(str(x) for x in roots))==len(roots) and all(x.is_absolute() for x in roots),"retained root collision")
     for i,x in enumerate(roots):need(not any(x==y or x in y.parents or y in x.parents for y in roots[i+1:]),"retained roots overlap")
     result={};total=0
@@ -358,8 +368,8 @@ def materialize_wraps(root,receipt,mpv):
     return {"assets_sha256":sha(canonical(rows)),"cppwinrt_extracted":True,"mujs_cache_verified":True}
 
 
-def derive_adapter_from_retained(material,expected_ident):
-    verified,_=verify_retained(material,expected_ident)
+def derive_adapter_from_retained(material,expected_ident, *, whole=False):
+    verified,_=verify_retained(material,expected_ident,whole=whole)
     core=verified["core"][0];libs=verified["direct-libs"][0]
     inputs={adapter.PRODUCER:review.read_exact_owned(core/"recipes/build.sh",64*1024),
             adapter.VULKAN:review.read_exact_owned(core/"recipes/ffmpeg-vulkan-portability-subset.patch",64*1024)}
@@ -371,7 +381,7 @@ def derive_adapter_from_retained(material,expected_ident):
 GUEST_MATERIAL_CAP=2*1024*MIB
 
 
-def assemble_guest_material(material,ident,producer_tree,runner):
+def assemble_guest_material(material,ident,producer_tree,runner, *, whole=False):
     """Future guest-only preparation; no target execution or prefix claim.
 
     The external reviewed wrapper must enforce actual Docker bindings, quota,
@@ -384,8 +394,8 @@ def assemble_guest_material(material,ident,producer_tree,runner):
     need(type(producer_tree) is str and manifest.COMMIT.fullmatch(producer_tree),"trusted producer tree required")
     stage.no_symlink_chain(producer);stage.no_symlink_chain(derived_root)
     need(runner.run(index.LOCAL_GIT+["rev-parse","HEAD"],producer).strip().decode()==ident["revision"] and runner.run(index.LOCAL_GIT+["rev-parse","HEAD^{tree}"],producer).strip().decode()==producer_tree and not runner.run(index.LOCAL_GIT+["status","--porcelain","--untracked-files=no"],producer),"guest producer checkout differs")
-    verified,lock=verify_retained(material,ident)
-    output,adapter_receipt=derive_adapter_from_retained(material,ident)
+    verified,lock=verify_retained(material,ident,whole=whole)
+    output,adapter_receipt=derive_adapter_from_retained(material,ident,whole=whole)
     # Independent exact read-only adapter bytes, no arbitrary caller script.
     actual=set();directories=set()
     for parent,dirs,files in os.walk(derived_root,followlinks=False):
@@ -412,7 +422,7 @@ def assemble_guest_material(material,ident,producer_tree,runner):
     root,receipt,_=verified[profile.VENDOR_PARTITION];vendor_result=materialize_vendor(root,receipt,lock,vendor,runner.check)
     review.write_new(cargo_home/"config.toml",output["cargo-home/config.toml"])
     need(stage.size(work)+stage.size(vendor)+stage.size(cargo_home)<=GUEST_MATERIAL_CAP,"guest total material observed cap")
-    verify_retained(material,ident)
+    verify_retained(material,ident,whole=whole)
     need(runner.run(index.LOCAL_GIT+["rev-parse","HEAD"],producer).strip().decode()==ident["revision"] and runner.run(index.LOCAL_GIT+["rev-parse","HEAD^{tree}"],producer).strip().decode()==producer_tree and not runner.run(index.LOCAL_GIT+["status","--porcelain","--untracked-files=no"],producer),"guest producer checkout changed")
     return {"schema":"direct-media-guest-material-observation-v2","plan_sha256":material.plan_sha256,"producer_tree":producer_tree,"git":results,"wraps":wraps,"vendor":vendor_result,
             "adapter_receipt_sha256":sha(output["adapter-receipt.json"]),"actual_guest_material_observed":True,"actual_guest_binding_verified":False,
