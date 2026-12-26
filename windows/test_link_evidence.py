@@ -1,0 +1,240 @@
+"""Small synthetic input/recipe instrumentation tests. Never run Ninja or a compiler."""
+import importlib.util
+import json
+import sys
+from pathlib import Path
+import tempfile
+import unittest
+
+spec = importlib.util.spec_from_file_location("evidence", Path(__file__).with_name("link_evidence.py"))
+e = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(e)
+
+
+class ProducerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_instrument_exact_target_and_keep_rsp(self):
+        (self.root / "ci").mkdir()
+        meson = self.root / "meson.build"
+        meson.write_text("libmpv = library('mpv', sources,\n" + e.ORIGINAL_LINK +
+                         "\n                 build_by_default: true)\n")
+        script = self.root / "ci/build-mingw64-full.sh"
+        script.write_text(e.ORIGINAL_COMPILE)
+        e.prepare(self.root)
+        self.assertIn("libmpv-link.map", meson.read_text())
+        self.assertIn("ninja -C build -d keeprsp -v", script.read_text())
+        with self.assertRaises(ValueError):
+            e.prepare(self.root)
+
+    def test_original_target_mismatch(self):
+        (self.root / "ci").mkdir()
+        meson = self.root / "meson.build"
+        meson.write_text("unrelated = library('mpv', sources,\n" + e.ORIGINAL_LINK)
+        (self.root / "ci/build-mingw64-full.sh").write_text(e.ORIGINAL_COMPILE)
+        with self.assertRaisesRegex(ValueError, "pinned libmpv"):
+            e.prepare(self.root)
+
+    def test_extract_actual_link_and_log(self):
+        target = "cc -o libmpv-2.dll @link.rsp"
+        command = e.link_command("cc -o some.exe obj.o\n" + target + "\n")
+        self.assertEqual(command, target)
+        log = self.root / "verbose.log"
+        log.write_text("[1/2] cc -o some.exe obj.o\n[2/2] " + target + "\n")
+        e.verify_executed_command(log, command)
+        with self.assertRaisesRegex(ValueError, "not seen"):
+            e.verify_executed_command(log, command + " -lunknown")
+
+    def test_target_output_in_real_response(self):
+        (self.root / "mpv.rsp").write_text("-o libmpv-2.dll obj.o")
+        self.assertEqual(e.link_command("cc @mpv.rsp", self.root), "cc @mpv.rsp")
+        (self.root / "mpv.rsp").write_text("-o libmpv-2.dll @nested.rsp")
+        with self.assertRaisesRegex(ValueError, "Nested"):
+            e.link_command("cc @mpv.rsp", self.root)
+
+    def pointer_fixture(self):
+        linked=self.root/"linked.dll";linked.write_bytes(b"linked")
+        package=self.root/"runtime.dll";package.write_bytes(b"stripped")
+        evidence=self.root/"review";evidence.mkdir()
+        for name in e.BASE_MATERIALS:
+            (evidence/name).write_bytes(b"fixture")
+        (evidence/e.MAP_NAME).write_bytes(b"Archive member included to satisfy reference by file (symbol)\n"
+            b"liba.a(a.o)\nMemory Configuration\nLinker script and memory map\nLOAD file.o\n")
+        (evidence/"libmpv-link-command.txt").write_text(
+            f'cc -o libmpv-2.dll "-Wl,-Map={self.root.resolve()/e.MAP_NAME}"\n')
+        (evidence/"response-index.json").write_text("[]")
+        (evidence/"link-input-intake.json").write_text(json.dumps({
+            "gnu_map_selected_archive_members":[{"path":"liba.a","member":"a.o","status":"unresolved_outside_or_missing"}],
+            "gnu_map_load_records":[{"path":"file.o","status":"unresolved_outside_or_missing"}],
+            "actual_link_closure_verified":False,"component_source_notice_mapping_complete":False,
+            "unresolved_input_names":["liba.a","file.o"]}))
+        intake=evidence/"producer-link-intake.json"
+        pointer=self.root/"pointer.json"
+        record={"schema":"rillframe-windows-media-link-evidence-intake-v1",
+            "recipe_revision":"a"*40,"run_id":123,"run_attempt":1,
+            "linked_binary_sha256":e.digest(linked),"packaged_binary_sha256":e.digest(package),
+            "strip_reproduction_matches":True,"release_authorized":False,
+            "producer_receipt_shape_complete":False,"actual_link_closure_verified":False}
+        ptr={"schema":"rillframe-windows-media-link-intake-pointer-v1",
+            "recipe_revision":"a"*40,"run_id":123,"run_attempt":1,
+            "linked_binary_sha256":e.digest(linked),"runtime_binary_sha256":e.digest(package),
+            "review_artifact_name":"rillframe-media-windows-link-evidence-"+"a"*40,
+            "release_authorized":False}
+        def rewrite():
+            record["materials"]=[{"path":x.name,"sha256":e.digest(x),"bytes":x.stat().st_size}
+                for x in sorted(evidence.iterdir()) if x!=intake]
+            intake.write_text(json.dumps(record))
+            ptr["producer_link_intake_sha256"]=e.digest(intake)
+            pointer.write_text(json.dumps(ptr))
+        rewrite()
+        return linked,package,evidence,pointer,record,ptr,rewrite
+
+    def test_pointer_blocks_changed_candidate_or_review_material(self):
+        linked,package,evidence,pointer,_,_,_=self.pointer_fixture()
+        e.verify_pointer(linked,package,evidence,pointer)
+        linked.write_bytes(b"rebuilt")
+        with self.assertRaisesRegex(ValueError,"candidate changed"):
+            e.verify_pointer(linked,package,evidence,pointer)
+        linked.write_bytes(b"linked");package.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError,"candidate changed"):
+            e.verify_pointer(linked,package,evidence,pointer)
+        package.write_bytes(b"stripped")
+        (evidence/e.MAP_NAME).write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError,"material changed"):
+            e.verify_pointer(linked,package,evidence,pointer)
+
+    def test_pointer_rejects_self_consistent_missing_material(self):
+        linked,package,evidence,pointer,_,_,rewrite=self.pointer_fixture()
+        for name in sorted(e.BASE_MATERIALS):
+            with self.subTest(name=name):
+                path=evidence/name;data=path.read_bytes();path.unlink();rewrite()
+                with self.assertRaisesRegex(ValueError,"Missing mandatory"):
+                    e.verify_pointer(linked,package,evidence,pointer)
+                path.write_bytes(data);rewrite()
+
+    def test_pointer_rejects_schema_and_flags(self):
+        linked,package,evidence,pointer,record,ptr,rewrite=self.pointer_fixture()
+        ptr["review_artifact_name"]="other";rewrite()
+        with self.assertRaisesRegex(ValueError,"pointer mismatch"):
+            e.verify_pointer(linked,package,evidence,pointer)
+        ptr["review_artifact_name"]="rillframe-media-windows-link-evidence-"+"a"*40
+        for flag in ("actual_link_closure_verified","producer_receipt_shape_complete","release_authorized"):
+            with self.subTest(flag=flag):
+                record[flag]=True;rewrite()
+                with self.assertRaisesRegex(ValueError,"candidate changed"):
+                    e.verify_pointer(linked,package,evidence,pointer)
+                record[flag]=False
+        ptr["run_id"]=0;record["run_id"]=0;rewrite()
+        with self.assertRaisesRegex(ValueError,"pointer mismatch"):
+            e.verify_pointer(linked,package,evidence,pointer)
+
+    def test_pointer_response_evidence_cannot_be_omitted(self):
+        linked,package,evidence,pointer,_,_,rewrite=self.pointer_fixture()
+        (evidence/"libmpv-link-command.txt").write_text(
+            f'cc -o libmpv-2.dll "-Wl,-Map={self.root.resolve()/e.MAP_NAME}" @missing.rsp\n')
+        rewrite()
+        with self.assertRaisesRegex(ValueError,"response evidence"):
+            e.verify_pointer(linked,package,evidence,pointer)
+
+    def test_pointer_accepts_complete_response_index(self):
+        linked,package,evidence,pointer,_,_,rewrite=self.pointer_fixture()
+        (evidence/"libmpv-link-command.txt").write_text("cc @link.rsp\n")
+        rsp=evidence/"response-000.rsp"
+        rsp.write_text(f'-o libmpv-2.dll "-Wl,-Map={self.root.resolve()/e.MAP_NAME}"')
+        idx=evidence/"response-index.json"
+        idx.write_text(json.dumps([{"argument_path":"link.rsp","evidence_path":rsp.name,
+                                    "sha256":e.digest(rsp)}]))
+        rewrite();e.verify_pointer(linked,package,evidence,pointer)
+        rsp.unlink();rewrite()
+        with self.assertRaisesRegex(ValueError,"retained response"):
+            e.verify_pointer(linked,package,evidence,pointer)
+
+    def test_pointer_unresolved_input_cannot_be_silently_omitted(self):
+        linked,package,evidence,pointer,_,_,rewrite=self.pointer_fixture()
+        path=evidence/"link-input-intake.json";record=json.loads(path.read_text())
+        record["unresolved_input_names"]=[];path.write_text(json.dumps(record));rewrite()
+        with self.assertRaisesRegex(ValueError,"Unresolved linker inputs"):
+            e.verify_pointer(linked,package,evidence,pointer)
+
+    def test_pointer_rejects_resolved_input_without_hash(self):
+        linked,package,evidence,pointer,_,_,rewrite=self.pointer_fixture()
+        path=evidence/"link-input-intake.json";record=json.loads(path.read_text())
+        record["gnu_map_load_records"]=[{"path":"file.o","resolved_path":"file.o","bytes":1}]
+        record["unresolved_input_names"]=["liba.a"]
+        path.write_text(json.dumps(record));rewrite()
+        with self.assertRaisesRegex(ValueError,"resolved map input identity"):
+            e.verify_pointer(linked,package,evidence,pointer)
+
+    def test_bounded_tool_stdout(self):
+        self.assertEqual(e.bounded_command([sys.executable,"-c","print('ok')"],timeout=10,limit=16).strip(),b"ok")
+        with self.assertRaisesRegex(ValueError,"output exceeds"):
+            e.bounded_command([sys.executable,"-c","print('x'*10000)"],timeout=10,limit=32)
+
+    def test_duplicate_link_commands_fail(self):
+        with self.assertRaisesRegex(ValueError, "Expected one"):
+            e.link_command("cc -o libmpv-2.dll a.o\ncc -o libmpv-2.dll b.o")
+
+    def test_response_paths_and_escape(self):
+        p = self.root / "link.rsp"
+        p.write_text("a.o -Wl,-Map=fixture.map")
+        self.assertEqual(e.response_paths("cc -o libmpv-2.dll @link.rsp", self.root), [p.resolve()])
+        for command in ("cc @../escape.rsp", "cc @missing.rsp", "cc -Wl,@nested.rsp"):
+            with self.subTest(command=command):
+                with self.assertRaises(ValueError):
+                    e.response_paths(command, self.root)
+
+    def test_map_member_and_load_sections(self):
+        data = b"""Archive member included to satisfy reference by file (symbol)
+
+/opt/ffbuild/lib/liba.a(a.o)
+                            mpv.o (sample)
+subprojects/libmujs.a(js.o) mpv.o (js)
+
+Discarded input sections
+/opt/ffbuild/lib/libghost.a(other.o)
+Memory Configuration
+Linker script and memory map
+LOAD mpv.o
+LOAD /opt/ffbuild/lib/liba.a
+"""
+        members, loads = e.parse_map(data)
+        self.assertEqual(members, [("/opt/ffbuild/lib/liba.a", "a.o"),
+                                   ("subprojects/libmujs.a", "js.o")])
+        self.assertEqual(loads, ["/opt/ffbuild/lib/liba.a", "mpv.o"])
+        self.assertNotIn(("libghost.a", "other.o"), members)
+
+    def test_missing_or_empty_map_header(self):
+        for data in (b"not a real map", b"Archive member included to satisfy reference by file (symbol)\n"
+                     b"Linker script and memory map\nLOAD file.o\n"):
+            with self.subTest(data=data):
+                with self.assertRaisesRegex(ValueError, "Unrecognized"):
+                    e.parse_map(data)
+
+    def test_recipe_capture_before_test_and_verify_before_checksums(self):
+        repo = Path(__file__).parent.parent
+        recipe = (repo / "build.sh").read_text()
+        self.assertLess(recipe.index("link_evidence.py\" collect"),
+                        recipe.index("meson test -C build"))
+        self.assertLess(recipe.index("meson test -C build"),
+                        recipe.index("link_evidence.py\" verify-pointer"))
+        self.assertLess(recipe.index("link_evidence.py\" verify-pointer"),
+                        recipe.index("sha256sum -c SHA256SUMS"))
+        workflow = (repo / ".github/workflows/windows.yml").read_text()
+        self.assertIn("on:\n  workflow_dispatch:\n", workflow)
+        self.assertNotIn("  push:", workflow)
+        self.assertNotIn("  pull_request:", workflow)
+        self.assertLess(workflow.index("path: review-evidence/"), workflow.index("path: out/"))
+
+    def test_unresolved_input_not_closure(self):
+        result = e.capture_inputs([("/unavailable/lib.a", "obj.o")],
+                                  ["/other/missing.o"], self.root, self.root, "not-called")
+        self.assertEqual(len(result["unresolved_input_names"]), 2)
+        self.assertFalse(result["actual_link_closure_verified"])
+        self.assertFalse(result["component_source_notice_mapping_complete"])
+
+
+if __name__ == "__main__":
+    unittest.main()

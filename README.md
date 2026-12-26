@@ -39,6 +39,70 @@ For a local build on Linux, run the same image listed in the workflow with a cle
 
 Build artifacts are for evaluation. Before redistribution review the entire linked dependency set including prebuilt libraries in the container, corresponding sources and relinking requirements. The workflow can optionally publish an evaluation pre-release; it does not sign binaries.
 
+### Separate Windows producer link evidence
+
+The Windows recipe instruments only the pinned upstream libmpv Meson target
+with a GNU linker map/cross-reference option. The checked-in recipe refuses
+an unexpected upstream target/compile step; Ninja retains response-file
+bytes and logs actual verbose commands. The producer captures the single
+libmpv target link command only if seen in the actual build log, the exact
+response-file bytes, raw linker map, parsed selected archive-member and LOAD
+records, archive/input-file hashes, unrecognized/ambiguous input rows, the
+unstripped DLL hash and final stripped DLL hash. It independently repeats
+the exact strip executable on the unstripped DLL and requires matching
+packaged bytes. Capture precedes Meson tests; the post-test gate rejects any
+change to linked or packaged binary or captured evidence before uploading.
+The pointer gate requires the exact intake schema and canonical artifact
+name/recipe/run identity, all required link and configuration files, the exact
+retained response index, raw-map-to-input row agreement, and explicit
+unresolved input records. A self-consistent smaller material list is blocked.
+Ninja query, archiver listing, tool version and PE dump outputs are bounded
+before buffering; these are controlled, pinned producer tools, not a general
+parser for untrusted executables. It also retains PE header evidence, generated MPV/FFmpeg
+configuration, Meson target/dependency/build options, cross configuration,
+and relevant toolchain executable identities. The verbose build log is
+not uploaded wholesale.
+
+The runtime archive contains build/link-evidence-identity.json, which
+binds the exact runtime DLL and recipe to the independent
+rillframe-media-windows-link-evidence-<revision> artifact using the
+SHA-256 of producer-link-intake.json. Verify every listed evidence
+material digest before relying on it. The separate artifact does not
+silently add link maps, object files or other large review material to the
+runtime ZIP. Retain the actual evidence independently of Actions' 14-day
+retention. The workflow remains manual workflow_dispatch only: push and PR
+cannot trigger it. For a proof-only run leave `publish_release` false;
+review branches cannot publish, and uploading Actions artifacts is not publishing
+a release. Existing explicitly requested main-branch evaluation releases and the
+separate promotion workflow remain distinct.
+A local build has no authenticated Actions run identity; its
+intake records null for run ID and attempt.
+
+This is **producer intake only**, not the final distribution receipt.
+GNU map parsing records selected archive member names and exact archive
+bytes, flagging absent/duplicate names; it does not hash every individual
+member or establish that a member appears in the final DLL's retained
+sections. LOAD records and PE headers cannot resolve runtime dynamic
+loading. Review the raw map, complete output/member selections, toolchain
+runtime versus platform-import objects and additional dynamic loader
+paths independently. The main build's FFbuild prebuilt dependencies,
+Windows metadata and Rust/static dependency sources, notices, modifications,
+object/relink materials and a real reproducibility/relink test remain to
+be gathered and reviewed. Do not infer license or source completeness from
+component names or container image digest.
+
+After the producer run, obtain the actual uploaded runtime archive
+digest and artifact ID from the verified release workflow. They cannot be
+known or honestly embedded in the archive before upload. A separate reviewed
+producer receipt can then bind those identities to the final link map,
+commands/response files, link/member inventory, PE import inventory, dynamic
+load inventory, toolchain environment, component source/notice manifest,
+build/relink manifest and reproducibility material, with every actual link
+input classified and mapped to its exact component. This intake deliberately
+sets producer_receipt_shape_complete, actual_link_closure_verified and
+release_authorized to false. It does not claim that any new candidate has
+been built, legally reviewed or released.
+
 ## Versioned evaluation archives
 
 Both workflows retain their existing 14-day Actions artifacts. To additionally
