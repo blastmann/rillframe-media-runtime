@@ -117,13 +117,27 @@ def copied_source(staged,m,work):
     need(observed==expected,"complete copied libpng source/recipe/tool mismatch")
     return root,{"sha256":sha(observed),"entries":len(selected_entries(m)),"complete_copy_verified":True}
 
+def generator_version(raw,name):
+    need(name in TOOL_NAMES,"unknown generator tool")
+    error="generator version "+name
+    need(type(raw) is bytes and 0<len(raw)<=64*1024,error)
+    # Perl --version begins with a blank line. The already-proven iconv
+    # inventory selects the first nonempty line too. Preserve strict
+    # printable ASCII and length; do not silently skip invalid content.
+    try:text=raw.decode("utf-8","strict")
+    except UnicodeError:raise ValueError(error) from None
+    version=next((line.removesuffix("\r").strip(" \t") for line in text.split("\n")
+                  if line.removesuffix("\r").strip(" \t")),"")
+    need(target_recipe.bounded_text(version,512),error)
+    return version
+
+
 def tools(r,source):
     values=[]
     for n in TOOL_NAMES:
         p=Path(shutil.which(n,path=r.env["PATH"]) or "/nonexistent").resolve(strict=True)
         need(p.is_file() and os.access(p,os.X_OK) and str(p).startswith(("/usr/bin/","/bin/","/usr/local/bin/","/opt/ct-ng/bin/")),"missing or invalid generator tool")
-        version=r.run([str(p),"--version"],source,cap=64*1024).decode("utf-8","strict").splitlines()[0]
-        need(target_recipe.bounded_text(version,512),"generator version")
+        version=generator_version(r.run([str(p),"--version"],source,cap=64*1024),n)
         values.append({"name":n,"path":str(p),"sha256":stage.sha_file(p),"version":version})
     return values
 
@@ -213,6 +227,7 @@ REASONS={"dependency prefix identity":"dependency_identity","dependency intake w
          "probe selected component members absent":"probe_member_missing","probe selected member absent or ambiguous in raw archive":"probe_member_raw_mismatch",
          "probe input archive bytes mismatch":"probe_input_bytes_mismatch","probe input archive bytes changed":"probe_input_bytes_changed","probe target PE format":"probe_pe",
          "zlib dependency prefix changed":"dependency_changed","immutable source stage changed":"source_changed"}
+REASONS.update({"generator version "+name:"generator_version_"+name.replace("-","_") for name in TOOL_NAMES})
 current_phase="preflight"
 def phase(value):
     global current_phase

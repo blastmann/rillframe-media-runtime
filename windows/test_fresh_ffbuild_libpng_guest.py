@@ -68,6 +68,16 @@ class GuestContract(unittest.TestCase):
         self.assertEqual(G.recipe_step(b"+ ./autogen.sh"+bytes([10])+b"+ ./configure --secret"+bytes([10])),"CONFIGURE")
         self.assertEqual(G.recipe_step(b"+ make -j2"+bytes([10])+b"+ make install DESTDIR=/private"+bytes([10])),"INSTALL")
         self.assertEqual(G.recipe_step(b"arbitrary secret path"),"NOT_OBSERVED")
+    def test_generator_version_perl_blank_first_line_and_strict_bounds(self):
+        raw=b"\nThis is perl 5, version 42, subversion 3 (v5.42.3) built for x86_64-linux-gnu-thread-multi\n\nCopyright\n"
+        self.assertEqual(raw.decode().splitlines()[0],"")  # old gate RED
+        self.assertTrue(G.generator_version(raw,"perl").startswith("This is perl 5"))
+        self.assertEqual(G.generator_version(b"GNU Make 4.4.1\n","make"),"GNU Make 4.4.1")
+        for bad in (b"",b"\n \t\r\n",b"\n\x01bad\n",b"\n\xff",b"\n"+b"x"*513):
+            with self.assertRaisesRegex(ValueError,"generator version perl") as cm:G.generator_version(bad,"perl")
+            self.assertEqual(G.reason(cm.exception),"generator_version_perl")
+        with self.assertRaises(ValueError):G.generator_version(raw,"unreviewed")
+
     def test_exact_recipe_pin(self):
         p=Path(__file__).parent/"libpng_ffbuild_recipe.sh"
         self.assertEqual(G.sha(p.read_bytes()),G.RECIPE_SHA)
