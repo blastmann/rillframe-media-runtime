@@ -35,12 +35,40 @@ but direct build object/third-party source correspondence, generated
 sources, base/overlay source, toolchain and actual link replay remain
 unresolved. A successful locator must not turn any release/source/license/
 rights/relink authorization or completeness flag true. This returns a
-bounded local index only; no new workflow, automatic invocation, upload,
+bounded local index only; no new workflow, default invocation, upload,
 native build, public artifact or release permission is added. The index
-requires a separately reviewed caller with actual instrumented run evidence;
+now has the opt-in observed offline caller with actual instrumented run evidence;
 unavailable/unsupported actual graph or source input is NOT_RUN, not a pass.
 
 Limits: 48 GiB aggregate expanded tar data, 500,000 entries, 20,000
 candidate notice names, 2 MiB per notice or GNU/PAX extension and 32 MiB
 index metadata, with streaming pathname and notice metadata limits, plus per-selection output budget. The xz decoder processes only trusted runner-produced exact staged archives (not arbitrary untrusted input). Unknown archive formats/escaping paths, changed bytes,
 incomplete stage identities or mismatched link counts fail closed.
+
+## Actual opt-in host call
+
+When both existing offline-local and stage-observer workflow flags are
+explicitly selected, the fixed existing local callback loads the observer
+plan, context, copied stage receipts, collection and resolution from the
+verified graph stage. It re-collects the exact receipt bytes and recomputes
+the observed resolution from material/prefix receipts, requiring equality
+before calling the index. It rechecks all three retained stages through the
+index helper. No new build, Docker run, extraction or network request occurs.
+
+The canonical raw index is written exclusively to the existing job-owned
+scratch directory beside (not inside) the frozen handoff, at
+source-notice-index.json. The extra file is limited to 32 MiB and counts
+against the same 24 GiB aggregate handoff cap; no archive is recopied for
+the index. A disk free-space fence requires 64 MiB before indexing.
+After writing, the exact index and observed receipt members are rehashed
+and the stage receipt identities are compared again. The scratch owner
+removes all raw bytes on exit.
+
+Only a <=128 KiB count/hash/status summary is returned inside the existing
+metadata-only local review. It contains per-stage ordinal counts, link
+selector and unresolved counts, source-archive/notice counts and all
+negative proof flags. It does not include source, notice text, member
+paths, raw maps or archives. Default and non-observed offline invocations
+do not run the index. No new workflow flag, release authorization or raw
+upload is introduced. The actual instrumented hosted run remains NOT_RUN
+until executed; historical uninstrumented work is not reclassified.
