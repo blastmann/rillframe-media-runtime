@@ -1,6 +1,7 @@
 """Same-run fresh component input staging; no build, reuse or release claims."""
 from __future__ import annotations
 import hashlib
+import errno
 import gzip
 import tarfile
 import io
@@ -151,15 +152,26 @@ HEX = re.compile(rb"[0-9a-f]{40}")
 # enter Actions logs. A network retry is a new request to the same pinned
 # endpoint, not an alternate source or a reuse of prior artifact data.
 PHASE="identity"
+COMMAND_STEP=None
 SOURCE_ROLE=None
 RETRY_COUNT=0
 TRANSIENT_HTTP=(502,503,504)
 class TransientGitFetch(ValueError): pass
 class TransientHead(ValueError): pass
 
+COMMAND_STEPS=("preflight","open_io","spawn","monitor","postflight","reap","read_output")
+
+
+def command_step(value):
+    global COMMAND_STEP
+    need(value is None or value in COMMAND_STEPS,"unknown command diagnostic step")
+    COMMAND_STEP=value
+
+
 def phase(value):
     global PHASE
     PHASE=value
+    command_step(None)
 
 def diagnostic_reason(exc):
     if isinstance(exc,TransientGitFetch):return "git_transient_exhausted"
@@ -176,7 +188,18 @@ def diagnostic_reason(exc):
         return known.get(exc.args[0] if len(exc.args)==1 and type(exc.args[0]) is str else None,"validation_refused")
     if isinstance(exc,(TimeoutError,ConnectionResetError)):return "network_timeout_or_reset"
     if isinstance(exc,urllib.error.URLError):return "network_refused"
-    if isinstance(exc,OSError):return "io_refused"
+    if isinstance(exc,OSError):
+        # Never emit exception text, filename, argv, errno string or stderr.
+        # Only stable fixed categories, including platform-optional errno keys.
+        groups=(("io_no_space",("ENOSPC",)),("io_quota",("EDQUOT",)),
+                ("io_path_exists",("EEXIST",)),("io_path_missing",("ENOENT",)),
+                ("io_permission",("EACCES","EPERM")),("io_readonly",("EROFS",)),
+                ("io_descriptor_limit",("EMFILE","ENFILE")),("io_resource_limit",("ENOMEM","EAGAIN")),
+                ("io_path_type",("ENOTDIR","EISDIR","ELOOP")),("io_device",("EIO",)),
+                ("io_stale",("ESTALE",)),("io_process_gone",("ESRCH",)),("io_pipe",("EPIPE",)))
+        for code,names in groups:
+            if any(hasattr(errno,name) and exc.errno==getattr(errno,name) for name in names):return code
+        return "io_refused"
     return "other_refused"
 
 def git_transient(stderr, url):
@@ -233,13 +256,17 @@ class Runner:
         need(time.monotonic()<self.deadline, "proof deadline")
         need(size(self.scratch)+size(self.output)<=SCRATCH_CAP, "sampled scratch cap")
     def run(self, argv, cwd, *, stdin=None, target=None, cap=META_CAP, fetch_url=None):
+        command_step("preflight")
         self.check()
         log=self.scratch/"cmd.stdout"; err=self.scratch/"cmd.stderr"; out=target or log
         if stdin is not None:
             need(stdin.is_file() and not stdin.is_symlink(), "invalid controlled command input")
+        command_step("open_io")
         with out.open("wb") as stdout, err.open("wb") as stderr, (stdin.open("rb") if stdin else open(os.devnull,"rb")) as inp:
+            command_step("spawn")
             p=subprocess.Popen(argv,cwd=cwd,env=self.env,stdin=inp,stdout=stdout,stderr=stderr,start_new_session=True,preexec_fn=limits)
             try:
+                command_step("monitor")
                 until=min(self.deadline,time.monotonic()+240)
                 while p.poll() is None:
                     need(time.monotonic()<until,"command deadline")
@@ -250,12 +277,20 @@ class Runner:
                         and git_transient(err.read_bytes(),fetch_url)):
                     raise TransientGitFetch("transient exact Git transport")
                 need(p.returncode==0,"bounded command failed")
+                command_step("postflight")
                 self.check()
             finally:
+                previous_step=COMMAND_STEP
+                command_step("reap")
                 try: os.killpg(p.pid,signal.SIGKILL)
                 except ProcessLookupError: pass
                 p.wait()
-        return None if target else log.read_bytes()
+                # Preserve original failure location when owned cleanup succeeds.
+                command_step(previous_step)
+        command_step("read_output")
+        result=None if target else log.read_bytes()
+        command_step(None)
+        return result
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
@@ -450,8 +485,9 @@ def fresh_fetch(r,name,canonical,commit):
         # Never reuse a half-fetched repository. Both are owned by the same
         # TemporaryDirectory and count against the existing scratch cap.
         repo=r.scratch/(name if not attempt else name+"-retry")
-        phase("git_init")
+        phase("git_init_directory")
         repo.mkdir()
+        phase("git_init_command")
         r.run(GIT+["init","--bare","."],repo)
         phase("git_fetch")
         try:
@@ -690,12 +726,15 @@ def main():
     print(manifest.canonical_json({"status":result["status"],"stage_manifest_sha256":result["stage_manifest_sha256"],"candidate_version":result["candidate_version"]}).decode().strip())
 
 
+def failure_record(exc):
+    return {"schema":"fresh-source-stage-failure-v2","status":"FAILED_NO_ACCEPTANCE",
+            "phase":PHASE,"command_step":COMMAND_STEP,"source_role":SOURCE_ROLE,"reason":diagnostic_reason(exc),
+            "network_retry_count":RETRY_COUNT,"source_stage_accepted":False,"release_authorized":False}
+
+
 if __name__=="__main__":
     try:main()
     except Exception as exc:
         import sys
-        print(json.dumps({"schema":"fresh-source-stage-failure-v1","status":"FAILED_NO_ACCEPTANCE",
-                          "phase":PHASE,"source_role":SOURCE_ROLE,"reason":diagnostic_reason(exc),
-                          "network_retry_count":RETRY_COUNT,"source_stage_accepted":False,
-                          "release_authorized":False},sort_keys=True),file=sys.stderr,flush=True)
+        print(json.dumps(failure_record(exc),sort_keys=True),file=sys.stderr,flush=True)
         raise SystemExit("fresh_source_stage_refused")
