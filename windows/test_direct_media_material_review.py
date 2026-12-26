@@ -125,4 +125,50 @@ class MaterialReview(unittest.TestCase):
             self.assertEqual(list((failure/"rillframe-direct-media-material-review").iterdir()),[])
 
 
+    def test_vendor_refusal_fixed_category_and_no_raw_error(self):
+        import json, urllib.error
+        package={"name":"public-crate","version":"1.2.3","sha256":"a"*64,"url":"https://secret.invalid/private"}
+        secret="C:/private/path TOKEN=never-log"
+        reasons=((ValueError("direct material HTTP status"),"http_status_refused"),
+                 (ValueError("direct material redirect refused"),"redirect_refused"),
+                 (ValueError("direct material content length cap"),"compressed_cap"),
+                 (ValueError("tar expanded cap"),"expanded_cap"),
+                 (ValueError("unsupported tar entry"),"archive_entry_type"),
+                 (ValueError("tar member mode"),"archive_mode"),
+                 (ValueError("archive root differs"),"archive_root"),
+                 (ValueError("GNU long name header differs"),"archive_longname"),
+                 (ValueError("subrandr lock schema differs"),"lock_schema"),
+                 (ValueError("material file identity"),"physical_identity_mismatch"),
+                 (urllib.error.URLError(secret),"network_refused"),
+                 (OSError(secret),"physical_io_refused"),
+                 (ValueError(secret),"validation_refused"))
+        for exc,expected in reasons:
+            record=review.vendor_failure_record("archive_inventory",2,package,1,10,20,3,exc)
+            self.assertEqual(record["reason"],expected)
+            self.assertEqual(record["package"],{"ordinal":2,"name":"public-crate","version":"1.2.3","sha256":"a"*64})
+            raw=json.dumps(record);self.assertNotIn(secret,raw);self.assertNotIn("secret.invalid",raw)
+        invalid=review.vendor_failure_record("private-phase",2,dict(package,name=secret),-1,"secret",3,4,ValueError(secret))
+        self.assertIsNone(invalid["package"]);self.assertIsNone(invalid["completed_crates"]);self.assertIsNone(invalid["compressed_bytes"]);self.assertEqual(invalid["phase"],"unknown")
+
+    def test_vendor_actual_second_archive_refusal_records_exact_progress(self):
+        import time
+        first=archive([("first-1.0.0/file","file",b"x")]);second=archive([("second-1.0.0/link","link",b"")]);blobs=(first,second)
+        names=("first","second")
+        crates=[{"name":n,"version":"1.0.0","sha256":hashlib.sha256(b).hexdigest(),"url":"https://static.crates.io/crates/"+n} for n,b in zip(names,blobs)]
+        class Runner:
+            deadline=time.monotonic()+20
+            def check(self):pass
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);(root/"sources").mkdir();(root/"recipes").mkdir()
+            def receive(url,dest,cap,digest,check):
+                raw=blobs[0] if url.endswith("first") else blobs[1];dest.write_bytes(raw);return len(raw)
+            with patch.object(profile,"material_plan",return_value={"partitions":[{"name":profile.VENDOR_PARTITION,"crates":crates}]}),patch.object(review,"setup_stage",return_value=root),patch.object(review,"download",side_effect=receive):
+                with self.assertRaises(review.VendorRefused) as raised:
+                    review.vendor_partition(Runner(),root,"a"*40,b"lock")
+            record=raised.exception.record;self.assertEqual(record["phase"],"archive_inventory");self.assertEqual(record["reason"],"archive_entry_type")
+            self.assertEqual(record["package"]["ordinal"],2);self.assertEqual(record["package"]["name"],"second");self.assertEqual(record["package"]["sha256"],crates[1]["sha256"])
+            self.assertEqual(record["completed_crates"],1);self.assertEqual(record["compressed_bytes"],len(first)+len(second));self.assertEqual(record["entry_count"],1)
+            self.assertEqual(str(raised.exception),"direct material vendor refused")
+
+
 if __name__=="__main__":unittest.main()
