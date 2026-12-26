@@ -367,5 +367,18 @@ import library SHA and bytes, exact two Rust rlib and aggregate staticlib bytes,
 and exact linked fixture executable bytes across the two scratch roots.
 A tiny fixture pass remains only a narrow proof, not approval for production
 adapter, libsubrandr, media distribution or release. The workflow only runs on
-the exact public proof branch `proof/gnu-dlltool-micro-20261226`; all outputs
+the exact public proof branch `proof/gnu-dlltool-micro-20261226-wine-control`; all outputs
 uploaded are bounded text metadata, never fixture binaries or runtime archives.
+
+The initial GNU fixture run 51898711703 compiled and linked its unchanged
+baseline: both fixture DLL imports, distinct addressed map labels and archive
+candidate checks passed. Wine aborted on fresh-prefix startup (`free(): invalid
+pointer`) before a runtime marker. The stable adapter trials were not reached.
+The bounded control retry uses the same ephemeral container settings as the
+successful media proofs 51891779357, 51893549071 and 51896235877 (their Docker
+job logs explicitly set `WINEPREFIX=/tmp/wine`; each launched MPV in Wine).
+Suppress core dumps, unset fixture TMPDIR only for the Wine child and retain
+normal Wine diagnostics. First compile/execute an ordinary C console control
+with no raw-dylib imports in the same prefix; require exit success and exact
+positive marker before the unchanged GNU baseline. A failed control or
+baseline stops all later trials. No Wine installation or user prefix changes.

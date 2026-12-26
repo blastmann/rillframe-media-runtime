@@ -2,6 +2,7 @@
 # Standalone GNU descriptor-label fixture; no production build or install.
 set -euo pipefail
 ulimit -f 131072
+ulimit -c 0 # no core dumps in the proof runner
 root=$(cd "$(dirname "$0")/../.." && pwd)
 src="$root/windows/llvm-dlltool-proof" # reuse unchanged tiny C/Rust fixtures
 own="$root/windows/gnu-dlltool-proof"
@@ -10,7 +11,9 @@ mkdir "$out"
 trap 'rc=$?; printf "FAIL: GNU fixture incomplete (exit=%s)\n" "$rc" >> "$out/status.txt"; exit "$rc"' ERR
 block() { echo "BLOCKED: $*" | tee -a "$out/status.txt" >&2; exit 1; }
 [[ ${FFBUILD_TOOLCHAIN:-} == x86_64-w64-mingw32 && ${VARIANT:-} == lgpl* ]] || block 'wrong pinned image environment'
-export SOURCE_DATE_EPOCH=1796309951 TZ=UTC LC_ALL=C WINEDEBUG=-all
+export SOURCE_DATE_EPOCH=1796309951 TZ=UTC LC_ALL=C
+# Same container-local prefix as the successful full producer Wine checks.
+[[ ${WINEPREFIX:-} == /tmp/wine ]] || block 'unexpected Wine prefix (expected producer /tmp/wine)'
 for tool in rustup wine python3 timeout sha256sum cmp; do command -v "$tool" >/dev/null || block "existing tool absent: $tool"; done
 gnu=$(command -v "${FFBUILD_CROSS_PREFIX}dlltool")
 [[ "$gnu" == /opt/ct-ng/bin/x86_64-w64-mingw32-dlltool ]] || block 'unexpected GNU dlltool path'
@@ -32,10 +35,15 @@ cleanup() {
     rm -rf -- "$work"
 }
 trap cleanup EXIT
-export TMPDIR="$work/tmp" WINEPREFIX="$work/wine-prefix" RF_GNU_PROBE_WORK="$work"
+export TMPDIR="$work/tmp" RF_GNU_PROBE_WORK="$work"
 mkdir "$TMPDIR"
 wrapper="$work/fixture-gnu-adapter.py"
 cp "$own/adapter.py" "$wrapper"; chmod 700 "$wrapper"; sha256sum "$wrapper" >> "$out/tools.txt"
+# Establish the runtime environment independently of any raw-dylib import.
+# Only Wine children lose the fixture TMPDIR. Do not suppress Wine diagnostics.
+"$cc" -o "$work/control.exe" "$own/control.c"
+(cd "$work" && env -u TMPDIR -u WINEDEBUG timeout 120s wine ./control.exe) > "$out/wine-control.txt" 2>&1 || block 'ordinary C Wine control failed; no GNU baseline or stable trials'
+tr -d '\r' < "$out/wine-control.txt" | grep -Fxq RILLFRAME_WINE_CONTROL_PASS || block 'ordinary C Wine control marker missing; no GNU baseline or stable trials'
 "$cc" -shared -o "$work/fixture.dll" "$src/fixture.c"
 for trial_name in baseline stable-one stable-two; do
     trial="$work/$trial_name"
@@ -64,7 +72,7 @@ for trial_name in baseline stable-one stable-two; do
     python3 -B "$src/check.py" imports "$out/$trial_name-pe.txt"
     python3 -B "$own/check.py" labels "$RF_GNU_PROBE_LOG" "$trial_name" "$trial/raw-link.map"
     python3 -B "$src/check.py" archive "$trial/raw-link.map" "$trial/aggregate/libprobe.a" "$ar" "$out/$trial_name-archive.json"
-    (cd "$work" && timeout 120s wine "./$trial_name/raw.exe") > "$out/$trial_name-wine.txt" 2>&1 || block "Rust runtime failed: $trial_name"
+    (cd "$work" && env -u TMPDIR -u WINEDEBUG timeout 120s wine "./$trial_name/raw.exe") > "$out/$trial_name-wine.txt" 2>&1 || block "Rust runtime failed: $trial_name"
     tr -d '\r' < "$out/$trial_name-wine.txt" | grep -Fxq RILLFRAME_DLLTOOL_RAW_DYLIB_PASS || block "Rust runtime marker missing: $trial_name"
     sha256sum "$trial/alpha/libprobe_alpha.rlib" "$trial/beta/libprobe_beta.rlib" "$trial/aggregate/libprobe.a" "$trial/raw.exe" > "$out/$trial_name-hashes.txt"
 done

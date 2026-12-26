@@ -1,15 +1,17 @@
 name: Windows GNU dlltool deterministic label micro proof
 on:
   push:
-    branches: [proof/gnu-dlltool-micro-20261226]
+    branches: [proof/gnu-dlltool-micro-20261226-wine-control]
 permissions:
   contents: read
 jobs:
   probe:
-    if: ${{ github.repository == 'blastmann/rillframe-media-runtime' && github.ref == 'refs/heads/proof/gnu-dlltool-micro-20261226' && github.event_name == 'push' }}
+    if: ${{ github.repository == 'blastmann/rillframe-media-runtime' && github.ref == 'refs/heads/proof/gnu-dlltool-micro-20261226-wine-control' && github.event_name == 'push' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     container:
+      env:
+        WINEPREFIX: /tmp/wine
       image: ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-lgpl@sha256:dab52ef55a953011d2b476462d16ca5948f982fad4f9c4cca2662b441ee6bedf
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
