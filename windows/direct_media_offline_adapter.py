@@ -11,7 +11,7 @@ import json
 
 import direct_media_profile as profile
 
-SCHEMA = "direct-media-offline-adapter-v1"
+SCHEMA = "direct-media-offline-adapter-v2"
 COMMAND_CONTEXT = "subrandr/xtask/src/command_context.rs"
 COMMAND_CONTEXT_SHA = "7927d83f4225b116b6c023ea995280aaef4c85615a689e0c4c589594624b42cd"
 PRODUCER = "producer/build.sh"
@@ -151,8 +151,11 @@ git -C subrandr diff -- xtask/src/build.rs > "$root/out/build/subrandr-offline.p
 
 def material_handoff_contract():
     """Expected retained guest mapping, not an acceptance of any JSON receipt."""
-    return {"schema":"direct-media-retained-handoff-required-v1","source_partition_names":list(profile.PARTITIONS),
-            "same_run_partition_receipt_schema_required":"direct-media-material-review-v1",
+    return {"schema":"direct-media-retained-handoff-required-v2","source_partition_names":list(profile.PARTITIONS),
+            "same_run_partition_receipt_schema_required":"direct-media-material-review-v2",
+            "retained_handoff_schema_required":"direct-media-retained-v2",
+            "required_vendor_inventory_policy":"fixed-lock-ordinal-inventory-v2",
+            "required_vendor_chunk_ranges":[[1,128],[129,192],[193,224],[225,255]],
             "metadata_only_review_is_insufficient":True,"actual_retained_material_verified":False,
             "required_guest_roots":{"producer":"/work/producer","read_only_adapter":"/stage/adapter","verified_vendor":"/work/cargo-vendor","isolated_cargo_home":"/work/cargo-home"},
             "required_git_worktrees":[{"path":"/work/producer/work/mpv"+("" if p.role=="mpv" else "/"+p.role),"commit":p.commit,"tree":p.tree,"authentic_index_required":True} for p in profile.GIT],

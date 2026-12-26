@@ -1,4 +1,5 @@
 import hashlib
+import json
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -49,6 +50,11 @@ class OfflineAdapter(unittest.TestCase):
 
     def test_exact_handoff_is_not_a_build_authorization(self):
         h=d.material_handoff_contract()
+        self.assertEqual(h["schema"],"direct-media-retained-handoff-required-v2")
+        self.assertEqual(h["same_run_partition_receipt_schema_required"],"direct-media-material-review-v2")
+        self.assertEqual(h["retained_handoff_schema_required"],"direct-media-retained-v2")
+        self.assertEqual(h["required_vendor_inventory_policy"],"fixed-lock-ordinal-inventory-v2")
+        self.assertEqual(h["required_vendor_chunk_ranges"],[[1,128],[129,192],[193,224],[225,255]])
         self.assertEqual(tuple(h["source_partition_names"]),profile.PARTITIONS)
         self.assertEqual(len(h["required_git_worktrees"]),8)
         self.assertEqual(h["required_vendor_registry_count"],255)
@@ -75,6 +81,11 @@ class OfflineAdapter(unittest.TestCase):
              patch.object(d,"transform_rustc",return_value=b"rustc\n"),patch.object(d,"transform_producer",return_value=b"producer\n"):
             out,receipt=d.derive(inputs)
             self.assertEqual((out,receipt),d.derive(inputs))
+        self.assertEqual(receipt["schema"],"direct-media-offline-adapter-v2")
+        self.assertEqual(receipt["required_handoff"],d.material_handoff_contract())
+        self.assertEqual(json.loads(out["adapter-receipt.json"]),receipt)
+        self.assertEqual(hashlib.sha256(out["adapter-receipt.json"]).hexdigest(),"321a4721a0d2e8865764b56357341e99ec0fb2d9709822719603c02e086881ad")
+        self.assertNotIn(b"direct-media-material-review-v1",out["adapter-receipt.json"])
         self.assertEqual(receipt["forward_patch_sha256"],hashlib.sha256(out["forward-offline.patch"]).hexdigest())
         self.assertEqual(receipt["vulkan_patch_sha256"],hashlib.sha256(inputs[d.VULKAN]).hexdigest())
         for field in ("actual_retained_material_verified","network_isolation_verified","build_executed","linked_runtime_verified","source_correspondence_verified","source_complete","notice_policy_approved","relink_verified","release_authorized"):

@@ -1,6 +1,7 @@
 """Same-run fresh component input staging; no build, reuse or release claims."""
 from __future__ import annotations
 import hashlib
+import errno
 import gzip
 import tarfile
 import io
@@ -93,14 +94,64 @@ LEAF_B_COMPONENTS=(
 LEAF_B_RECIPE_FILES=("ogg_ffbuild_recipe.sh","gmp_ffbuild_recipe.sh","libsamplerate_ffbuild_recipe.sh")
 
 
+# Fixed leaf A full trees, including exact in-tree symlinks. No build claims.
+LEAF_A_GROUP="base-leaf-a"
+LEAF_A_SPECS=(
+    ("brotli","https://github.com/google/brotli.git","https://github.com/google/brotli.git",
+     "eb91887887564007363be8e098a1809bae3967b0","b2d36507c2af5c52da038d01fe0f57033a5dd05b","sources/brotli"),
+    ("zstd","https://github.com/facebook/zstd.git","https://github.com/facebook/zstd.git",
+     "9943ea1f2693dc150750b9b90ab728544431091d","fb73124be58775f9a9e5a5070b8fdde99fc5170b","sources/zstd"),
+    ("fribidi","https://github.com/fribidi/fribidi.git","https://github.com/fribidi/fribidi.git",
+     "15393e4937aa95bcf865d92143735746aeb654fa","adeb99f1d2cca22790e151451aaa844db4214e5c","sources/fribidi"),
+    ("libunibreak","https://github.com/adah1972/libunibreak.git","https://github.com/adah1972/libunibreak.git",
+     "9266fa15190eb2017476e6315b5176143a8f80b3","e08db17a199760e3ef5469e4335a3d5447a7f428","sources/libunibreak"),
+)
+LEAF_A_COMPONENTS=(
+    {"component":"brotli","recipe":"scripts.d/45-brotli.sh","staged_recipe":"recipes/45-brotli.sh",
+     "recipe_sha256":"fc315a0ef8d04fb3f8d6354f8a2c8d7f9be7e13a6972d8646362876e143d31fe",
+     "sources":["brotli"],"planned_output_names":["libbrotlicommon.a", "libbrotlidec.a", "libbrotlienc.a"]},
+    {"component":"zstd","recipe":"scripts.d/45-zstd.sh","staged_recipe":"recipes/45-zstd.sh",
+     "recipe_sha256":"14a97059bea7ec35056ace95c8bfa132dbe1f659641054b5c6a65d376847cbe1",
+     "sources":["zstd"],"planned_output_names":["libzstd.a"]},
+    {"component":"fribidi","recipe":"scripts.d/25-fribidi.sh","staged_recipe":"recipes/25-fribidi.sh",
+     "recipe_sha256":"30c4aae070327a1b5804350d7995f18642013ee57c952fb6aee982acea51ce76",
+     "sources":["fribidi"],"planned_output_names":["libfribidi.a"]},
+    {"component":"libunibreak","recipe":"scripts.d/45-libunibreak.sh","staged_recipe":"recipes/45-libunibreak.sh",
+     "recipe_sha256":"218c20661bb8b63b67b18bc442de2d113d634c72872ef470fae183a3aa13393b",
+     "sources":["libunibreak"],"planned_output_names":["libunibreak.a"]},
+)
+LEAF_A_RECIPE_FILES=('brotli_ffbuild_recipe.sh', 'zstd_ffbuild_recipe.sh', 'fribidi_ffbuild_recipe.sh', 'libunibreak_ffbuild_recipe.sh')
+
+
+# Fixed leaf-C full trees, no gitlinks/symlinks, no build/notice acceptance.
+LEAF_C_GROUP="base-leaf-c"
+LEAF_C_SPECS=(
+    ("lcms2","https://github.com/mm2/Little-CMS.git","https://github.com/mm2/Little-CMS.git",
+     "98220431139b5d71a9543fa8505e94846dc8fcdf","18034b97cbaf5179779daff2bb85e427fbcc3056","sources/lcms2"),
+    ("libxml2","https://github.com/GNOME/libxml2.git","https://github.com/GNOME/libxml2.git",
+     "83ef3a465137a5cbddd9a41a3f426ffb105d6510","be449448cad73bc1abb609c1224bc0695efbc2f7","sources/libxml2"),
+)
+LEAF_C_COMPONENTS=(
+    {"component":"lcms2","recipe":"scripts.d/45-lcms2.sh","staged_recipe":"recipes/45-lcms2.sh",
+     "recipe_sha256":"c3a5b26a209d943b8fcf42ef0dfd74f498ec449d96015864493450351d67ff1c",
+     "sources":["lcms2"],"planned_output_names":["liblcms2.a", "liblcms2_fast_float.a", "liblcms2_threaded.a"]},
+    {"component":"libxml2","recipe":"scripts.d/25-libxml2.sh","staged_recipe":"recipes/25-libxml2.sh",
+     "recipe_sha256":"dbd43da03db0e67a1a0a6e4d7a567af142693f305cb84a1dae09eb4cbf77a021",
+     "sources":["libxml2"],"planned_output_names":["libxml2.a"],"required_development_prefix":["libiconv","zlib"]},
+)
+LEAF_C_RECIPE_FILES=('lcms2_ffbuild_recipe.sh', 'libxml2_ffbuild_recipe.sh')
+
+
 def source_profile(group=BASE_GROUP):
     # Fixed internal profile only: no caller-injected repository/recipe or
     # artifact-driven selection. Existing three-source group stays default.
-    need(type(group) is str and group in (BASE_GROUP,LIBPNG_GROUP,XZ_GROUP,FOUNDATION_GROUP,LEAF_B_GROUP),"Unknown fixed source group")
+    need(type(group) is str and group in (BASE_GROUP,LIBPNG_GROUP,XZ_GROUP,FOUNDATION_GROUP,LEAF_B_GROUP,LEAF_A_GROUP,LEAF_C_GROUP),"Unknown fixed source group")
     if group==BASE_GROUP:return PROFILE,COMPONENTS,FIXED_COMPONENT_FILES
     if group==LIBPNG_GROUP:return PROFILE+(LIBPNG_SPEC,),COMPONENTS+(LIBPNG_COMPONENT,),FIXED_COMPONENT_FILES+("libpng_ffbuild_recipe.sh",)
     if group==FOUNDATION_GROUP:return PROFILE+(LIBPNG_SPEC,XZ_SPEC),COMPONENTS+(LIBPNG_COMPONENT,XZ_COMPONENT),FIXED_COMPONENT_FILES+("libpng_ffbuild_recipe.sh","xz_ffbuild_recipe.sh")
     if group==XZ_GROUP:return PROFILE+(XZ_SPEC,),COMPONENTS+(XZ_COMPONENT,),FIXED_COMPONENT_FILES+("xz_ffbuild_recipe.sh",)
+    if group==LEAF_C_GROUP:return PROFILE+LEAF_C_SPECS,COMPONENTS+LEAF_C_COMPONENTS,FIXED_COMPONENT_FILES+LEAF_C_RECIPE_FILES
+    if group==LEAF_A_GROUP:return PROFILE+LEAF_A_SPECS,COMPONENTS+LEAF_A_COMPONENTS,FIXED_COMPONENT_FILES+LEAF_A_RECIPE_FILES
     return PROFILE+LEAF_B_SPECS,COMPONENTS+LEAF_B_COMPONENTS,FIXED_COMPONENT_FILES+LEAF_B_RECIPE_FILES
 
 def source_group_from_env(env):
@@ -121,15 +172,26 @@ HEX = re.compile(rb"[0-9a-f]{40}")
 # enter Actions logs. A network retry is a new request to the same pinned
 # endpoint, not an alternate source or a reuse of prior artifact data.
 PHASE="identity"
+COMMAND_STEP=None
 SOURCE_ROLE=None
 RETRY_COUNT=0
 TRANSIENT_HTTP=(502,503,504)
 class TransientGitFetch(ValueError): pass
 class TransientHead(ValueError): pass
 
+COMMAND_STEPS=("preflight","open_io","spawn","monitor","postflight","reap","read_output")
+
+
+def command_step(value):
+    global COMMAND_STEP
+    need(value is None or value in COMMAND_STEPS,"unknown command diagnostic step")
+    COMMAND_STEP=value
+
+
 def phase(value):
     global PHASE
     PHASE=value
+    command_step(None)
 
 def diagnostic_reason(exc):
     if isinstance(exc,TransientGitFetch):return "git_transient_exhausted"
@@ -146,7 +208,18 @@ def diagnostic_reason(exc):
         return known.get(exc.args[0] if len(exc.args)==1 and type(exc.args[0]) is str else None,"validation_refused")
     if isinstance(exc,(TimeoutError,ConnectionResetError)):return "network_timeout_or_reset"
     if isinstance(exc,urllib.error.URLError):return "network_refused"
-    if isinstance(exc,OSError):return "io_refused"
+    if isinstance(exc,OSError):
+        # Never emit exception text, filename, argv, errno string or stderr.
+        # Only stable fixed categories, including platform-optional errno keys.
+        groups=(("io_no_space",("ENOSPC",)),("io_quota",("EDQUOT",)),
+                ("io_path_exists",("EEXIST",)),("io_path_missing",("ENOENT",)),
+                ("io_permission",("EACCES","EPERM")),("io_readonly",("EROFS",)),
+                ("io_descriptor_limit",("EMFILE","ENFILE")),("io_resource_limit",("ENOMEM","EAGAIN")),
+                ("io_path_type",("ENOTDIR","EISDIR","ELOOP")),("io_device",("EIO",)),
+                ("io_stale",("ESTALE",)),("io_process_gone",("ESRCH",)),("io_pipe",("EPIPE",)))
+        for code,names in groups:
+            if any(hasattr(errno,name) and exc.errno==getattr(errno,name) for name in names):return code
+        return "io_refused"
     return "other_refused"
 
 def git_transient(stderr, url):
@@ -203,13 +276,17 @@ class Runner:
         need(time.monotonic()<self.deadline, "proof deadline")
         need(size(self.scratch)+size(self.output)<=SCRATCH_CAP, "sampled scratch cap")
     def run(self, argv, cwd, *, stdin=None, target=None, cap=META_CAP, fetch_url=None):
+        command_step("preflight")
         self.check()
         log=self.scratch/"cmd.stdout"; err=self.scratch/"cmd.stderr"; out=target or log
         if stdin is not None:
             need(stdin.is_file() and not stdin.is_symlink(), "invalid controlled command input")
+        command_step("open_io")
         with out.open("wb") as stdout, err.open("wb") as stderr, (stdin.open("rb") if stdin else open(os.devnull,"rb")) as inp:
+            command_step("spawn")
             p=subprocess.Popen(argv,cwd=cwd,env=self.env,stdin=inp,stdout=stdout,stderr=stderr,start_new_session=True,preexec_fn=limits)
             try:
+                command_step("monitor")
                 until=min(self.deadline,time.monotonic()+240)
                 while p.poll() is None:
                     need(time.monotonic()<until,"command deadline")
@@ -220,12 +297,20 @@ class Runner:
                         and git_transient(err.read_bytes(),fetch_url)):
                     raise TransientGitFetch("transient exact Git transport")
                 need(p.returncode==0,"bounded command failed")
+                command_step("postflight")
                 self.check()
             finally:
+                previous_step=COMMAND_STEP
+                command_step("reap")
                 try: os.killpg(p.pid,signal.SIGKILL)
                 except ProcessLookupError: pass
                 p.wait()
-        return None if target else log.read_bytes()
+                # Preserve original failure location when owned cleanup succeeds.
+                command_step(previous_step)
+        command_step("read_output")
+        result=None if target else log.read_bytes()
+        command_step(None)
+        return result
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
@@ -420,8 +505,9 @@ def fresh_fetch(r,name,canonical,commit):
         # Never reuse a half-fetched repository. Both are owned by the same
         # TemporaryDirectory and count against the existing scratch cap.
         repo=r.scratch/(name if not attempt else name+"-retry")
-        phase("git_init")
+        phase("git_init_directory")
         repo.mkdir()
+        phase("git_init_command")
         r.run(GIT+["init","--bare","."],repo)
         phase("git_fetch")
         try:
@@ -640,6 +726,8 @@ def make_receipt(identity,stage_digest,tracked_bytes,evidence,commit_metadata,*,
     if group==LIBPNG_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_LIBPNG_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     elif group==XZ_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_XZ_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     elif group==FOUNDATION_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="FOUNDATION_SOURCE_GROUP_STAGED_NOT_CONSUMED")
+    elif group==LEAF_C_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_LEAF_C_SOURCE_GROUP_STAGED_NOT_CONSUMED")
+    elif group==LEAF_A_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_LEAF_A_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     elif group==LEAF_B_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_LEAF_B_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     return result
 
@@ -659,12 +747,15 @@ def main():
     print(manifest.canonical_json({"status":result["status"],"stage_manifest_sha256":result["stage_manifest_sha256"],"candidate_version":result["candidate_version"]}).decode().strip())
 
 
+def failure_record(exc):
+    return {"schema":"fresh-source-stage-failure-v2","status":"FAILED_NO_ACCEPTANCE",
+            "phase":PHASE,"command_step":COMMAND_STEP,"source_role":SOURCE_ROLE,"reason":diagnostic_reason(exc),
+            "network_retry_count":RETRY_COUNT,"source_stage_accepted":False,"release_authorized":False}
+
+
 if __name__=="__main__":
     try:main()
     except Exception as exc:
         import sys
-        print(json.dumps({"schema":"fresh-source-stage-failure-v1","status":"FAILED_NO_ACCEPTANCE",
-                          "phase":PHASE,"source_role":SOURCE_ROLE,"reason":diagnostic_reason(exc),
-                          "network_retry_count":RETRY_COUNT,"source_stage_accepted":False,
-                          "release_authorized":False},sort_keys=True),file=sys.stderr,flush=True)
+        print(json.dumps(failure_record(exc),sort_keys=True),file=sys.stderr,flush=True)
         raise SystemExit("fresh_source_stage_refused")

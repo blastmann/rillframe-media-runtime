@@ -32,6 +32,17 @@ PROFILES={
     "ogg":({"include/ogg/ogg.h","include/ogg/os_types.h","include/ogg/config_types.h","lib/libogg.a","lib/pkgconfig/ogg.pc"},set(),{"lib/libogg.a"}),
     "gmp":({"include/gmp.h","lib/libgmp.a","lib/pkgconfig/gmp.pc"},set(),{"lib/libgmp.a"}),
     "libsamplerate":({"include/samplerate.h","lib/libsamplerate.a","lib/pkgconfig/samplerate.pc"},set(),{"lib/libsamplerate.a"}),
+    # Exact original pinned install declarations, not observed target builds.
+    "brotli":({"include/brotli/"+n+".h" for n in ("decode","encode","port","shared_dictionary","types")}|{"lib/libbrotli"+n+".a" for n in ("common","dec","enc")}|{"lib/pkgconfig/libbrotli"+n+".pc" for n in ("common","dec","enc")},set(),{"lib/libbrotli"+n+".a" for n in ("common","dec","enc")}),
+    "zstd":({"include/"+n+".h" for n in ("zstd","zdict","zstd_errors")}|{"lib/libzstd.a","lib/pkgconfig/libzstd.pc"},set(),{"lib/libzstd.a"}),
+    "fribidi":({"include/fribidi/fribidi"+n+".h" for n in ("","-arabic","-begindecls","-bidi","-bidi-types","-bidi-types-list","-char-sets","-char-sets-list","-common","-deprecated","-enddecls","-flags","-joining","-joining-types","-joining-types-list","-mirroring","-brackets","-shape","-types","-unicode","-config","-unicode-version")}|{"lib/libfribidi.a","lib/pkgconfig/fribidi.pc"},set(),{"lib/libfribidi.a"}),
+    "libunibreak":({"include/"+n+".h" for n in ("unibreakbase","unibreakdef","linebreak","graphemebreak","wordbreak")}|{"lib/libunibreak.a","lib/pkgconfig/libunibreak.pc"},set(),{"lib/libunibreak.a"}),
+
+    # Leaf-C original install declarations; both explicitly enabled LCMS
+    # plugins mandatory, never silently reduce this to the core-only profile.
+    "lcms2":({"include/"+n+".h" for n in ("lcms2","lcms2_plugin","lcms2_fast_float","lcms2_threaded")}|{"lib/"+n+".a" for n in ("liblcms2","liblcms2_fast_float","liblcms2_threaded")}|{"lib/pkgconfig/lcms2.pc"},set(),{"lib/liblcms2.a","lib/liblcms2_fast_float.a","lib/liblcms2_threaded.a"}),
+    "libxml2":({"include/libxml2/libxml/"+n+".h" for n in ('SAX', 'entities', 'encoding', 'parser', 'parserInternals', 'xmlerror', 'HTMLparser', 'HTMLtree', 'debugXML', 'tree', 'list', 'hash', 'xpath', 'xpathInternals', 'xpointer', 'xinclude', 'xmlIO', 'xmlmemory', 'nanohttp', 'nanoftp', 'uri', 'valid', 'xlink', 'catalog', 'threads', 'globals', 'c14n', 'xmlautomata', 'xmlregexp', 'xmlmodule', 'xmlschemas', 'schemasInternals', 'xmlschemastypes', 'xmlstring', 'xmlunicode', 'xmlreader', 'relaxng', 'dict', 'SAX2', 'xmlexports', 'xmlwriter', 'chvalid', 'pattern', 'xmlsave', 'schematron', 'xmlversion')}|{"lib/libxml2.a","lib/pkgconfig/libxml-2.0.pc"},set(),{"lib/libxml2.a"}),
+
 }
 MAX_FILES=256
 MAX_FILE=8*1024**2
@@ -81,7 +92,7 @@ ZLIB_PC_FIELDS={"Name":"zlib","Description":"zlib compression library","Version"
 ZLIB_PC_RESOLVED={"prefix":"/opt/ffbuild","exec_prefix":"/opt/ffbuild","libdir":"/opt/ffbuild/lib",
                   "sharedlibdir":"/opt/ffbuild/lib","includedir":"/opt/ffbuild/include"}
 
-def pc_metadata(raw,*,component=None):
+def pc_metadata(raw,*,component=None,pc_path=None):
     """Metadata-only strict prefix profile. No shell, tool or link execution."""
     need(0<len(raw)<=64*1024 and bytes([0]) not in raw,"pkg-config bound")
     text=raw.decode("utf-8","strict")
@@ -90,6 +101,8 @@ def pc_metadata(raw,*,component=None):
     variables={};fields={};valid_vars={"prefix","exec_prefix","libdir","sharedlibdir","includedir"}
     valid_fields={"Name","Description","Version","URL","Requires","Requires.private","Conflicts","Libs","Libs.private","Cflags"}
     if component=="zlib":valid_fields=set(ZLIB_PC_FIELDS)
+    if component=="zstd":valid_fields.add("License")
+    if component=="libxml2":valid_vars.add("modules")
     if component=="xz":valid_fields={"Name","Description","License","URL","Version","Cflags","Cflags.private","Libs","Libs.private"}
     for line in text.splitlines():
         line=line.strip()
@@ -111,6 +124,10 @@ def pc_metadata(raw,*,component=None):
         if value!="/opt/ffbuild":
             path_name(value[len("/opt/ffbuild/"):])
         return value
+    # Pinned XML template has one non-path variable: actual configure
+    # WITH_MODULES, enabled by default for MinGW in the exact recipe.
+    if component=="libxml2":
+        need(variables.pop("modules",None)=="1","pinned libxml2 modules metadata")
     resolved={k:expand(v) for k,v in variables.items()}
     if component=="zlib":
         need(fields==ZLIB_PC_FIELDS and resolved==ZLIB_PC_RESOLVED,"pinned zlib pkg-config template mismatch")
@@ -149,6 +166,67 @@ def pc_metadata(raw,*,component=None):
         else:
             need(fields==expected,"pinned leaf pkg-config template mismatch")
         need(resolved=={"prefix":"/opt/ffbuild","exec_prefix":"/opt/ffbuild","libdir":"/opt/ffbuild/lib","includedir":"/opt/ffbuild/include"},"leaf prefix variables")
+    if component in ("brotli","zstd","fribidi","libunibreak"):
+        # Pinned source metadata: Brotli templates b4861c23/419a608c/effa6ce7,
+        # version.h 0d6fcc50; zstd template 2220a579 and lib/zstd.h 786b7e73;
+        # FriBidi meson.build 022e9b07 and lib/meson.build 7f15e4dc;
+        # libunibreak template 0681532b, configure.ac 99f1c3ce.
+        base={"prefix":"/opt/ffbuild","libdir":"/opt/ffbuild/lib","includedir":"/opt/ffbuild/include"}
+        need(resolved==base or resolved=={**base,"exec_prefix":"/opt/ffbuild"},"leaf A prefix variables")
+        if component=="brotli":
+            n=fields.get("Name")
+            desc={"libbrotlicommon":"Brotli common dictionary library","libbrotlidec":"Brotli decoder library","libbrotlienc":"Brotli encoder library"}
+            need(n in desc and (pc_path is None or pc_path=="lib/pkgconfig/"+n+".pc"),"pinned Brotli metadata identity")
+            expected={"Name":n,"URL":"https://github.com/google/brotli","Description":desc[n],"Version":"1.2.0","Cflags":"-I"+chr(36)+"{includedir}"}
+            libs="-L"+chr(36)+"{libdir} -l"+n.removeprefix("lib")
+            if n=="libbrotlicommon":
+                need(fields.get("Libs") in (libs,libs+" -lm"),"pinned Brotli common libraries")
+                expected["Libs"]=fields["Libs"]
+            else:
+                expected.update({"Libs":libs,"Requires.private":"libbrotlicommon >= 1.2.0"})
+            need(fields==expected and "exec_prefix" in resolved,"pinned Brotli metadata")
+        elif component=="zstd":
+            expected={"Name":"zstd","Description":"fast lossless compression algorithm library","URL":"https://facebook.github.io/zstd/","Version":"1.6.0","License":"BSD-3-Clause OR GPL-2.0-only"}
+            libs="-L"+chr(36)+"{libdir} -lzstd";cflags="-I"+chr(36)+"{includedir}"
+            # CMake template emits selected threading substitution, never unknown flags.
+            need(fields.get("Libs")==libs and fields.get("Cflags")==cflags,"pinned zstd public flags")
+            private=fields.get("Libs.private");need(private in ("","-pthread","-lpthread","-lwinpthread"),"unreviewed zstd private flags")
+            expected.update({"Libs":fields["Libs"],"Cflags":fields["Cflags"],"Libs.private":private})
+            need(fields==expected and "exec_prefix" in resolved,"pinned zstd metadata")
+        elif component=="fribidi":
+            expected={"Name":"GNU FriBidi","Description":"Unicode Bidirectional Algorithm Library","Version":"1.0.18","Libs":"-L"+chr(36)+"{libdir} -lfribidi"}
+            # Original recipe inserts the first static define; Meson may already
+            # have emitted the identical define in its static target metadata.
+            inc="-I"+chr(36)+"{includedir}/fribidi";flag="-DFRIBIDI_LIB_STATIC"
+            need(fields.get("Cflags") in (flag+" "+inc,flag+" "+inc+" "+flag,flag+" "+flag+" "+inc),"pinned FriBidi static flags")
+            expected["Cflags"]=fields["Cflags"];need(fields==expected,"pinned FriBidi metadata")
+        else:
+            expected={"Name":"libunibreak","Description":"Library to implement Unicode algorithms for line and word breaking","Version":"8.0.1","Libs":"-L"+chr(36)+"{libdir} -lunibreak","Cflags":"-I"+chr(36)+"{includedir}"}
+            need(fields==expected and "exec_prefix" in resolved,"pinned libunibreak metadata")
+    if component=="lcms2":
+        # meson.build c17e8073 and plugin install declarations 32e71e6d / dd0f96dc.
+        # pkg.generate explicitly includes both plugins (their GPL notices remain
+        # unresolved for distribution). Record actual order, no link assertion.
+        need(resolved=={"prefix":"/opt/ffbuild","libdir":"/opt/ffbuild/lib","includedir":"/opt/ffbuild/include"},"pinned LCMS variables")
+        expected={"Name":"lcms2","Description":"LCMS Color Management Library","Version":"2.20","Cflags":"-I"+chr(36)+"{includedir}"}
+        need(set(fields) in (set(expected)|{"Libs"},set(expected)|{"Libs","Libs.private"}) and all(fields[k]==v for k,v in expected.items()),"pinned LCMS metadata")
+        libs=fields["Libs"].split();system={"-lm","-pthread","-lpthread","-lwinpthread"}
+        required={"-llcms2","-llcms2_fast_float","-llcms2_threaded"}
+        need(libs and libs[0]=="-L"+chr(36)+"{libdir}" and required<=set(libs[1:])<=required|system and len(libs)==len(set(libs)),"pinned LCMS core and plugin flags")
+        private=fields.get("Libs.private","").split()
+        need(set(private)<=system and len(private)==len(set(private)),"unreviewed LCMS private flags")
+    if component=="libxml2":
+        # libxml-2.0.pc.in 07a75885; VERSION 75249069; configure.ac d5887018.
+        # Original recipe does not select zlib (default OFF) or ICU.
+        # No XZ/LZMA feature in pinned configure.ac. Presence of the same-run
+        # base prefix is not evidence of selected dependency linkage.
+        need(resolved=={"prefix":"/opt/ffbuild","exec_prefix":"/opt/ffbuild","libdir":"/opt/ffbuild/lib","includedir":"/opt/ffbuild/include"},"pinned libxml2 variables")
+        expected={"Name":"libXML","Description":"libXML library version2.","Version":"2.16.0","Requires":"","Cflags":"-I"+chr(36)+"{includedir}/libxml2 -DLIBXML_STATIC"}
+        need(set(fields)==set(expected)|{"Libs"} and all((" ".join(fields[k].split()) if k=="Cflags" else fields[k])==v for k,v in expected.items()),"pinned libxml2 static metadata")
+        # Exact MinGW source checks require iconv and bcrypt; libm optional.
+        # Unknown substitutions refuse instead of introducing opaque inputs.
+        tokens=fields["Libs"].split()
+        need(tokens[:2]==["-L"+chr(36)+"{libdir}","-lxml2"] and set(tokens[2:]) in ({"-liconv","-lbcrypt"},{"-liconv","-lbcrypt","-lm"}) and len(tokens)==len(set(tokens)),"pinned libxml2 static flags")
     for k in ("Libs","Libs.private","Cflags","Cflags.private"):
         for token in fields.get(k,"").split():
             if token.startswith(("-I","-L")):expand(token[2:])
@@ -167,7 +245,7 @@ def manifest(component,ident,files,raw_archive_digests,excluded):
         if n in archives:
             need(raw_archive_digests[n]==sha(b),"raw archive digest differs from accepted component observation")
             archive_compare.parse_archive(b,raw_archive_digests[n])
-        elif n.endswith(".pc"):pc_metadata(b,component=component)
+        elif n.endswith(".pc"):pc_metadata(b,component=component,pc_path=n)
         else:need(n.endswith(".h") and bytes([0]) not in b,"prefix header payload")
         total+=len(b);need(total<=MAX_PAYLOAD,"prefix payload cap");rows[n]=record(b)
     return {"schema":"fresh-ffbuild-development-prefix-v1","component":component,"identity":ident,"archive_role":"raw_install",
@@ -257,6 +335,11 @@ def capture(prefix,component):
             q=base/n;need(stat.S_ISDIR(q.lstat().st_mode) and not q.is_symlink(),"install directory link")
         for n in files:
             p=base/n;rel=path_name(p.relative_to(prefix).as_posix());s=p.lstat()
+            # Exact legacy install-exec-hook alias from pinned src/Makefile.am
+            # ec403beb. Validate but never follow/copy it or any other link.
+            if component=="libunibreak" and rel=="lib/liblinebreak.a":
+                need(stat.S_ISLNK(s.st_mode) and os.readlink(p)=="libunibreak.a","unreviewed libunibreak alias")
+                excluded+=1;continue
             need(stat.S_ISREG(s.st_mode) and s.st_nlink==1,"unexpected linked/special install object")
             if rel in required|optional:
                 b=read_regular(p);data[rel]=b;total+=len(b);need(total<=MAX_PAYLOAD,"prefix capture payload cap")

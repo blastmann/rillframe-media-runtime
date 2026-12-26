@@ -78,7 +78,9 @@ def synthetic_group(group=s.BASE_GROUP):
     png=profiles[3] if group in (s.LIBPNG_GROUP,s.FOUNDATION_GROUP) else s.LIBPNG_SPEC
     xz=profiles[-1] if group in (s.XZ_GROUP,s.FOUNDATION_GROUP) else s.XZ_SPEC
     leaf_b=tuple(profiles[len(s.PROFILE):]) if group==s.LEAF_B_GROUP else s.LEAF_B_SPECS
-    with patch.object(s,"PROFILE",tuple(base)),patch.object(s,"LIBPNG_SPEC",png),patch.object(s,"XZ_SPEC",xz),patch.object(s,"LEAF_B_SPECS",leaf_b):
+    leaf_a=tuple(profiles[len(s.PROFILE):]) if group==s.LEAF_A_GROUP else s.LEAF_A_SPECS
+    leaf_c=tuple(profiles[len(s.PROFILE):]) if group==s.LEAF_C_GROUP else s.LEAF_C_SPECS
+    with patch.object(s,"LEAF_C_SPECS",leaf_c),patch.object(s,"LEAF_A_SPECS",leaf_a),patch.object(s,"PROFILE",tuple(base)),patch.object(s,"LIBPNG_SPEC",png),patch.object(s,"XZ_SPEC",xz),patch.object(s,"LEAF_B_SPECS",leaf_b):
         files["receipt.json"]=s.manifest.canonical_json(s.make_receipt(ident,pin["manifest_sha256"],tracked,evidence,metadata,group=group))
     raw=zip_bytes(files);pin["digest"]=c.sha(raw)
     return ident,pin,profiles,files,data,raw,cwd
@@ -185,6 +187,54 @@ class Consumer(unittest.TestCase):
                 doc=c.load(files["full-git-trees.json"]);next(x for x in doc["repositories"] if x["name"]==name)["commit"]="0"*40
                 changed={**files,"full-git-trees.json":s.manifest.canonical_json(doc)}
                 with self.assertRaises(ValueError):c.verify_group(changed,ident,pin,cwd,time.monotonic()+10,group=s.LEAF_B_GROUP)
+
+    def test_explicit_leaf_a_group_cannot_cross_accept_other_profiles(self):
+        ident,pin,profiles,files,data,raw,cwd=synthetic_group(s.LEAF_A_GROUP)
+        receipt=c.load(files["receipt.json"])
+        self.assertEqual(receipt["source_group"],s.LEAF_A_GROUP)
+        self.assertEqual(receipt["status"],"BASE_LEAF_A_SOURCE_GROUP_STAGED_NOT_CONSUMED")
+        self.assertEqual(receipt["source_repository_count"],7)
+        self.assertFalse(receipt["build_performed"])
+        self.assertFalse(receipt["release_authorized"])
+        with patch.object(s,"PROFILE",tuple(profiles[:3])),patch.object(s,"LEAF_A_SPECS",tuple(profiles[3:])),tempfile.TemporaryDirectory() as d:
+            self.assertEqual(c.unzip(raw,pin),files)
+            m,blobs,_,_=c.verify_group(files,ident,pin,cwd,time.monotonic()+10,group=s.LEAF_A_GROUP)
+            dest=Path(d)/"stage";c.materialize(files["staged-tree.tar.gz"],m,blobs,dest,time.monotonic()+10)
+            for name in ("brotli","zstd","fribidi","libunibreak"):
+                self.assertEqual((dest/("sources/"+name+"/a")).read_bytes(),data["sources/"+name+"/a"])
+            for other in (s.BASE_GROUP,s.LIBPNG_GROUP,s.XZ_GROUP,s.FOUNDATION_GROUP):
+                with self.assertRaises(ValueError):c.verify_group(files,ident,pin,cwd,time.monotonic()+10,group=other)
+            for key,value in (("source_group",s.XZ_GROUP),("build_performed",True),("release_authorized",True)):
+                changed={**files,"receipt.json":s.manifest.canonical_json({**receipt,key:value})}
+                with self.assertRaises(ValueError):c.verify_group(changed,ident,pin,cwd,time.monotonic()+10,group=s.LEAF_A_GROUP)
+            for name in ("brotli","zstd","fribidi","libunibreak"):
+                doc=c.load(files["full-git-trees.json"]);next(x for x in doc["repositories"] if x["name"]==name)["commit"]="0"*40
+                changed={**files,"full-git-trees.json":s.manifest.canonical_json(doc)}
+                with self.assertRaises(ValueError):c.verify_group(changed,ident,pin,cwd,time.monotonic()+10,group=s.LEAF_A_GROUP)
+
+    def test_explicit_leaf_c_group_cannot_cross_accept_other_profiles(self):
+        ident,pin,profiles,files,data,raw,cwd=synthetic_group(s.LEAF_C_GROUP)
+        receipt=c.load(files["receipt.json"])
+        self.assertEqual(receipt["source_group"],s.LEAF_C_GROUP)
+        self.assertEqual(receipt["status"],"BASE_LEAF_C_SOURCE_GROUP_STAGED_NOT_CONSUMED")
+        self.assertEqual(receipt["source_repository_count"],5)
+        self.assertFalse(receipt["build_performed"])
+        self.assertFalse(receipt["release_authorized"])
+        with patch.object(s,"PROFILE",tuple(profiles[:3])),patch.object(s,"LEAF_C_SPECS",tuple(profiles[3:])),tempfile.TemporaryDirectory() as d:
+            self.assertEqual(c.unzip(raw,pin),files)
+            m,blobs,_,_=c.verify_group(files,ident,pin,cwd,time.monotonic()+10,group=s.LEAF_C_GROUP)
+            dest=Path(d)/"stage";c.materialize(files["staged-tree.tar.gz"],m,blobs,dest,time.monotonic()+10)
+            for name in ("lcms2","libxml2"):
+                self.assertEqual((dest/("sources/"+name+"/a")).read_bytes(),data["sources/"+name+"/a"])
+            for other in (s.BASE_GROUP,s.LIBPNG_GROUP,s.XZ_GROUP,s.FOUNDATION_GROUP):
+                with self.assertRaises(ValueError):c.verify_group(files,ident,pin,cwd,time.monotonic()+10,group=other)
+            for key,value in (("source_group",s.XZ_GROUP),("build_performed",True),("release_authorized",True)):
+                changed={**files,"receipt.json":s.manifest.canonical_json({**receipt,key:value})}
+                with self.assertRaises(ValueError):c.verify_group(changed,ident,pin,cwd,time.monotonic()+10,group=s.LEAF_C_GROUP)
+            for name in ("lcms2","libxml2"):
+                doc=c.load(files["full-git-trees.json"]);next(x for x in doc["repositories"] if x["name"]==name)["commit"]="0"*40
+                changed={**files,"full-git-trees.json":s.manifest.canonical_json(doc)}
+                with self.assertRaises(ValueError):c.verify_group(changed,ident,pin,cwd,time.monotonic()+10,group=s.LEAF_C_GROUP)
 
     def test_explicit_libpng_group_cannot_cross_accept_base_profile(self):
         import time
