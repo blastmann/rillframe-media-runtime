@@ -8,8 +8,13 @@ cp android/{build.sh,package.py,sources.lock,end-file-reason.patch} .github/work
 cp LICENSE out/build/
 git rev-parse HEAD > out/build/recipe.txt
 candidate=${RILLFRAME_CANDIDATE_VERSION:-}
+profile=${RILLFRAME_ANDROID_PROFILE-gpl}
+[[ "$profile" == gpl || ( "$profile" == lgpl && -n "$candidate" ) ]]
+if [[ "$profile" == lgpl ]]; then
+    python3 -B android/licence_profile.py validate-request
+fi
 if [[ -n "$candidate" ]]; then
-    cp android/{source_cache.py,candidate_manifest.py,source_evidence.py} .github/workflows/build-runtime-candidate.yml out/build/
+    cp android/{source_cache.py,candidate_manifest.py,source_evidence.py,licence_profile.py} .github/workflows/build-runtime-candidate.yml out/build/
     python3 -B android/source_cache.py validate
 fi
 src=$root/work/mpv-android
@@ -62,6 +67,9 @@ while read -r name pin url; do
 done < android/sources.lock
 if [[ -n "$candidate" ]]; then
     python3 -B android/source_evidence.py finalize
+    if [[ "$profile" == lgpl ]]; then
+        python3 -B android/licence_profile.py apply
+    fi
 fi
 
 cd "$build"
@@ -77,6 +85,10 @@ for arch in arm64 armv7l x86_64; do
     ./buildall.sh --arch "$arch" mpv
     cp "deps/ffmpeg/_build_$arch/config.h" "$root/out/build/ffmpeg-$arch.h"
     cp "deps/mpv/_build_$arch/config.h" "$root/out/build/mpv-$arch.h"
+    if [[ "$profile" == lgpl ]]; then
+        cp "deps/ffmpeg/_build_$arch/config_components.h" "$root/out/build/ffmpeg-components-$arch.h"
+        (cd "$root"; python3 -B android/licence_profile.py verify-config "$arch")
+    fi
     if [[ -n "$candidate" ]]; then
         (cd "$root"; python3 -B android/source_evidence.py generated "$arch")
     fi
@@ -93,6 +105,9 @@ if [[ -n "$candidate" ]]; then
     python3 -B android/source_cache.py validate-complete
     python3 -B android/source_evidence.py native-link
     python3 -B android/source_evidence.py validate-output
+    if [[ "$profile" == lgpl ]]; then
+        python3 -B android/licence_profile.py verify-final
+    fi
     python3 -B android/candidate_manifest.py out "$ndk"
 fi
 cd out

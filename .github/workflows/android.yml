@@ -8,6 +8,9 @@ on:
       candidate_version:
         type: string
         required: true
+      android_profile:
+        type: string
+        default: gpl
   workflow_dispatch:
     inputs:
       publish_release:
@@ -35,6 +38,7 @@ jobs:
         env:
           PUBLISH: ${{ inputs.publish_release }}
           VERSION: ${{ inputs.candidate_version }}
+          PROFILE: ${{ inputs.android_profile || 'gpl' }}
         run: |
           set -euo pipefail
           [[ "$PUBLISH" == false ]] || { echo "Android builds cannot publish; use the separate main-branch promoter"; exit 1; }
@@ -44,9 +48,14 @@ jobs:
           else
             [[ "$GITHUB_WORKFLOW_REF" == blastmann/rillframe-media-runtime/.github/workflows/android.yml@* ]]
           fi
+          [[ "$PROFILE" == gpl || ( "$PROFILE" == lgpl && "$GITHUB_WORKFLOW_REF" == 'blastmann/rillframe-media-runtime/.github/workflows/build-runtime-candidate.yml@refs/heads/main' && -n "$VERSION" ) ]]
           if [[ -n "$VERSION" ]]; then
             [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ && "$GITHUB_REF" == refs/heads/main && "$GITHUB_RUN_ATTEMPT" == 1 ]]
-            name="rillframe-media-android-candidate-$VERSION-$GITHUB_SHA"
+            if [[ "$PROFILE" == lgpl ]]; then
+              name="rillframe-media-android-candidate-lgpl-$VERSION-$GITHUB_SHA"
+            else
+              name="rillframe-media-android-candidate-$VERSION-$GITHUB_SHA"
+            fi
           else
             name="rillframe-media-android-$GITHUB_SHA"
           fi
@@ -79,6 +88,7 @@ jobs:
         run: bash android/build.sh
         env:
           RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+          RILLFRAME_ANDROID_PROFILE: ${{ inputs.android_profile || 'gpl' }}
       - name: Save verified immutable source archives only
         if: inputs.candidate_version != '' && steps.source_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
