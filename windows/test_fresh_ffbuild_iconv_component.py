@@ -88,6 +88,15 @@ truncate -s 8 "$1"
         with self.assertRaises(ValueError):component.validate_generator_record("grep",forged)
         ordinary={"name":"git","path":"/usr/bin/git","sha256":"1"*64,"version":"git version 2.0"}
         self.assertEqual(component.validate_generator_record("git",ordinary),ordinary)
+    def test_scratch_monitor_exact_scope_no_live_logical_claim(self):
+        r=object.__new__(component.guest.GuestRunner)
+        r.drained_commands=2;r.live_samples=5;r.quiescent_samples=4;r.peak_allocated_bytes=4096
+        m=r.monitor_receipt();self.assertEqual(component.validate_scratch_monitor(m),m)
+        for bad in ({**m,"continuous_logical_byte_bound_verified":True},{**m,"quiescent_samples":3},
+                    {**m,"peak_observed_allocated_bytes":m["aggregate_allocated_cap"]+1},
+                    {**m,"mount_caps":{**m["mount_caps"],"/work":2**40}}):
+            with self.assertRaises(ValueError):component.validate_scratch_monitor(bad)
+
     def test_negative_flags_present(self):
         self.assertIn("release_authorized",component.NEGATIVE)
         self.assertIn("source_assembly_verified",component.NEGATIVE)

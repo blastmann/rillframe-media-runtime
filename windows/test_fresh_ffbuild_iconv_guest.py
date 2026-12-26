@@ -157,6 +157,105 @@ class GuestSeam(unittest.TestCase):
             with patch.object(Path,"lstat",reparse):
                 with self.assertRaisesRegex(ValueError,"unsafe type"):guest.strict_scratch_size(root,time.monotonic()+30)
 
+    def test_live_allocation_monitor_ignores_actual_child_churn_not_quiescent_caps(self):
+        import threading
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory(prefix="iconv-live-quota-") as td:
+            root=Path(td);p=root/"transient";stop=threading.Event();started=threading.Event();errors=[]
+            def mutate():
+                try:
+                    started.set()
+                    while not stop.is_set():
+                        p.write_bytes(b"x"*32);p.unlink()
+                except BaseException as exc:errors.append(exc)
+            thread=threading.Thread(target=mutate);thread.start();started.wait(2)
+            r=object.__new__(guest.GuestRunner);r.deadline=time.monotonic()+30
+            r.scratch_roots={root:guest.scratch_directory_identity(root)}
+            r.mounts={"fixture":(1,"0:1")};r.live_samples=0;r.peak_allocated_bytes=0
+            def usage(path):
+                cap=guest.LIVE_MOUNT_CAPS[path];return SimpleNamespace(f_frsize=4096,f_blocks=cap//4096,f_bfree=cap//4096-1,f_bavail=cap//4096-1)
+            try:
+                with patch.object(guest,"mount_snapshot",return_value=r.mounts),patch.object(guest.os,"statvfs",side_effect=usage,create=True),patch.object(guest,"strict_scratch_size") as scan:
+                    for _ in range(24):r.live_check()
+                    scan.assert_not_called()
+                self.assertEqual(r.live_samples,24);self.assertEqual(r.peak_allocated_bytes,3*4096)
+                with patch.object(guest,"mount_snapshot",return_value={"other":(2,"0:2")}):
+                    with self.assertRaisesRegex(ValueError,"mount identity"):r.live_check()
+                with patch.object(guest,"mount_snapshot",return_value=r.mounts),patch.object(guest.os,"statvfs",return_value=SimpleNamespace(f_frsize=4096,f_blocks=2**20,f_bfree=0,f_bavail=0),create=True):
+                    with self.assertRaisesRegex(ValueError,"kernel allocation cap"):r.live_check()
+            finally:
+                stop.set();thread.join(5)
+            self.assertFalse(thread.is_alive());self.assertEqual(errors,[])
+            self.assertEqual(guest.strict_scratch_size(root,r.deadline),0)
+            r.scratch=Path("scratch");r.output=Path("output")
+            with patch.object(guest,"strict_scratch_size",side_effect=[0,0,608*1024**2+1,0,0]):
+                with self.assertRaisesRegex(ValueError,"combined guest scratch limit"):r.check()
+
+    def test_mount_identity_and_allocated_size_refusal(self):
+        from types import SimpleNamespace
+        roots={Path(path):(n,1,0o40755) for n,path in enumerate(guest.LIVE_MOUNT_CAPS,1)}
+        raw="\n".join(f"{10+n} 1 0:{n} / {path} rw - tmpfs tmpfs rw" for n,path in enumerate(guest.LIVE_MOUNT_CAPS,1))
+        with patch.object(guest.os,"major",return_value=0,create=True),patch.object(guest.os,"minor",side_effect=lambda x:x,create=True):
+            self.assertEqual(len(guest.mount_identity(raw,roots)),3)
+            for bad in (raw.replace("/work rw","/work ro"),raw.replace("0:1 / /work","0:99 / /work"),raw+"\n19 1 0:1 / /work/child rw - tmpfs tmpfs rw"):
+                with self.assertRaises(ValueError):guest.mount_identity(bad,roots)
+        self.assertEqual(guest.allocated_bytes(SimpleNamespace(f_frsize=4096,f_blocks=16,f_bfree=12,f_bavail=11),65536),16384)
+        for bad in (SimpleNamespace(f_frsize=4096,f_blocks=17,f_bfree=12,f_bavail=11),
+                    SimpleNamespace(f_frsize=4096,f_blocks=16,f_bfree=17,f_bavail=11),
+                    SimpleNamespace(f_frsize=0,f_blocks=16,f_bfree=12,f_bavail=11)):
+            with self.assertRaises(ValueError):guest.allocated_bytes(bad,65536)
+
+    def test_command_lifecycle_no_live_tree_scan_drains_before_postcheck(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);r=object.__new__(guest.GuestRunner);r.deadline=time.monotonic()+30;r.scratch=root;r.env={}
+            r.live_samples=0;r.quiescent_samples=0;r.peak_allocated_bytes=0;r.drained_commands=0
+            p=Mock(pid=44,returncode=0);events=[]
+            def quiet():events.append("quiet")
+            def live():events.append("live");r.live_samples+=1
+            def drain(proc):self.assertIs(proc,p);events.append("drain")
+            with patch.object(guest,"other_live_guest_processes",return_value=[]),patch.object(guest.subprocess,"Popen",return_value=p) as launch,patch.object(guest,"leader_exited",side_effect=[False,True]),patch.object(r,"check",side_effect=quiet),patch.object(r,"live_check",side_effect=live),patch.object(guest,"drain_owned_group",side_effect=drain),patch.object(guest.time,"sleep"):
+                r.run(["fixed"],root)
+                self.assertTrue(launch.call_args.kwargs["start_new_session"]);self.assertIs(launch.call_args.kwargs["preexec_fn"],guest.stage.limits)
+            self.assertEqual(events,["quiet","live","live","drain","quiet"])
+            self.assertFalse(r.monitor_receipt()["continuous_logical_byte_bound_verified"])
+            with patch.object(guest.signal,"SIGKILL",9,create=True),patch.object(guest.os,"killpg",create=True) as kill,patch.object(guest.os,"WNOHANG",1,create=True),patch.object(guest.os,"waitpid",return_value=(0,0)),patch.object(guest,"other_live_guest_processes",return_value=[]):
+                guest.drain_owned_group(p);kill.assert_called_once_with(44,guest.signal.SIGKILL);p.wait.assert_called_once_with(timeout=5)
+
+    def test_exited_leader_left_live_child_is_drained_but_rejected(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);r=object.__new__(guest.GuestRunner);r.deadline=time.monotonic()+30;r.scratch=root;r.env={}
+            r.live_samples=0;r.quiescent_samples=0;r.peak_allocated_bytes=0;r.drained_commands=0
+            p=Mock(pid=44,returncode=0);events=[]
+            def live():events.append("live");r.live_samples+=1
+            def quiet():events.append("quiet")
+            def drain(proc):self.assertIs(proc,p);events.append("drain")
+            # Prelaunch quiet, then live residual child observed at leader
+            # exit, then explicit terminal verification after cleanup.
+            with patch.object(guest,"other_live_guest_processes",side_effect=[[],["45"],[]]) as observed,patch.object(guest.subprocess,"Popen",return_value=p),patch.object(guest,"leader_exited",return_value=True),patch.object(r,"check",side_effect=quiet),patch.object(r,"live_check",side_effect=live),patch.object(guest,"drain_owned_group",side_effect=drain),patch.object(guest.time,"sleep"):
+                with self.assertRaisesRegex(ValueError,"left live children") as cm:r.run(["fixed"],root)
+                self.assertEqual(guest.diag.reason(cm.exception),"guest_command_left_live_children")
+            self.assertEqual(observed.call_count,3)
+            self.assertEqual(events,["quiet","live","drain","quiet"])
+
+    @unittest.skipUnless(guest.os.name=="posix","actual POSIX own process group")
+    def test_real_owned_leader_wait_identity_and_kill_drain(self):
+        import subprocess,sys
+        # Synthetic process only; no actual build. Do not assert a local
+        # test process is container PID1; the fixture controls only its own
+        # child and group, while production separately checks PID isolation.
+        p=subprocess.Popen([sys.executable,"-c","import time; time.sleep(30)"],start_new_session=True)
+        try:
+            self.assertFalse(guest.leader_exited(p.pid))
+            with patch.object(guest,"other_live_guest_processes",return_value=[]):
+                guest.drain_owned_group(p)
+            self.assertEqual(p.returncode,-guest.signal.SIGKILL)
+            self.assertIsNotNone(p.poll())
+            with self.assertRaises(ProcessLookupError):guest.os.killpg(p.pid,0)
+        finally:
+            if p.poll() is None:p.kill();p.wait(timeout=5)
+
     def test_recipe_exact_and_flag_projection(self):
         p=Path(__file__).parent/"fresh_ffbuild_iconv_run_stage.sh.txt"
         data=p.read_bytes();image={**recipe.IMAGE_FIELDS,**{k:v for k,v in recipe.IMAGE_FLAG_SELECTION.items() if v is not None}}
