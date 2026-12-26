@@ -1,0 +1,5 @@
+# Public Windows source projection: Recursive Children
+
+Separate proof of three pinned public recursive child repositories: BoringSSL, libprov and munit. Original public .gitmodules URLs and exact commit/tree metadata checked independently; no redirects or mirror substitution. These are recipe-declared acquisition inputs, not claims of actual linked membership. Other newly observed gitlinks (including pkcs11-provider children) are outside scope and NOT_ACQUIRED. Current exact Git tree metadata showed no further gitlinks in these three, but source closure is not established.
+
+Reuses reviewed bounded stock Git exporter, no source execution/build/install or release. Exact branch-only hosted success requires all three projections and artifact upload; 14-minute overall, 4-minute commands, 25-minute job, 384 MiB per file/uncompressed tar, 60,000 members, 192 MiB artifact, 1 GiB sampled scratch, 3-day retention. All closure/relink/release flags false. Git export attributes can omit or transform bytes. Not a parent source tree or durable source distribution.
