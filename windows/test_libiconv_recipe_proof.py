@@ -5,6 +5,12 @@ import tempfile
 import tarfile
 import unittest
 import copy
+import os
+import shutil
+import subprocess
+import json
+from unittest.mock import patch
+import libiconv_recipe_diagnostics as diag
 from test_archive_compare import archive,record,coff
 import libiconv_recipe_segments as segment
 import libiconv_recipe_result as result
@@ -81,6 +87,60 @@ class RecipeProofTests(unittest.TestCase):
         for key in rec:
             bad=dict(rec);del bad[key]
             with self.subTest(missing=key),self.assertRaises(ValueError):segment.validate_groff(bad)
+    def test_failed_phase_diagnostic_drops_raw_data(self):
+        raw=(b"RF_RECIPE_DIAGNOSTIC_V1 phase guest_preflight\n"
+             b"RF_RECIPE_DIAGNOSTIC_V1 phase stage_verify\n"
+             b"secret signed URL token=raw-private-payload\n"
+             b"RF_RECIPE_DIAGNOSTIC_V1 phase native_tools\n"
+             b"RF_RECIPE_DIAGNOSTIC_V1 failure native_tools generator_digest_mismatch\n")
+        self.assertEqual(diag.parse_stderr(raw),{"status":"GUEST_REPORTED_FAILURE","last_guest_phase":"native_tools","guest_reason":"generator_digest_mismatch"})
+        meta={"status":"HASHED","bytes":len(raw),"sha256":hashlib.sha256(raw).hexdigest()}
+        doc=diag.receipt("guest_execute",1,raw,meta,{"status":"NOT_PRESENT"})
+        self.assertNotIn("raw-private-payload",json.dumps(doc))
+        self.assertFalse(doc["target_recipe_observed"]);self.assertFalse(doc["release_authorized"])
+        self.assertEqual(diag.reason(ValueError("prior generator tool receipt mismatch")),"generator_digest_mismatch")
+        self.assertEqual(diag.reason(ValueError("unknown secret/payload")),"other_value_error")
+    def test_absent_and_invalid_diagnostic_rows(self):
+        self.assertEqual(diag.parse_stderr(b"unknown output")["status"],"NOT_OBSERVED")
+        start=b"RF_RECIPE_DIAGNOSTIC_V1 phase guest_preflight\n"
+        self.assertEqual(diag.parse_stderr(start)["status"],"BREADCRUMB_ONLY")
+        for tail in (start,b"RF_RECIPE_DIAGNOSTIC_V1 phase secret\n",
+                     b"RF_RECIPE_DIAGNOSTIC_V1 failure guest_preflight secret\n",
+                     b"RF_RECIPE_DIAGNOSTIC_V1 phase native_tools",
+                     b"RF_RECIPE_DIAGNOSTIC_V1 phase native_tools\nRF_RECIPE_DIAGNOSTIC_V1 failure guest_preflight io_error\n"):
+            self.assertEqual(diag.parse_stderr(start+tail)["status"],"INVALID")
+        with self.assertRaises(ValueError):diag.receipt("unknown",1,b"",{}, {})
+        with self.assertRaises(ValueError):diag.receipt("guest_execute",0,b"",{}, {})
+    def test_failed_diagnostic_missing_empty_and_bounded_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"guest.stderr"
+            self.assertEqual(diag.read_output(p),(None,{"status":"NOT_PRESENT"}))
+            p.write_bytes(b"")
+            self.assertEqual(diag.read_output(p)[1]["status"],"EMPTY")
+            p.write_bytes(b"private synthetic")
+            with patch("zlib_proof_boundary.read_regular",return_value=b"private synthetic") as rd:
+                raw,info=diag.read_output(p);rd.assert_called_once_with(p,diag.MAX_OUTPUT)
+                self.assertEqual(info["sha256"],hashlib.sha256(raw).hexdigest())
+            with patch("zlib_proof_boundary.read_regular",side_effect=ValueError("oversize")):
+                self.assertEqual(diag.read_output(p),(None,{"status":"REFUSED"}))
+    def test_finish_trap_preserves_original_failure(self):
+        shell=(r"C:\Program Files\Git\bin\bash.exe" if os.name=="nt" else shutil.which("bash"))
+        if not shell or not Path(shell).is_file():self.skipTest("No approved stock Bash")
+        script=(Path(__file__).parent/"libiconv_recipe_proof.sh").read_text()
+        # Run ONLY the exact trap function with inert mock functions, never the
+        # actual workflow, Docker, artifact intake or filesystem cleanup.
+        start=script.index("finish() {\n")
+        end=script.index("trap finish EXIT",start)+len("trap finish EXIT")
+        trap=script[start:end]
+        for initial,cleanup_rc,expected in ((0,0,0),(0,7,7),(23,0,23),(23,7,23)):
+            with self.subTest(initial=initial,cleanup=cleanup_rc):
+                fixture=("set -euo pipefail\nwork=fixture\nhost_phase=fixture\n"
+                         "python3() { printf 'diagnostic:%s\\n' \"$5\"; return 0; }\n"
+                         "cleanup() { printf 'cleanup\\n'; return "+str(cleanup_rc)+"; }\n"+
+                         trap+"\nexit "+str(initial)+"\n")
+                run=subprocess.run([shell,"-c",fixture],capture_output=True,text=True,timeout=10)
+                self.assertEqual(run.returncode,expected,run.stderr)
+                self.assertEqual(run.stdout.splitlines(),(["diagnostic:"+str(initial)] if initial else [])+["cleanup"])
     def test_mismatch_output_cannot_include_archives(self):
         def tar(names):
             out=io.BytesIO()

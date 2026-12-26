@@ -13,6 +13,13 @@ import libiconv_commit_metadata as meta
 import libiconv_index_guest as index
 import libiconv_index_intake as intake
 import libiconv_recipe_segments as recipe
+import libiconv_recipe_diagnostics as diag
+
+current_phase="guest_preflight"
+def phase(value):
+    global current_phase
+    current_phase=value
+    diag.breadcrumb(value)
 
 EXPECTED_DIFF="aac791d607a558c769384351442b978d87de2c6bb43d26900519870068dc970c"
 EXPECTED_TOOLS="254a9689be4c92c74af8df18bc4ec52c18138c52c1e731099fcf6c84a24e3b74"
@@ -30,7 +37,9 @@ def finalize(out,receipt):
     subprocess.run(["tar","--format=ustar","-C",str(out),"-cf","-",*names],check=True,timeout=30)
 
 def main():
+    phase("guest_preflight")
     need(os.name=="posix" and os.getuid()>0 and sorted(p.name for p in Path("/sys/class/net").iterdir())==["lo"],"isolated guest required")
+    phase("stage_verify")
     evidence=Path("/evidence");st=Path("/stage")
     mr=(evidence/"staged.json").read_bytes();tr=(evidence/"full-git-trees.json").read_bytes()
     meta.stage_metadata_preflight(mr,tr)
@@ -38,14 +47,18 @@ def main():
     need(initial==(evidence/"host-stage-verification.json").read_bytes(),"host/guest stage mismatch")
     body=(evidence/"libiconv.commit-body").read_bytes();shallow=(evidence/"shallow").read_bytes()
     need(sha(body)==intake.BODY_SHA and sha(shallow)==intake.SHALLOW_SHA,"original Git metadata mismatch")
+    phase("copy_source")
     work=Path("/work");scratch=work/"bootstrap-scratch";scratch.mkdir();out=Path("/out");r=stage.Runner(scratch,out)
     source=work/"iconv";shutil.copytree(st/"sources/iconv",source,symlinks=True)
     records=json.loads(tr,object_pairs_hook=meta.distinct)["repositories"]
+    phase("reconstruct_index")
     idx=index.reconstruct(r,source,records[0]["files"],body,shallow)
     need(idx["actual_git_index_sha256"]==boot.EXPECTED_INDEX and idx["po_m4_index_blob"]==boot.EXPECTED_PO,"original index/baseline mismatch")
+    phase("native_tools")
     native=stage.manifest.canonical_json(boot.tools(r,source))
     need(sha(native)==EXPECTED_TOOLS,"prior generator tool receipt mismatch")
     (out/"generator-tools.json").write_bytes(native)
+    phase("groff")
     groff_name=shutil.which("groff",path=r.env["PATH"]);need(groff_name is not None,"missing observed native generator groff")
     groff=Path(groff_name).resolve(strict=True)
     extra={"name":"groff","path":str(groff),"sha256":stage.sha_file(groff),"version":r.run([str(groff),"--version"],source,cap=64*1024).decode().splitlines()[0],
@@ -53,13 +66,17 @@ def main():
     recipe.validate_groff(extra)
     (out/"extra-generator-tool.json").write_bytes(stage.manifest.canonical_json(extra))
     def check():need(time.monotonic()<r.deadline,"recipe evidence deadline")
+    phase("snapshot_before")
     before=boot.snapshots(source,check)
+    phase("autogen")
     boot.run_bootstrap(r,source,out)
+    phase("snapshot_after")
     after=boot.snapshots(source,check)
     rows=boot.changes(before,after)
     diff=stage.manifest.canonical_json({"schema":"libiconv-generated-path-diff-v1","before_count":len(before),"after_count":len(after),"changes":rows})
     need(len(diff)<=boot.MAX_DIFF,"generated diff cap")
     (out/"generated-diff.json").write_bytes(diff)
+    phase("regeneration_gate")
     need(r.run(stage.GIT+["rev-parse","HEAD"],source).strip().decode()==meta.COMMIT,"generator changed HEAD")
     need(sha(r.run(stage.GIT+["ls-files","--stage","-z"],source))==boot.EXPECTED_INDEX,"generator changed index")
     need(r.run(stage.GIT+["rev-parse",":srcm4/po.m4"],source).strip().decode()==boot.EXPECTED_PO,"po.m4 baseline mismatch")
@@ -75,25 +92,30 @@ def main():
        "historical_binary_correspondence_verified":False,"source_assembly_verified":False,
        "notice_completeness_verified":False,"relink_verified":False,"release_authorized":False}
     if sha(diff)!=EXPECTED_DIFF:
+        phase("stage_reverify")
         final=stage.manifest.canonical_json(stage.manifest.verify(str(st),str(evidence/"staged.json"),meta.STAGE_MANIFEST_SHA))
         need(final==initial,"immutable stage changed")
         (out/"stage-verification.json").write_bytes(final)
         (out/"bootstrap-log.json").unlink()  # mismatch evidence is path/hash metadata only
         outcome["status"]="GENERATED_DIFF_MISMATCH_TARGET_NOT_RUN"
+        phase("finalize")
         finalize(out,outcome);return
     need(len(rows)==351 and all(x["status"]=="added" for x in rows),"prior exact additions mismatch")
     for name in ("configure","libcharset/configure","config.h.in","srclib/Makefile.gnulib","srclib/Makefile.in"):
         need(name in after and after[name]["kind"]=="file","required generated output missing")
     # Execute actual original configure/make/install suffix only after exact
     # regeneration; not a rewritten configure command and not second autogen.
+    phase("target_segment")
     exact=(st/"recipes/20-libiconv.sh").read_bytes()
     suffix,wrapper=recipe.recipe_suffix(exact)
     seg=scratch/"target-segment.sh";seg.write_bytes(wrapper)
     (out/"target-segment-metadata.json").write_bytes(stage.manifest.canonical_json(
         {"recipe_sha256":recipe.RECIPE_SHA,"original_suffix_sha256":sha(suffix),"wrapper_sha256":sha(wrapper)}))
     install=work/"install";need(not install.exists(),"fresh install path required")
+    phase("target_context")
     context=recipe.target_context(r,source,install,os.environ)
     (out/"target-tools.json").write_bytes(stage.manifest.canonical_json(context))
+    phase("target_recipe")
     rawlog=scratch/"target.log"
     r.run(["/bin/bash",str(seg)],source,target=rawlog,cap=8*1024**2)
     # Bounded target trace as one text file; no source/archive contents here.
@@ -103,12 +125,15 @@ def main():
     (out/"target-log.json").write_bytes(stage.manifest.canonical_json(
        {"stdout_sha256":sha(stdout),"stderr_sha256":sha(stderr),"stdout_base64":base64.b64encode(stdout).decode(),
         "stderr_base64":base64.b64encode(stderr).decode()}))
+    phase("validate_install")
     recipe.validate_install(install)
+    phase("raw_archives")
     archives={}
     for name in recipe.ARCHIVES:
         path=install/"opt/ffbuild/lib"/name
         archives[name]={"raw":recipe.archive_metadata(r,path,source)}
         shutil.copyfile(path,out/("raw-"+name))
+    phase("postprocess")
     upstream=(evidence/"tools/zlib_ffbuild_run_stage.sh.txt").read_bytes()
     block=recipe.postprocess_projection(upstream);project=scratch/"postprocess.sh";project.write_bytes(block)
     postlog=scratch/"post.log";r.run(["/bin/bash","-ex",str(project)],source,target=postlog,cap=1024*1024)
@@ -118,19 +143,24 @@ def main():
         {"stdout_sha256":sha(postout),"stderr_sha256":sha(posterr),"stdout_base64":base64.b64encode(postout).decode(),
          "stderr_base64":base64.b64encode(posterr).decode(),"projection_sha256":sha(block),"full_upstream_script_executed":False}))
     recipe.validate_install(install)
+    phase("post_archives")
     for name in recipe.ARCHIVES:
         path=install/"opt/ffbuild/lib"/name;post=recipe.archive_metadata(r,path,source);a=archives[name]["raw"]
         need(post["ordered_members"]==a["ordered_members"] and post["bytes"]<=a["bytes"],"postprocess archive member/size mismatch")
         need(post["bytes"]<a["bytes"] or post["sha256"]==a["sha256"],"unchanged size archive bytes differ")
         archives[name]["postprocess"]=post;shutil.copyfile(path,out/("post-"+name))
     (out/"archives.json").write_bytes(stage.manifest.canonical_json(archives))
+    phase("stage_reverify")
     final=stage.manifest.canonical_json(stage.manifest.verify(str(st),str(evidence/"staged.json"),meta.STAGE_MANIFEST_SHA))
     need(final==initial,"immutable stage changed")
     (out/"stage-verification.json").write_bytes(final)
     outcome.update(status="TARGET_RECIPE_AND_POSTPROCESS_OBSERVED",target_configure_performed=True,target_compile_or_link_performed=True,
        postprocess_projection_executed=True,historical_selected_libiconv_sha256=recipe.HISTORICAL_ICONV,
        postprocess_libiconv_hash_equals_prior_observation=archives["libiconv.a"]["postprocess"]["sha256"]==recipe.HISTORICAL_ICONV)
+    phase("finalize")
     finalize(out,outcome)
 if __name__=="__main__":
     try:main()
-    except (OSError,ValueError,RuntimeError,KeyError,StopIteration):raise SystemExit("isolated_libiconv_recipe_refused")
+    except Exception as exc:
+        diag.breadcrumb(current_phase,diag.reason(exc))
+        raise SystemExit("isolated_libiconv_recipe_refused")
