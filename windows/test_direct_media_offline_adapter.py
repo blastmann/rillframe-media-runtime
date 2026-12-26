@@ -1,5 +1,8 @@
 import hashlib
 import json
+import os
+import re
+import subprocess
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -15,6 +18,19 @@ class OfflineAdapter(unittest.TestCase):
             with self.assertRaises(ValueError):d.replace_one(raw,b"b\n",b"c\n")
         with self.assertRaises(ValueError):d.checksum_line("a"*64,"bad;command")
 
+    @unittest.skipUnless(os.name=="posix","requires native Bash, never WSL")
+    def test_error_trap_preserves_bash_exit_semantics(self):
+        base=b"set -euo pipefail\n"
+        for body in (b"false\nprintf unreachable\n",b"false | true\nprintf unreachable\n",
+                     b"f() { false; }; f\nprintf unreachable\n",b"if false; then false; fi\nprintf ok\n"):
+            normal=subprocess.run(["/bin/bash"],input=base+body,capture_output=True)
+            traced=subprocess.run(["/bin/bash"],input=base+d.bash_error_trap("mingw")+body,capture_output=True)
+            self.assertEqual((normal.returncode,normal.stdout),(traced.returncode,traced.stdout))
+            lines=traced.stderr.splitlines()
+            self.assertTrue(all(re.fullmatch(rb"RF_WHOLE_RUNTIME_ERR mingw [1-9][0-9]{0,4} [1-9][0-9]{0,2}",line) for line in lines))
+            if body.startswith(b"false"):self.assertEqual(len(lines),1)
+            if not normal.returncode:self.assertFalse(lines)
+
     def test_common_and_nested_cargo(self):
         common=b'    git clone --depth=1 https://github.com/afishhh/subrandr.git\n    cargo xtask install --prefix "$@"\n'
         self.assertEqual(d.transform_common(common),b'    cargo run --locked --offline --package xtask -- install --prefix "$@"\n')
@@ -24,7 +40,8 @@ class OfflineAdapter(unittest.TestCase):
 
     def test_mingw_fixed_acquisitions_are_removed(self):
         # Synthetic small seam fixture, not the complete upstream script.
-        raw=(b'gitclone="git clone --depth=1 --recursive --shallow-submodules"\n'
+        raw=(b'set -euo pipefail\n'
+             b'gitclone="git clone --depth=1 --recursive --shallow-submodules"\n'
              b'$gitclone https://github.com/FFmpeg/FFmpeg.git ffmpeg\n'
              b'$gitclone -b v2.1 https://github.com/LuaJIT/LuaJIT.git\n'
              b'$gitclone https://github.com/saitoha/libsixel.git\n'
@@ -43,6 +60,7 @@ class OfflineAdapter(unittest.TestCase):
         for old in (b'git clone',b'gitclone',b'wget',b'tar -xzf',b'meson wrap install',b'meson subprojects download'):
             self.assertNotIn(old,actual)
         self.assertIn(b'--wrap-mode=nodownload',actual)
+        self.assertIn(d.bash_error_trap("mingw"),actual)
         for n,_,_,digest in profile.WRAP_ASSETS:
             self.assertIn(n.encode(),actual);self.assertIn(digest.encode(),actual)
         self.assertIn(profile.CPP_ARCHIVE[3].encode(),actual)
@@ -70,6 +88,12 @@ class OfflineAdapter(unittest.TestCase):
             b'sha256sum -c SHA256SUMS',
         )]
         self.assertEqual(positions, sorted(positions))
+        from whole_direct_runtime import RUNTIME_STAGES
+        markers=[b"RF_WHOLE_RUNTIME_STAGE "+label.encode("ascii")+b"'" for label in RUNTIME_STAGES]
+        self.assertTrue(all(actual.count(marker)==1 for marker in markers))
+        self.assertEqual([actual.index(marker) for marker in markers],sorted(actual.index(marker) for marker in markers))
+        self.assertIn(d.bash_error_trap("producer"),actual)
+        self.assertTrue(actual.endswith(b"printf '%s\\n' 'RF_WHOLE_RUNTIME_STAGE complete'\n"))
         old = raw.replace(b'    cp "$root/windows/link_material_preservation.py" "$root/out/build/"\n'
                           b'    python3 -B "$root/windows/link_material_preservation.py" "$root/out" "$root/review-evidence" "$PWD/build" "$FFBUILD_PREFIX"\n',b'')
         # This is the exact predecessor, not arbitrary malformed input.

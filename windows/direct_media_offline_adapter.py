@@ -49,7 +49,18 @@ def checksum_line(digest, path):
     return f'echo "{digest}  {path}" | sha256sum --strict -c -\n'.encode("ascii")
 
 
+def bash_error_trap(role):
+    # The original two top-level Bash scripts already use set -euo pipefail.
+    # Do NOT enable errtrace, change errexit or add an explicit exit: retain
+    # Bash's native ERR/errexit semantics. Report only literal role and numeric
+    # failing line/status; no BASH_COMMAND, arguments, environment or paths.
+    need(role in ("producer","mingw"),"fixed error trace role")
+    return (b"trap 'rf_failure_rc=$?; printf \"RF_WHOLE_RUNTIME_ERR "+role.encode("ascii")+
+            b" %s %s\\n\" \"$LINENO\" \"$rf_failure_rc\" >&2' ERR\n")
+
+
 def transform_mingw(raw):
+    raw=replace_one(raw,b"set -euo pipefail\n",b"set -euo pipefail\n"+bash_error_trap("mingw"))
     # Exact original CI script has these five direct clones; subrandr is in
     # build-common, and windows-rs is a separate sparse moving clone.
     for line in (
@@ -152,8 +163,28 @@ git -C subrandr diff -- xtask/src/build.rs > "$root/out/build/subrandr-offline.p
                       b'    python3 -B "$root/windows/link_material_preservation.py" "$root/out" "$root/review-evidence" "$PWD/build" "$FFBUILD_PREFIX"\n'
                       b'    python3 -B "$root/windows/candidate_manifest.py" "$root/out" "$root/review-evidence"\n')
     need(raw.count(candidate_tail)==1,"post-test candidate material receipt seam differs")
-    # The still-unconnected future wrapper is responsible for enforcing the
-    # candidate/link evidence upload policy. This script never invokes upload.
+    # Fixed, literal phase breadcrumbs in the existing derived script. They
+    # are emitted only to the private runtime log, scanned after failure by a
+    # fixed-enum parser. The original recipe and all success checks are intact.
+    def before(seam, label):
+        nonlocal raw
+        marker=b"printf '%s\\n' 'RF_WHOLE_RUNTIME_STAGE "+label.encode("ascii")+b"'\n"
+        raw=replace_one(raw,seam,marker+seam)
+    before(b'set -euo pipefail\n',"setup")
+    raw=replace_one(raw,b"set -euo pipefail\n",b"set -euo pipefail\n"+bash_error_trap("producer"))
+    before(b'verify_staged_source mpv ',"source_verification")
+    before(b'LC_ALL=C ./ci/build-mingw64-full.sh ',"compile")
+    before(b'echo "$SUBRANDR_LOCK_SHA  subrandr/Cargo.lock"',"postcompile")
+    before(b'python3 -B "$root/windows/link_evidence.py" collect ',"link_evidence")
+    before(b'(cd artifact && wine ./mpv.com -v --no-config)',"wine_smoke")
+    before(b'meson test -C build --print-errorlogs',"meson_tests")
+    before(b'python3 -B "$root/windows/link_evidence.py" verify-pointer ',"verify_pointer")
+    before(b'    cp "$root/windows/link_material_preservation.py" ',"preserve_material")
+    before(b'    python3 -B "$root/windows/candidate_manifest.py" ',"candidate_manifest")
+    before(b'find . -type f ! -name SHA256SUMS ',"output_checksums")
+    raw=replace_one(raw,b"sha256sum -c SHA256SUMS\n",b"sha256sum -c SHA256SUMS\nprintf '%s\\n' 'RF_WHOLE_RUNTIME_STAGE complete'\n")
+    # The wrapper remains responsible for candidate/link evidence upload
+    # policy. This script never invokes upload.
     return raw
 
 
