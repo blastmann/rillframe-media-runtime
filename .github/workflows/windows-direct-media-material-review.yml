@@ -7,6 +7,14 @@ on:
         type: boolean
         default: false
         required: true
+      materialize_retained:
+        description: Reacquire and verify retained material in one offline guest; no target build
+        type: boolean
+        default: false
+      verify_cargo_metadata:
+        description: Also require fixed-image Cargo metadata --locked --offline (no target build)
+        type: boolean
+        default: false
       candidate_version:
         description: Exact forward numeric candidate version
         type: string
@@ -15,7 +23,7 @@ permissions:
   contents: read
 jobs:
   direct-material-review:
-    if: github.repository == 'blastmann/rillframe-media-runtime' && github.ref == 'refs/heads/proof/windows-direct-media-material-20261226' && github.run_attempt == 1 && inputs.review_direct_material
+    if: github.repository == 'blastmann/rillframe-media-runtime' && github.ref == 'refs/heads/proof/windows-direct-media-material-20261226' && github.run_attempt == 1 && inputs.review_direct_material && !inputs.materialize_retained && !inputs.verify_cargo_metadata
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -35,6 +43,32 @@ jobs:
         with:
           name: direct-media-material-review-only-${{ github.sha }}
           path: ${{ runner.temp }}/rillframe-direct-media-material-review/direct-media-material-review-only.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: false
+  direct-retained-materialization:
+    if: github.repository == 'blastmann/rillframe-media-runtime' && github.ref == 'refs/heads/proof/windows-direct-media-material-20261226' && github.run_attempt == 1 && inputs.materialize_retained && !inputs.review_direct_material
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test fixed retained guest and archive contracts
+        run: python3 -B -m unittest discover -s windows -p 'test_direct_media*.py'
+      - name: Reacquire and materialize verified sources without target build
+        env:
+          RILLFRAME_DIRECT_REVIEW: 'true'
+          RILLFRAME_DIRECT_MATERIALIZE: ${{ inputs.materialize_retained }}
+          RILLFRAME_DIRECT_CARGO_METADATA: ${{ inputs.verify_cargo_metadata }}
+          RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+        run: python3 -B windows/direct_media_retained_driver.py
+      - name: Retain only sanitized same-run materialization receipt
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: direct-retained-materialization-proof-${{ github.sha }}
+          path: ${{ runner.temp }}/rillframe-direct-retained-proof/direct-retained-materialization-proof.json
           if-no-files-found: error
           retention-days: 7
           overwrite: false
