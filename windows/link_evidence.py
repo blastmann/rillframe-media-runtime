@@ -408,7 +408,8 @@ def linker_identity(command, response_tokens):
     # Unsupported link selection or non-Actions environments remain unresolved.
     if (os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("GITHUB_REPOSITORY") != "blastmann/rillframe-media-runtime"
-            or not os.environ.get("CONTAINER_ID")):
+            or not os.environ.get("CONTAINER_ID")
+            or os.environ.get("RILLFRAME_FRESH_PREFIX_IMAGE_ID")):
         return {"verified_pinned_ld": False, "reason": "producer_identity_unverified"}
     diagnostics = {}
     def known_tool(path):
@@ -435,6 +436,23 @@ def linker_identity(command, response_tokens):
                 "no_linker_override": True, "proof_actions_identity": True}
     except (ValueError, OSError, KeyError, IndexError, subprocess.SubprocessError):
         return {"verified_pinned_ld": False, "reason": "linker_identity_probe_failed", **diagnostics}
+
+
+def producer_image_observation():
+    fresh = os.environ.get("RILLFRAME_FRESH_PREFIX_IMAGE_ID")
+    if fresh:
+        if (not re.fullmatch(r"sha256:[0-9a-f]{64}", fresh)
+                or os.environ.get("GITHUB_ACTIONS") != "true"
+                or os.environ.get("GITHUB_REPOSITORY") != "blastmann/rillframe-media-runtime"
+                or os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+                or os.environ.get("GITHUB_REF") != "refs/heads/main"
+                or os.environ.get("GITHUB_WORKFLOW_REF") != "blastmann/rillframe-media-runtime/.github/workflows/windows-whole-fresh-prefix.yml@refs/heads/main"
+                or os.environ.get("GITHUB_RUN_ATTEMPT") != "1"):
+            raise ValueError("Unbound fresh prefix image observation")
+        # Outer job verifies actual local image ID; historical pinned linker
+        # classification stays false for this fresh path.
+        return "fresh-local-image-id:" + fresh
+    return archive_evidence.IMAGE
 
 
 def source_date_evidence(build_date_object, pe_headers):
@@ -557,7 +575,7 @@ def collect(source, packaged, log, output, recipe, ar, strip, objdump, ffbuild_p
     for name, path in configs.items():
         copy_evidence(path, output / name)
     write_json(output / "toolchain-intake.json", {
-        "container_image": "ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-lgpl@sha256:dab52ef55a953011d2b476462d16ca5948f982fad4f9c4cca2662b441ee6bedf",
+        "container_image": producer_image_observation(),
         "strip_arguments": list(STRIP_ARGUMENTS),
         "source_date_evidence": date_evidence,
         "rust_toolchain_evidence": rust_evidence,
