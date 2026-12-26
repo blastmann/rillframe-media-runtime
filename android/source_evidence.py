@@ -23,6 +23,15 @@ MAX_ENTRIES=100000
 MAX_TOTAL=2*1024*MIB
 MAX_NOTICE=4*MIB
 MAX_NOTICES=256
+# The exact pinned mpv-android tree intentionally tracks this symlink to the
+# NDK-generated directory, absent before ndk-build. No other dangling link or
+# traversal through this deferred endpoint is permitted.
+MPV_ANDROID_PIN="fdf74f6830c47dbaa8a22ac79726e8303f1db5af"
+MPV_ANDROID_URL="https://github.com/mpv-android/mpv-android.git"
+JNI_LINK="app/src/main/jniLibs"
+JNI_TARGET="libs/"
+JNI_GENERATED="app/src/main/libs"
+JNI_LINK_BLOB="2f36f26d381a244aea335c0a8fa6f6d3c6ea5c38"
 
 
 def need(ok, reason):
@@ -56,13 +65,17 @@ def safe_symlink(path,target):
     return target
 
 
-def validate_symlink_graph(rows):
+def validate_symlink_graph(rows,allow_mpv_jni=False):
     """Resolve every source link with actual component/alias semantics.
 
-    Dangling links are refused, including targets that might be generated later.
+    Dangling links are refused except one exact pinned mpv-android generated
+    directory link, and no alias may resolve through that deferred endpoint.
     The virtual inventory root is an ordinary directory. Every intermediate
     real component must exist as a directory; no links into omitted Git state.
     """
+    if allow_mpv_jni:
+        need(rows.get(JNI_LINK)=={"kind":"symlink","target":JNI_TARGET} and JNI_GENERATED not in rows,
+             "pinned generated JNI source link mismatch")
     for name, row in rows.items():
         if row["kind"]!="symlink":continue
         stack=name.split("/")[:-1]
@@ -79,7 +92,14 @@ def validate_symlink_graph(rows):
                 need(bool(stack),"source symlink escapes root");stack.pop();continue
             need(component.casefold()!=".git","forbidden Git symlink target")
             candidate="/".join(stack+[component]);node=rows.get(candidate)
-            need(node is not None,"dangling source symlink target")
+            if node is None:
+                # Exact source link itself, terminal generated directory, no
+                # alias expansion or remaining traversal ('.' represents the
+                # literal trailing slash of the pinned raw five-byte target).
+                need(allow_mpv_jni and name==JNI_LINK and row["target"]==JNI_TARGET and
+                     candidate==JNI_GENERATED and expansions==0 and list(pending)==["."],
+                     "dangling source symlink target")
+                break
             if node["kind"]=="symlink":
                 expansions+=1;need(expansions<=64,"source symlink cycle or expansion cap")
                 pending.extendleft(reversed(target_parts(node["target"])))
@@ -99,7 +119,7 @@ def file_hash(path):
     return {"kind":"file","bytes":count,"sha256":h.hexdigest(),"executable":bool(s.st_mode&0o111)},git.hexdigest()
 
 
-def directory_inventory(root):
+def directory_inventory(root,allow_mpv_jni=False):
     need(root.is_dir() and not root.is_symlink(),"source root shape")
     rows={};total=0
     def walk(d,rel):
@@ -113,7 +133,7 @@ def directory_inventory(root):
             elif stat.S_ISREG(s.st_mode):
                 rows[p],_=file_hash(child);total+=rows[p]["bytes"];need(total<=MAX_GROUP,"source filesystem byte bound")
             else:raise ValueError("special source filesystem entry")
-    walk(root,"");validate_symlink_graph(rows);return rows
+    walk(root,"");validate_symlink_graph(rows,allow_mpv_jni);return rows
 
 
 class LimitedRead:
@@ -123,7 +143,7 @@ class LimitedRead:
         b=self.stream.read(n);self.total+=len(b);return b
 
 
-def tar_inventory(archive,strip_root):
+def tar_inventory(archive,strip_root,allow_mpv_jni=False):
     need(archive.is_file() and not archive.is_symlink() and 0<archive.stat().st_size<=128*MIB,"source archive bound")
     if archive.name.endswith(".tar.gz"):opener=gzip.open
     elif archive.name.endswith(".tar.xz"):opener=lzma.open
@@ -177,7 +197,7 @@ def tar_inventory(archive,strip_root):
         need(target in rows and rows[target]["kind"]=="file" and target not in hard,"unresolved source hardlink")
         rows[p]=dict(rows[target]);total+=rows[p]["bytes"];need(total<=MAX_GROUP,"TAR expanded hardlink payload cap")
     need(rows and len(rows)<=MAX_ENTRIES,"source TAR inventory cap")
-    validate_symlink_graph(rows)
+    validate_symlink_graph(rows,allow_mpv_jni)
     return rows
 
 
@@ -268,14 +288,23 @@ def archive_sha(path):
     with path.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
 
 
+
+def deferred_jni_policy(name,pin,url):
+    if name=="mpv-android" and pin==MPV_ANDROID_PIN and url==MPV_ANDROID_URL:
+        return {"path":JNI_LINK,"target":JNI_TARGET,"gitBlob":JNI_LINK_BLOB,"generatedPath":JNI_GENERATED}
+    return None
+
 def verify_group(name,pin,url,archive,root,out):
     git=url.endswith(".git");a_sha=archive_sha(archive);need(git or a_sha==pin,"declared archive digest mismatch")
-    archived=tar_inventory(archive,not git);fs=directory_inventory(root);need(archived==fs,"source TAR/extracted tree mismatch")
+    policy=deferred_jni_policy(name,pin,url);deferred=policy is not None
+    archived=tar_inventory(archive,not git,deferred);fs=directory_inventory(root,deferred);need(archived==fs,"source TAR/extracted tree mismatch")
+    if deferred:need(git_oid("blob",JNI_TARGET.encode())==JNI_LINK_BLOB,"generated JNI source link blob mismatch")
     # Original source is observed BEFORE the product patch and generated files.
     commits=git_snapshot(root,pin,fs) if git else []
     notices=notice_candidates(root,fs,name,out/"licenses"/name)
     return {"group":name,"declaredPin":pin,"archiveName":archive.name,"archiveSha256":a_sha,"archiveBytes":archive.stat().st_size,
-            "tree":inventory_summary(fs),"gitRepositories":commits,"noticeCandidates":notices,"originalSourceObserved":True}
+            "tree":inventory_summary(fs),"gitRepositories":commits,"noticeCandidates":notices,"originalSourceObserved":True,
+            "deferredGeneratedJniLink":policy}
 
 
 
@@ -312,17 +341,36 @@ def capture_generated(work,out,arch):
     write_json(out/"build"/f"generated-{arch}.json",{"schema":"android-generated-build-observation-v1","architecture":arch,"files":rows,"configuredNinjaGraphObserved":True,"actualLinkCommandVerified":False,"actualLinkClosureVerified":False})
 
 
+
+def verify_generated_jni_link(source):
+    # Verify the intentionally absent target now exists as the exact ordinary
+    # internal NDK output directory, with its three ABI directory roots.
+    p=source
+    need(p.is_dir() and not p.is_symlink() and p.resolve(strict=True)==p,"generated source root identity")
+    for component in ("app","src","main","libs"):
+        p=p/component;need(stat.S_ISDIR(p.lstat().st_mode),"generated JNI directory alias")
+    link=source/JNI_LINK
+    need(stat.S_ISLNK(link.lstat().st_mode) and os.readlink(link)==JNI_TARGET and link.resolve(strict=True)==p,"generated JNI link target mismatch")
+    for abi in ("arm64-v8a","armeabi-v7a","x86_64"):
+        need(stat.S_ISDIR((p/abi).lstat().st_mode),"generated JNI ABI directory alias")
+    return p
+
 def native_link_observation(work,out):
     # Package validation has already selected these exact 30 library bytes.
     names="mpv player c++_shared avcodec avdevice avfilter avformat avutil swresample swscale".split()
-    abis=("arm64-v8a","armeabi-v7a","x86_64");libs=work/"mpv-android/app/src/main/libs";results=[]
+    abis=("arm64-v8a","armeabi-v7a","x86_64");source=work/"mpv-android";libs=verify_generated_jni_link(source);results=[]
+    def directory_identity():
+        paths=[source,source/"app",source/"app/src",source/"app/src/main",source/JNI_LINK,libs]+[libs/abi for abi in abis]
+        return [(s.st_dev,s.st_ino,s.st_mode) for path in paths for s in (path.lstat(),)]
+    before_dirs=directory_identity()
     for abi in abis:
         for name in names:
             path=libs/abi/f"lib{name}.so";before,_=file_hash(path)
             raw=bounded_command(["llvm-readelf","-dW",str(path)],cap=256*1024,timeout=15);after,_=file_hash(path);need(before==after,"native bytes changed during dynamic observation")
             text=raw.decode("utf-8","strict");needed=re.findall(r"\(NEEDED\).*?\[([^\]\r\n]+)\]",text);need("Dynamic section" in text and text.count("(NEEDED)")==len(needed)<=64 and all(re.fullmatch(r"[A-Za-z0-9_.+-]+",n) for n in needed),"native dynamic dependency shape")
             results.append({"library":f"lib/{abi}/lib{name}.so","bytes":before["bytes"],"sha256":before["sha256"],"needed":needed,"dynamicReportSha256":sha(raw)})
-    write_json(out/"build/native-link-observation.json",{"schema":"android-native-dynamic-observation-v1","libraries":results,"actualDynamicDependenciesObserved":True,"actualStaticLinkInputsVerified":False,"actualLinkClosureVerified":False,"relinkVerified":False,"releaseAuthorized":False})
+    need(verify_generated_jni_link(source)==libs and directory_identity()==before_dirs,"generated JNI directory changed during native observation")
+    write_json(out/"build/native-link-observation.json",{"schema":"android-native-dynamic-observation-v1","libraries":results,"actualDynamicDependenciesObserved":True,"deferredGeneratedJniLinkResolved":True,"actualStaticLinkInputsVerified":False,"actualLinkClosureVerified":False,"relinkVerified":False,"releaseAuthorized":False})
 
 
 def validate_output(out,expected):
@@ -334,7 +382,7 @@ def validate_output(out,expected):
     notices=set()
     for g in groups:
         name=g["group"];pin,url=expected[name];archive=name+".tar.gz" if url.endswith(".git") else url.rsplit("/",1)[1]
-        p=out/"sources"/archive;need(g["declaredPin"]==pin and g["archiveName"]==archive and g["archiveBytes"]==p.stat().st_size and g["archiveSha256"]==archive_sha(p),"source archive changed during build")
+        p=out/"sources"/archive;need(g["declaredPin"]==pin and g["deferredGeneratedJniLink"]==deferred_jni_policy(name,pin,url) and g["archiveName"]==archive and g["archiveBytes"]==p.stat().st_size and g["archiveSha256"]==archive_sha(p),"source archive changed during build")
         for n in g["noticeCandidates"]:
             leaf=n["outputName"];need(PurePosixPath(leaf).name==leaf and leaf not in (".",".."),"notice evidence name")
             key=f"{name}/{leaf}";need(key not in notices,"notice evidence alias");notices.add(key);b,_=file_hash(out/"licenses"/key);need(b["bytes"]==n["bytes"] and b["sha256"]==n["sha256"],"notice evidence changed")
@@ -349,16 +397,22 @@ def validate_output(out,expected):
     rec=read(out/"build/native-link-observation.json");needed={r["library"]:r["sha256"] for r in rec["libraries"]};actual={}
     for line in (out/"libraries.sha256").read_text(encoding="ascii").splitlines():
         m=re.fullmatch(r"([0-9a-f]{64})  (.+)",line);need(m and m[2] not in actual,"native package checksum shape");actual[m[2]]=m[1]
-    need(len(needed)==len(rec["libraries"])==30 and needed==actual and rec["actualStaticLinkInputsVerified"] is False and rec["releaseAuthorized"] is False,"dynamic evidence not bound to actual packaged library bytes")
+    need(len(needed)==len(rec["libraries"])==30 and needed==actual and rec["deferredGeneratedJniLinkResolved"] is True and rec["actualStaticLinkInputsVerified"] is False and rec["releaseAuthorized"] is False,"dynamic evidence not bound to actual packaged library bytes")
 
 def main():
     need(os.name=="posix" and os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("GITHUB_REPOSITORY")=="blastmann/rillframe-media-runtime" and os.environ.get("GITHUB_REF")=="refs/heads/main" and os.environ.get("GITHUB_RUN_ATTEMPT")=="1" and os.environ.get("RILLFRAME_CANDIDATE_VERSION"),"hosted candidate source evidence only")
     lock=source_lock(Path(__file__).with_name("sources.lock"));expected={n:(p,u) for n,p,u in lock};out=Path("out").resolve();work=Path("work").resolve();args=sys.argv[1:]
     if len(args)==2 and args[0] in ("preflight","record"):
         op,name=args;pin,url=expected[name];git=url.endswith(".git");archive=out/"sources"/(name+".tar.gz" if git else url.rsplit("/",1)[1]);root=work/name if name in ("mpv-android","gas-preprocessor") else work/"mpv-android/buildscripts/deps"/name
-        if op=="preflight":need(not git and archive_sha(archive)==pin,"preflight requires pinned release archive");tar_inventory(archive,True)
-        else:write_json(out/"build"/f"source-evidence-{name}.json",verify_group(name,pin,url,archive,root,out))
+        try:
+            if op=="preflight":need(not git and archive_sha(archive)==pin,"preflight requires pinned release archive");tar_inventory(archive,True)
+            else:write_json(out/"build"/f"source-evidence-{name}.json",verify_group(name,pin,url,archive,root,out))
+        except (ValueError,OSError,subprocess.SubprocessError,tarfile.TarError) as error:
+            fixed={"dangling source symlink target":"dangling_symlink", "source symlink escapes root":"symlink_escape", "source symlink cycle":"symlink_cycle", "source symlink cycle or expansion cap":"symlink_expansion_cap", "pinned generated JNI source link mismatch":"generated_jni_link_mismatch", "source TAR/extracted tree mismatch":"archive_tree_mismatch", "source Git checkout not clean":"git_checkout_dirty", "Git tracked blob bytes mismatch":"git_blob_mismatch", "missing/excessive source notice candidates":"notice_candidates_missing_or_excessive", "known exact notice candidate missing":"known_notice_missing", "source TAR discovered path cap":"archive_path_cap"}
+            reason=fixed.get(str(error),"source_validation_refused") if type(error) is ValueError else "source_io_refused"
+            raise SystemExit(f"source_evidence_refused group={name} phase={op} reason={reason}") from None
     elif len(args)==2 and args[0]=="generated":capture_generated(work,out,args[1])
+    elif args==["verify-generated-jni"]:verify_generated_jni_link(work/"mpv-android")
     elif args==["native-link"]:native_link_observation(work,out)
     elif args==["validate-output"]:validate_output(out,expected)
     elif args==["patch"]:
@@ -370,7 +424,7 @@ def main():
     elif args==["finalize"]:
         groups=[]
         for name in sorted(expected):
-            p=out/"build"/f"source-evidence-{name}.json";need(p.stat().st_size<=256*1024,"source evidence receipt cap");v=json.loads(p.read_bytes());need(v["group"]==name and v["declaredPin"]==expected[name][0] and v["originalSourceObserved"] is True,"source evidence scope mismatch");groups.append(v)
+            p=out/"build"/f"source-evidence-{name}.json";need(p.stat().st_size<=256*1024,"source evidence receipt cap");v=json.loads(p.read_bytes());need(v["group"]==name and v["declaredPin"]==expected[name][0] and v["deferredGeneratedJniLink"]==deferred_jni_policy(name,*expected[name]) and v["originalSourceObserved"] is True,"source evidence scope mismatch");groups.append(v)
         need(sum(g["tree"]["payloadBytes"] for g in groups)<=MAX_TOTAL and sum(len(g["noticeCandidates"]) for g in groups)<=MAX_NOTICES,"combined source/notice evidence cap")
         patch=out/"build/mpv-android-applied.patch";write_json(out/"build/source-evidence.json",{"schema":"android-source-observation-v1","groups":groups,"appliedPatchSha256":sha(patch.read_bytes()),"declaredPatchSha256":sha((out/"build/end-file-reason.patch").read_bytes()),"allDeclaredSourceArchivesObserved":True,"allDeclaredGroupsHaveNoticeCandidates":True,"fullCorrespondingSourceVerified":False,"noticeCompletenessVerified":False,"distributionRightsReviewed":False,"actualLinkClosureVerified":False,"relinkVerified":False,"releaseAuthorized":False})
     else:raise ValueError("unknown source evidence operation")

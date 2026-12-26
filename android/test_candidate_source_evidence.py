@@ -80,6 +80,37 @@ class SourceEvidenceTests(unittest.TestCase):
                 self.skipTest("No local symlink privilege; TAR graph fixture independently ran")
             with self.assertRaisesRegex(ValueError,"escapes root"):e.directory_inventory(fs)
 
+    def test_exact_pinned_generated_jni_link_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"mpv-android.tar.gz"
+            entries=[("app/src/main/jniLibs","symlink","libs/"),("app/src/main/AndroidManifest.xml","file",b"fixture")]
+            tar_fixture(p,entries)
+            with self.assertRaisesRegex(ValueError,"dangling"):e.tar_inventory(p,False)
+            rows=e.tar_inventory(p,False,True)
+            self.assertEqual(rows[e.JNI_LINK],{"kind":"symlink","target":"libs/"})
+            self.assertNotIn(e.JNI_GENERATED,rows)
+            self.assertEqual(e.git_oid("blob",b"libs/"),e.JNI_LINK_BLOB)
+            self.assertIsNotNone(e.deferred_jni_policy("mpv-android",e.MPV_ANDROID_PIN,e.MPV_ANDROID_URL))
+            for name,pin,url in (("other",e.MPV_ANDROID_PIN,e.MPV_ANDROID_URL),("mpv-android","0"*40,e.MPV_ANDROID_URL),("mpv-android",e.MPV_ANDROID_PIN,"https://example.invalid/repo.git")):
+                self.assertIsNone(e.deferred_jni_policy(name,pin,url))
+            for extra in (("alias","symlink","app/src/main/jniLibs"),("alias","symlink","app/src/main/jniLibs/../outside"),("app/src/main/libs","dir",None),("other","symlink","missing")):
+                tar_fixture(p,entries+[extra])
+                with self.assertRaises(ValueError):e.tar_inventory(p,False,True)
+            tar_fixture(p,[("app/src/main/jniLibs","symlink","different/")])
+            with self.assertRaises(ValueError):e.tar_inventory(p,False,True)
+
+    def test_generated_jni_target_is_ordinary_internal_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve();main=root/"app/src/main";main.mkdir(parents=True)
+            try:os.symlink("libs/",main/"jniLibs",target_is_directory=True)
+            except OSError:self.skipTest("Local symlink privilege unavailable")
+            self.assertEqual(e.directory_inventory(root,True)[e.JNI_LINK]["target"],"libs/")
+            with self.assertRaises((OSError,ValueError)):e.verify_generated_jni_link(root)
+            for abi in ("arm64-v8a","armeabi-v7a","x86_64"):(main/"libs"/abi).mkdir(parents=True)
+            self.assertEqual(e.verify_generated_jni_link(root),main/"libs")
+            (main/"libs/x86_64").rmdir();os.symlink("arm64-v8a",main/"libs/x86_64",target_is_directory=True)
+            with self.assertRaises(ValueError):e.verify_generated_jni_link(root)
+
     def test_exact_git_snapshot_and_blob_tamper(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);root=p/"git";root.mkdir()
@@ -95,7 +126,15 @@ class SourceEvidenceTests(unittest.TestCase):
         self.assertLess(s.index('source_evidence.py record'),s.index('source_evidence.py patch'))
         self.assertLess(s.index('source_evidence.py preflight'),s.index('tar -xf'))
         self.assertIn('for arch in arm64 armv7l x86_64',s)
+        self.assertLess(s.index('"$ndk/ndk-build"'),s.index('source_evidence.py verify-generated-jni'))
+        self.assertLess(s.index('source_evidence.py verify-generated-jni'),s.index('python3 android/package.py'))
+        self.assertLess(s.index('python3 android/package.py'),s.index('source_evidence.py native-link'))
         self.assertLess(s.index('source_evidence.py native-link'),s.index('candidate_manifest.py out'))
+        evidence=Path(e.__file__).read_text()
+        check=evidence.split('def native_link_observation(',1)[1].split('def validate_output(',1)[0]
+        self.assertLess(check.index('before_dirs=directory_identity()'),check.index('for abi in abis:'))
+        self.assertLess(check.index('for abi in abis:'),check.index('directory_identity()==before_dirs'))
+        self.assertLess(check.index('directory_identity()==before_dirs'),check.index('write_json('))
 
 
 if __name__=="__main__":unittest.main()

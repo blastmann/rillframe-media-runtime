@@ -32,7 +32,7 @@ obligations. Actual license policy and source/relink rights review is separate.
   raw archive size/SHA and independently reconstructed logical TAR inventory
   (regular file content SHA/size/executable bit, directories, componentwise
   resolution of the complete internal symlink graph (no escapes, forbidden
-  Git aliases, cycles or dangling links), bounded hardlink projection). Release archives receive
+  Git aliases, cycles or arbitrary dangling links), bounded hardlink projection). Release archives receive
   bounded preflight before original extraction, then exact extracted tree
   comparison. Git sources are archived before modification, their raw tracked
   file content and symlink blob hashes checked against the pinned HEAD/tree
@@ -41,6 +41,18 @@ obligations. Actual license policy and source/relink rights review is separate.
   archive extraction by the verifier, or component-specific builds. Existing
   unmodified original mpv-android source archive plus exact declared patch
   and actual applied diff retain the intentionally modified source separately.
+  One exact upstream generated-output exception is bound to mpv-android
+  commit `fdf74f6830c47dbaa8a22ac79726e8303f1db5af`: the tracked
+  `app/src/main/jniLibs` symlink is the five-byte target `libs/` (Git blob
+  `2f36f26d381a244aea335c0a8fa6f6d3c6ea5c38`), while `app/src/main/libs`
+  is absent from its original source tree and created by ndk-build. Actual
+  run 51953086436 failed early on this intentional dangling link. Only this
+  exact pinned link itself may end at that absent terminal directory; alias
+  traversal through it and all other dangling, escaping, cyclic or `.git`
+  paths still refuse. After ndk-build, the target and all three ABI directories
+  must be ordinary internal directories and the link must resolve to that
+  exact target immediately before packaging, then again before and after the
+  30-library dynamic observation (same directory/link physical identities).
   `source-evidence.json` binds the 16 source inventory hashes and recursive Git
   identities; actual raw archive contents are retained as before. The Git
   objects themselves are not separately published.

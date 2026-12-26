@@ -85,6 +85,9 @@ PREFIX64="$build/prefix/arm64" PREFIX32="$build/prefix/armv7l" PREFIX_X64="$buil
     "$ndk/ndk-build" -C "$src/app/src/main" -j"$(nproc)"
 cd "$root"
 export PATH="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+if [[ -n "$candidate" ]]; then
+    python3 -B android/source_evidence.py verify-generated-jni
+fi
 python3 android/package.py "$src/app/src/main/libs" out
 if [[ -n "$candidate" ]]; then
     python3 -B android/source_cache.py validate-complete
