@@ -62,6 +62,20 @@ class ProducerTests(unittest.TestCase):
         self.assertFalse(failure["release_authorized"])
         self.assertNotEqual(failure["packaged"]["sha256"], failure["reproduced"]["sha256"])
 
+    def test_synthetic_linker_identity_rejects_wrapper_in_command_and_response(self):
+        environment={"GITHUB_ACTIONS":"true","GITHUB_REPOSITORY":"blastmann/rillframe-media-runtime",
+                     "CONTAINER_ID":"producer-container","CXX":"g++"}
+        for flag in ("-wrapper", "--wrapper", "-wrapper=evil", "--wrapper=evil"):
+            for where in ("command","response"):
+                with self.subTest(flag=flag,where=where), mock.patch.dict(e.os.environ,environment), \
+                     mock.patch.object(e,"tool_path",return_value="/verified/g++"), \
+                     mock.patch.object(e,"bounded_command",side_effect=AssertionError("linker query despite wrapper")):
+                    args=[flag] if "=" in flag else [flag,"evil"]
+                    result=e.linker_identity("g++ " + (" ".join(args) if where=="command" else "@rsp"),
+                                             args if where=="response" else [])
+                    self.assertFalse(result["verified_pinned_ld"])
+                    self.assertEqual(result["reason"],"linker_override_or_compiler_mismatch")
+
     def test_extract_actual_link_and_log(self):
         target = "cc -o libmpv-2.dll @link.rsp"
         command = e.link_command("cc -o some.exe obj.o\n" + target + "\n")
@@ -96,6 +110,8 @@ class ProducerTests(unittest.TestCase):
             "gnu_map_load_records":[{"path":"file.o","status":"unresolved_outside_or_missing"}],
             "actual_link_closure_verified":False,"component_source_notice_mapping_complete":False,
             "unresolved_input_names":["liba.a","file.o"]}))
+        (evidence/"archive-member-intake.json").write_text(json.dumps(e.archive_evidence.make_supplement(
+            json.loads((evidence/"link-input-intake.json").read_text()), {"verified_pinned_ld":False})))
         intake=evidence/"producer-link-intake.json"
         pointer=self.root/"pointer.json"
         record={"schema":"rillframe-windows-media-link-evidence-intake-v1",

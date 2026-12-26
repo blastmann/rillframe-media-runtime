@@ -7,6 +7,7 @@ The collector runs only after an actual producer build.
 from __future__ import annotations
 
 import argparse
+import archive_evidence
 import hashlib
 import json
 import os
@@ -42,7 +43,7 @@ BASE_MATERIALS = {
     "link-input-intake.json", "libmpv-pe-headers.txt", "toolchain-intake.json",
     "meson-buildoptions.json", "meson-targets.json", "meson-dependencies.json",
     "mpv-config.h", "ffmpeg-config.h", "ffmpeg-config-components.h",
-    "ffmpeg-config.mak", "cross.meson",
+    "ffmpeg-config.mak", "cross.meson", "archive-member-intake.json",
 }
 POINTER_FIELDS = {"schema", "recipe_revision", "run_id", "run_attempt",
                   "runtime_binary_sha256", "linked_binary_sha256",
@@ -399,6 +400,32 @@ def reproduce_strip(binary, packaged, executable, output):
             raise ValueError("Strip verification does not reproduce packaged binary")
 
 
+def linker_identity(command, response_tokens):
+    # The configured compiler/linker and exact toolchain version must agree.
+    # Unsupported link selection or non-Actions environments remain unresolved.
+    if (os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("GITHUB_REPOSITORY") != "blastmann/rillframe-media-runtime"
+            or not os.environ.get("CONTAINER_ID")):
+        return {"verified_pinned_ld": False, "reason": "producer_identity_unverified"}
+    try:
+        tokens = shlex.split(command) + response_tokens
+        compiler = tool_path(os.environ["CXX"])
+        if (not tokens or tool_path(tokens[0]) != compiler or any(
+                x.startswith(("-B", "-fuse-ld", "--ld-path", "-specs", "--specs", "-wrapper", "--wrapper")) for x in tokens)):
+            return {"verified_pinned_ld": False, "reason": "linker_override_or_compiler_mismatch"}
+        selected = bounded_command([compiler, "-print-prog-name=ld"], timeout=15, limit=8192).decode().strip()
+        configured = tool_path(os.environ["LD"])
+        actual = tool_path(selected)
+        record = tool_record(configured)
+        if actual != configured or record["version"].splitlines()[0] != archive_evidence.LD_VERSION:
+            return {"verified_pinned_ld": False, "reason": "linker_path_or_version_mismatch"}
+        return {"verified_pinned_ld": True, "container_image": archive_evidence.IMAGE,
+                "gcc_selected_ld": actual, "configured_ld": configured, "tool": record,
+                "no_linker_override": True, "proof_actions_identity": True}
+    except (ValueError, OSError, KeyError, IndexError, subprocess.SubprocessError):
+        return {"verified_pinned_ld": False, "reason": "linker_identity_probe_failed"}
+
+
 def collect(source, packaged, log, output, recipe, ar, strip, objdump, ffbuild_prefix):
     build = source / "build"
     link_map = build / MAP_NAME
@@ -419,6 +446,7 @@ def collect(source, packaged, log, output, recipe, ar, strip, objdump, ffbuild_p
     (output / "libmpv-link-command.txt").write_text(command + "\n", encoding="utf-8")
     responses = response_paths(command, build)
     rsp_index = []
+    response_tokens = []
     map_argument = f"-Wl,-Map={link_map.resolve()}"
     map_seen = map_argument in shlex.split(command)
     for index, path in enumerate(responses):
@@ -427,6 +455,7 @@ def collect(source, packaged, log, output, recipe, ar, strip, objdump, ffbuild_p
         # Retain bytes, not shlex's reconstruction; nested rsp references are
         # unproven and therefore blocked rather than silently dropped.
         tokens = shlex.split(data.decode("utf-8"))
+        response_tokens.extend(tokens)
         if any(t.startswith("@") or t.startswith("-Wl,@") for t in tokens):
             raise ValueError("Nested response files require separate evidence capture")
         map_seen |= map_argument in tokens
@@ -438,8 +467,11 @@ def collect(source, packaged, log, output, recipe, ar, strip, objdump, ffbuild_p
     write_json(output / "response-index.json", rsp_index)
     members, loads = parse_map(raw_map)
     ar = tool_path(ar)
-    write_json(output / "link-input-intake.json",
-               capture_inputs(members, loads, build, ffbuild_prefix, ar))
+    mapped = capture_inputs(members, loads, build, ffbuild_prefix, ar)
+    write_json(output / "link-input-intake.json", mapped)
+    archive_supplement = archive_evidence.make_supplement(mapped, linker_identity(command, response_tokens))
+    archive_evidence.verify_supplement(archive_supplement, mapped)
+    write_json(output / "archive-member-intake.json", archive_supplement)
     # Upstream strips this library in place after copying it. Repeating the
     # exact strip tool into a private scratch output must produce the packaged
     # DLL bytes, binding the unstripped linked file/map to the stripped output.
@@ -689,6 +721,11 @@ def verify_pointer(linked, packaged, evidence, pointer):
                     raise ValueError("Invalid archive member observation")
     if unresolved != set(mapped["unresolved_input_names"]):
         raise ValueError("Unresolved linker inputs were not explicitly retained")
+    supplement = read_json(evidence / "archive-member-intake.json", MAX_TEXT)
+    archive_evidence.verify_supplement(supplement, mapped)
+    if (supplement["linker_identity"]["verified_pinned_ld"]
+            and linker_identity(commands[0], response_tokens) != supplement["linker_identity"]):
+        raise ValueError("Synthetic linker identity changed after tests")
 
 
 def main():
