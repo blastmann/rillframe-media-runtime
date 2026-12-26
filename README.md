@@ -139,6 +139,22 @@ producer source and toolchain paths under a distinct failed-map artifact name
 those are not private client paths. A failed-map artifact is diagnostic only,
 not a valid producer intake or a distribution receipt.
 
+Proof-only run [51889971571](https://github.com/blastmann/rillframe-media-runtime/actions/runs/51889971571)
+passed link-map capture (the actual retained map verified offline: 9,434 archive
+member records and 452 LOAD records), then failed exact strip reproduction.
+The [pinned FFbuild toolchain recipe](https://github.com/FFmpeg-Builds/FFmpeg-Builds/blob/a205323295fe2ab7b3b7c459c73cd5b025fdce48/images/base-win64/ct-ng-config)
+selects Binutils 2.47. In that exact source [objcopy.c](https://gnu.googlesource.com/binutils-gdb/+/refs/tags/binutils-2_47/binutils/objcopy.c)
+sets PE timestamp to -1 unless preserving dates, and [peXXigen.c](https://gnu.googlesource.com/binutils-gdb/+/refs/tags/binutils-2_47/bfd/peXXigen.c)
+then writes current time. This explains a plausible nondeterministic difference
+between separately run strip commands; the failed DLL was not retained to prove
+that timestamp was the only difference. The exact pinned MPV packaging command
+is now instrumented to use `--preserve-dates`, and both invocations use the same
+absolute strip executable and flag, with pre-build digest, post-build digest and
+captured tool version/hash checks. The packaged and independently stripped DLL
+must still be byte-for-byte equal; no PE field or other bytes are normalized or
+ignored. Any further mismatch retains only small digest/size diagnostics along
+with the bounded raw map, not the failed DLL. Proof-only, no release approved.
+
 The runtime archive contains build/link-evidence-identity.json, which
 binds the exact runtime DLL and recipe to the independent
 rillframe-media-windows-link-evidence-<revision> artifact using the
