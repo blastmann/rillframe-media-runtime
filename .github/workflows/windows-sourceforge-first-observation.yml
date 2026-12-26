@@ -1,0 +1,35 @@
+name: SourceForge exact commit first tree observation
+on:
+  push:
+    branches: [proof/windows-media-source-acquisition-20261226-sourceforge-first-observation]
+permissions:
+  contents: read
+jobs:
+  acquire:
+    if: github.event_name == 'push' && github.repository == 'blastmann/rillframe-media-runtime' && github.ref == 'refs/heads/proof/windows-media-source-acquisition-20261226-sourceforge-first-observation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        repository: [soxr, opencore-amr]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s release-tools -p 'test_*source_proof.py'
+      - name: Test first-observation boundaries
+        run: python3 -B -m unittest discover -s release-tools -p test_sourceforge_first_tree_observation.py
+      - name: Acquire one original exact commit
+        env:
+          EXACT_REPO: ${{ matrix.repository }}
+        run: python3 -B release-tools/sourceforge_first_tree_observation.py "$EXACT_REPO"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: success()
+        with:
+          name: windows-sourceforge-first-observation-${{ matrix.repository }}-${{ github.sha }}
+          path: windows-sourceforge-first-observation-${{ matrix.repository }}-out/
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 0
