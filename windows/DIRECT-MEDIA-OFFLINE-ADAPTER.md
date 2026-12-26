@@ -1,7 +1,7 @@
-# Direct-media offline target adapter (disconnected)
+# Direct-media offline target adapter
 
-The existing Windows producer and all workflows remain unchanged. This pure
-adapter derives an exact forward modification of the original producer and
+The ordinary Windows producer remains unchanged. This pure adapter derives
+an exact forward modification of the original producer and
 three small upstream build scripts. It does not materialize a guest, acquire
 sources, execute any script, build or authorize distribution.
 
@@ -85,13 +85,16 @@ independently approved output policy and corresponding-source/notice/relink
 requirements are satisfied. No raw source, archive, SDK, DLL, or logs are
 uploaded by this adapter.
 
-## Disconnected same-run whole-graph target
+## Opt-in same-run whole-graph target
 
 After the exact fresh prefix image has been built, a separately reviewed
 Python caller can select `fresh_whole_prefix.run(direct_offline_runtime=True)`.
-The public workflow and command-line default deliberately still select the
-existing candidate path. This new path has not been dispatched or run in a
-native container. It must not be presented as an accepted offline runtime.
+The existing whole-graph workflow and command-line default still select the
+ordinary candidate path. An explicit manual Boolean dispatch input
+`enable_direct_offline_local_review` (default false) selects the fixed
+`run-direct-offline-review` CLI mode only for hosted Linux main/first-attempt.
+This mode has not yet been dispatched or run in a native container. It must
+not be presented as an accepted offline runtime.
 
 The distinct hosted main/first-attempt identity retains all five authentic
 source partitions until after runtime verification and bounded copy-out. It
@@ -107,7 +110,7 @@ still network-enabled in the same job. No raw bytes are uploaded or released.
 
 The explicit protected caller may also supply `local_handoff_review` to retain
 actual observed raw material from the same run. The guest request binds this
-choice to its verified input digest (not an environment flag or workflow input).
+choice to its verified input digest (not an unchecked guest environment flag).
 It uses a separate exact offline output allowlist for the derived producer,
 adapter receipt, forward patch, subrandr patch and pinned MuJS wrap, verifies the
 actual derived Rust source and local patch, and stages the runtime from its
@@ -119,9 +122,11 @@ content-addressed local store; original manifests preserve every file path,
 mode and directory. The final graph binds both stage digests and the exact
 source plan, including all original partition receipts, and enforces the shared
 aggregate bound. The seven-file default quarantine cannot substitute for this
-complete observed local stage. The callback is still disconnected from public
-workflows and raw upload; actual full local staging and source, notice, relink
-and distribution gate approvals remain NOT_RUN.
+complete observed local stage. The fixed review callback rehashes all three
+local inventories, checks the exact receipt digests and cross-stage runtime
+and adapter identities, and returns only counts/digests to the existing JSON
+quarantine upload. Actual full local staging and source, notice, relink and
+distribution gate approvals remain NOT_RUN. Raw upload is still disabled.
 
 Unit tests are synthetic; exact actual retained small input derivation and
 `bash -n` syntax checks of all three output shells are source-only. Actual

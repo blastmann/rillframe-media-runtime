@@ -619,12 +619,12 @@ def hosted(e):
 
 
 def run(*, local_handoff_review=None, direct_offline_runtime=False):
-    # The public CLI/workflow always calls run() without a hook. Only a future
-    # protected Python caller may install this local scratch review callback;
-    # no workflow input, environment flag or publish path is provided here.
+    # The default CLI/workflow calls run() without a hook. The explicit
+    # reviewed offline CLI mode installs one fixed local scratch callback;
+    # no workflow input can select arbitrary commands, hooks or publish paths.
     need(local_handoff_review is None or callable(local_handoff_review),"invalid local review hook")
-    # No public input or env flag enables the separately reviewed direct path.
-    # Local byte retention is reachable only through the explicit Python hook.
+    # Direct local retention is reachable through an explicit Python hook
+    # or the fixed, opt-in CLI mode, never a free-form environment selector.
     need(type(direct_offline_runtime) is bool,"direct runtime option must be explicit Boolean")
     e=os.environ;work,temp=hosted(e);clean=clean_env(e)
     need(shutil.which("docker") and shutil.which("git"),"hosted producer tooling")
@@ -749,9 +749,9 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False):
         # large scan on the default metadata-only lane.
         producer_checksums_sha=file_identity(out/"SHA256SUMS")["sha256"]
         candidate_manifest_sha=file_identity(out/"build/fresh-candidate.json")["sha256"]
-        local_stage=None
+        local_stage=None;local_review=None
         if local_handoff_review is not None:
-            from whole_candidate_handoff import graph_stage
+            from whole_candidate_handoff import graph_stage,review_direct_stage
             original_recipe_archive=top/"original-upstream-recipe.tar"
             git("archive","--format=tar","--prefix=ffbuild-recipe/","--output="+str(original_recipe_archive),COMMIT)
             producer_recipe_archive=top/"original-producer-recipe.tar"
@@ -770,10 +770,14 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False):
                     "opaque_ffbuild_prefix":Path("/opt/ffbuild"),"cross_toolchain":Path("/opt/ct-ng")},
                 original_recipe_archive,tree,producer_recipe_archive,producer_tree,direct_runtime_receipt=direct_runtime_receipt)
             # The hook receives the local byte tree before scratch cleanup.
-            # No hook is currently supplied; adding one requires a separate
-            # reviewed policy and workflow. This module does not transfer bytes.
+            # Only the fixed reviewed callback can contribute uploaded metadata.
+            # This module does not transfer underlying staged bytes.
             frozen_stage=canonical(local_stage)
-            local_handoff_review(handoff_root,json.loads(frozen_stage))
+            review_result=local_handoff_review(handoff_root,json.loads(frozen_stage))
+            if local_handoff_review is review_direct_stage:
+                need(type(review_result) is dict and review_result.get("status")=="OBSERVED_LOCAL_MEMBER_INVENTORIES_REVERIFIED",
+                     "fixed local inventory review did not complete")
+                local_review=review_result
             need(read(handoff_root/"local-handoff.json")==frozen_stage,
                  "local handoff receipt changed during review")
         write(temp/"rillframe-whole-fresh-prefix-review.json",{
@@ -797,15 +801,26 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False):
             "link_material_receipt_sha256":sha(material_raw),"actual_prefix_consumption":consumption,
             "producer_output_checksums_sha256":producer_checksums_sha,"candidate_manifest_sha256":candidate_manifest_sha,
             "local_observed_byte_stage":local_stage,
+            **({"local_stage_inventory_review":local_review} if local_review is not None else {}),
             "source_archive_bytes_uploaded":False,"prefix_bytes_uploaded":False,"runtime_bytes_uploaded":False,"relink_material_uploaded":False,
             "complete_corresponding_source_verified":False,"actual_link_closure_verified":False,"notice_completeness_verified":False,
             "distribution_rights_reviewed":False,"relink_verified":False,"release_authorized":False})
         print("whole prefix and actual runtime quarantine metadata completed")
 
 
+def run_direct_offline_review():
+    from whole_candidate_handoff import review_direct_stage
+    # Reject unexpected hosted environment before expensive acquisition.
+    hosted(os.environ)
+    need(os.environ.get("RUNNER_OS")=="Linux" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
+         "direct local review requires GitHub-hosted Linux")
+    run(local_handoff_review=review_direct_stage,direct_offline_runtime=True)
+
+
 if __name__=="__main__":
     args=sys.argv[1:]
     if args==["run"]:run()
+    elif args==["run-direct-offline-review"]:run_direct_offline_review()
     elif len(args)==4 and args[0]=="observe-download":source_observation(Path(args[1]),args[2],args[3])
     elif len(args)==3 and args[0]=="observe-prefix":prefix_inventory(Path(args[1]),Path(args[2]))
     elif len(args)==3 and args[0]=="observe-base-prefix":prefix_inventory(Path(args[1]),Path(args[2]),True)
