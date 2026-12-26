@@ -158,6 +158,11 @@ class Fixtures(unittest.TestCase):
         self.assertNotIn("path: out/",w)
         self.assertNotIn("cache-from",w)
 
+    def test_observed_source_notice_review_has_preflight_coverage(self):
+        workflow=(Path(__file__).parent.parent/".github/workflows/windows-whole-fresh-prefix.yml").read_text()
+        preflight=workflow.split("- name: Verify full graph and receipt boundaries\n",1)[1].split("\n      - name:",1)[0]
+        self.assertEqual(preflight.count("python3 -B windows/test_whole_source_notice_index.py"),1)
+
     def test_registry_lock_refuses_git_or_unlocked_sources(self):
         lock=('version = 4\n\n[[package]]\nname = "foo"\nversion = "1.0.0"\nsource = "'+p.CRATES_IO
               +'"\nchecksum = "'+("a"*64)+'"\n').encode()
