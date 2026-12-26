@@ -19,8 +19,11 @@ libdir=${exec_prefix}/lib
 sharedlibdir=${libdir}
 includedir=${prefix}/include
 Name: zlib
-Version: 1.3.1
-Description: compression
+Description: zlib compression library
+Version: 1.4.0.1-motley
+License: Zlib
+
+Requires:
 Libs: -L${libdir} -L${sharedlibdir} -lz
 Cflags: -I${includedir}
 """.encode()
@@ -47,11 +50,25 @@ class PrefixProof(unittest.TestCase):
         with self.assertRaises(ValueError):bundle.pack("zlib",ident,z,{"lib/libz.a":"0"*64},0)
     def test_pkg_config_refuses_escape_unknown_flag_and_duplicates(self):
         _,z,_=fixture();p=z["lib/pkgconfig/zlib.pc"]
-        self.assertTrue(bundle.pc_metadata(p))
+        self.assertTrue(bundle.pc_metadata(p,component="zlib"))
         for bad in (p.replace(b"/opt/ffbuild",b"/opt/ffbuild/../hidden"),p+b"\nLibs: -lx\n",
                     p.replace(b"-lz",b"-L/usr/lib -lz"),p.replace(b"-lz",b"-include /etc/passwd"),
                     p.replace(b"${prefix}/include",b"${missing}"),p.replace(b"-lz",b"$(echo)")):
-            with self.assertRaises(ValueError):bundle.pc_metadata(bad)
+            with self.assertRaises(ValueError):bundle.pc_metadata(bad,component="zlib")
+    def test_pinned_zlib_license_field_only_exact_component_template(self):
+        ident,z,_=fixture();pc=z["lib/pkgconfig/zlib.pc"]
+        # Previous generic field allowlist rejects the real pinned template.
+        with self.assertRaisesRegex(ValueError,"unknown or duplicate pkg-config field"):
+            bundle.pc_metadata(pc)
+        self.assertTrue(bundle.pc_metadata(pc,component="zlib"))
+        raw=bundle.pack("zlib",ident,z,digests(z),0)
+        self.assertEqual(bundle.parse(raw,"zlib",ident,digests(z))[1],z)
+        for bad in (pc.replace(b"License: Zlib",b"License: other"),pc.replace(b"License: Zlib",b""),
+                    pc.replace(b"1.4.0.1-motley",b"1.3.1"),pc.replace(b"Name: zlib",b"Name: other"),
+                    pc.replace(b"License: Zlib",b"License: Zlib"+bytes([10])+b"URL: https://example.invalid"),
+                    pc.replace(b"/include",b"/different"),pc.replace(b"-lz",b"-lother")):
+            with self.assertRaises(ValueError):bundle.pc_metadata(bad,component="zlib")
+        with self.assertRaises(ValueError):bundle.pc_metadata(pc,component="libiconv")
     def test_same_run_and_archive_tamper_refused(self):
         ident,z,_=fixture();raw=bundle.pack("zlib",ident,z,digests(z),0)
         wrong={**ident,"run_id":99}
