@@ -3,11 +3,11 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish evaluation pre-release
+        description: Deprecated; Windows builds cannot publish
         type: boolean
         default: false
-      release_version:
-        description: Version (e.g. 0.1.0), required when publishing
+      candidate_version:
+        description: Optional fresh candidate version (MAJOR.MINOR.PATCH); blank retains proof-only artifact names
         type: string
         required: false
 permissions:
@@ -21,26 +21,39 @@ jobs:
       env:
         WINEPREFIX: /tmp/wine
     steps:
-      - name: Validate requested release version
-        if: ${{ inputs.publish_release }}
+      - name: Validate candidate request and select artifact name
+        id: candidate
         shell: bash
         env:
-          VERSION: ${{ inputs.release_version }}
+          VERSION: ${{ inputs.candidate_version }}
+          PUBLISH: ${{ inputs.publish_release }}
         run: |
-          [[ "$GITHUB_REF" == refs/heads/main ]]
-          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          set -euo pipefail
+          [[ "$PUBLISH" != true ]] || { echo "Windows release is blocked pending source/notice/relink closure"; exit 1; }
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ -n "$VERSION" ]]; then
+            [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]]
+            [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]
+            name="rillframe-media-windows-x64-candidate-$VERSION-$GITHUB_SHA"
+          else
+            name="rillframe-media-windows-x64-$GITHUB_SHA"
+          fi
+          echo "runtime_name=$name" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Verify synthetic link-evidence parser fixtures
         shell: bash
-        run: python3 -B -m unittest discover -s windows -p 'test_*.py'
+        run: |
+          python3 -B -m unittest discover -s windows -p 'test_*.py'
+          python3 -B -m unittest discover -s release-tools -p 'test_*.py'
       - name: Compile and check Windows x64
         id: build_media
         shell: bash
         run: bash build.sh
         env:
           CONTAINER_ID: ${{ job.container.id }}
+          RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
       - name: Retain bounded raw link map on proof failure
         if: ${{ failure() && steps.build_media.outcome == 'failure' && !inputs.publish_release }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -51,6 +64,7 @@ jobs:
             review-evidence/strip-verification-failure.json
           if-no-files-found: ignore
           retention-days: 14
+          overwrite: false
       - name: Retain separate link evidence for review
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -58,57 +72,11 @@ jobs:
           path: review-evidence/
           if-no-files-found: error
           retention-days: 14
+          overwrite: false
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: rillframe-media-windows-x64-${{ github.sha }}
+          name: ${{ steps.candidate.outputs.runtime_name }}
           path: out/
           if-no-files-found: error
           retention-days: 14
-
-  publish:
-    if: ${{ inputs.publish_release && github.ref == 'refs/heads/main' }}
-    needs: build
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    concurrency:
-      group: runtime-release-windows-${{ inputs.release_version }}
-      cancel-in-progress: false
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: rillframe-media-windows-x64-${{ github.sha }}
-          path: archive
-      - name: Verify and package complete build output
-        shell: bash
-        env:
-          VERSION: ${{ inputs.release_version }}
-        run: |
-          set -euo pipefail
-          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          (cd archive && sha256sum --strict -c SHA256SUMS)
-          mkdir release
-          asset="rillframe-media-windows-x64-$VERSION.zip"
-          (cd archive && zip -q -r "../release/$asset" .)
-          (cd release && sha256sum "$asset" > SHA256SUMS)
-          unzip -t "release/$asset"
-      - name: Publish versioned evaluation archive
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.release_version }}
-        run: |
-          set -euo pipefail
-          tag="windows-v$VERSION"
-          # Reject existing tags, including tags without a release.
-          if git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag" > /dev/null; then
-            echo "Tag already exists: $tag" >&2
-            exit 1
-          else
-            status=$?
-            [[ "$status" == 2 ]] || exit "$status"
-          fi
-          gh release create "$tag" release/* \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "$tag" --prerelease --latest=false \
-            --notes "Evaluation build from $GITHUB_SHA (run $GITHUB_RUN_ID). Review third-party licenses and redistribution obligations before shipping."
+          overwrite: false

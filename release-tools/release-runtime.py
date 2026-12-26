@@ -33,6 +33,7 @@ def verify_sums(archive, text, expected):
 
 
 def check_media(path, platform, revision):
+    require_supported_promotion(platform)
     with ZipFile(path) as package:
         files = zipfiles(package)
         need(small(package, "build/recipe.txt").decode("ascii").strip() == revision, "Wrong build recipe revision")
@@ -62,6 +63,13 @@ def check_media(path, platform, revision):
                          and header[16:20] == bytes([3, 0, ABIS[abi], 0]), f"Wrong native architecture: {name}")
 
 
+def require_supported_promotion(platform):
+    # Do not downgrade the source/notice/relink gate to legacy ZIP checks.
+    # A fresh Windows candidate is intentionally not a distributable release.
+    # Legacy 0.1.0 archival and Android promotion use their existing separate paths.
+    need(platform != "windows", "Windows promotion blocked: corresponding sources, notices, actual link closure and relink receipt not yet validated")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--platform", choices=PLATFORMS, required=True)
@@ -70,6 +78,7 @@ def main():
     p.add_argument("--publish", action="store_true", help="Create a new release (main workflow only)")
     args = p.parse_args()
     need(re.fullmatch(r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}", args.version), "Invalid release version")
+    require_supported_promotion(args.platform)
     flavor, workflow, workflow_id = PLATFORMS[args.platform]
     run = run_metadata(REPO, args.run_id, workflow, "main", "workflow_dispatch", workflow_id)
     need(run["run_attempt"] == 1, "Use a fresh build dispatch; media artifacts do not attest the attempt")

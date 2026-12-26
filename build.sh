@@ -4,7 +4,7 @@ set -euo pipefail
 root=$PWD
 mkdir work out
 mkdir out/{runtime,sources,licenses,build}
-cp build.sh .github/workflows/windows.yml windows/link_evidence.py windows/archive_evidence.py out/build/
+cp build.sh .github/workflows/windows.yml windows/link_evidence.py windows/archive_evidence.py windows/candidate_manifest.py out/build/
 echo "${GITHUB_SHA:-$(git rev-parse HEAD)}" > out/build/recipe.txt
 cd work
 fetch_source() {
@@ -76,6 +76,9 @@ meson test -C build --print-errorlogs
 python3 -B "$root/windows/link_evidence.py" verify-pointer \
     --linked "$PWD/build/libmpv-2.dll" --packaged "$root/out/runtime/libmpv-2.dll" \
     --evidence "$root/review-evidence" --pointer "$root/out/build/link-evidence-identity.json"
+if [[ -n "${RILLFRAME_CANDIDATE_VERSION:-}" ]]; then
+    python3 -B "$root/windows/candidate_manifest.py" "$root/out" "$root/review-evidence"
+fi
 cd "$root/out"
 find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
 sha256sum -c SHA256SUMS
