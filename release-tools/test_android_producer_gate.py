@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import unittest
 
 
@@ -16,7 +17,7 @@ class AndroidProducerGateTests(unittest.TestCase):
         source = PRODUCER.read_text()
         trigger, jobs = source.split("\njobs:\n", 1)
         self.assertEqual(re.findall(r"^  ([a-z_]+):\s*$", trigger.split("on:\n", 1)[1].split("permissions:\n")[0], re.M),
-                         ["workflow_dispatch"])
+                         ["workflow_call", "workflow_dispatch"])
         self.assertTrue(trigger.endswith("permissions:\n  contents: read"))
         self.assertEqual(re.findall(r"^  ([a-z_]+):\s*$", jobs, re.M), ["build"])
         self.assertNotIn("contents: write", source)
@@ -24,13 +25,15 @@ class AndroidProducerGateTests(unittest.TestCase):
         self.assertNotIn("gh release", source)
         self.assertNotIn("download-artifact", source)
         self.assertIn("run: bash android/build.sh", source)
-        self.assertIn("name: rillframe-media-android-${{ github.sha }}\n", source)
+        self.assertIn('name="rillframe-media-android-$GITHUB_SHA"', source)
+        self.assertIn('name="rillframe-media-android-candidate-$VERSION-$GITHUB_SHA"', source)
+        self.assertIn("name: ${{ steps.candidate.outputs.runtime_name }}\n", source)
         self.assertIn("path: out/\n", source)
 
     def gate_script(self):
         source = PRODUCER.read_text()
         first_step = source.split("    steps:\n", 1)[1].split("\n      - uses:", 1)[0]
-        self.assertTrue(first_step.startswith("      - name: Reject deprecated direct publication\n"))
+        self.assertTrue(first_step.startswith("      - name: Validate candidate request and reject direct publication\n"))
         self.assertIn("          PUBLISH: ${{ inputs.publish_release }}\n", first_step)
         script = first_step.split("        run: |\n", 1)[1]
         self.assertIn('[[ "$PUBLISH" == false ]] ||', script)
@@ -40,17 +43,37 @@ class AndroidProducerGateTests(unittest.TestCase):
     def test_first_step_rejects_direct_publication_before_checkout(self):
         self.gate_script()
 
-    @unittest.skipUnless(os.name == "posix", "requires POSIX bash; do not invoke WSL")
-    def test_gate_actual_shell_accepts_only_false(self):
+    def test_gate_actual_shell_accepts_only_false_and_exact_caller(self):
         script = self.gate_script()
-        for value, success in (("false", True), ("true", False), ("", False), ("unexpected", False), (None, False)):
-            with self.subTest(value=value):
-                env = dict(os.environ)
-                env.pop("PUBLISH", None)
-                if value is not None:
-                    env["PUBLISH"] = value
-                proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, timeout=5)
-                self.assertEqual(proc.returncode == 0, success)
+        bash = Path("/bin/bash") if os.name == "posix" else Path("C:/Program Files/Git/bin/bash.exe")
+        if not bash.is_file(): self.skipTest("No fixed Bash; do not invoke WSL")
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "github-output"
+            standalone = "blastmann/rillframe-media-runtime/.github/workflows/android.yml@refs/heads/main"
+            unified = "blastmann/rillframe-media-runtime/.github/workflows/build-runtime-candidate.yml@refs/heads/main"
+            env = {**os.environ, "PUBLISH": "false", "VERSION": "", "GITHUB_REPOSITORY": "blastmann/rillframe-media-runtime",
+                   "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": "a"*40, "GITHUB_WORKFLOW_REF": standalone,
+                   "GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_OUTPUT": output.as_posix()}
+            def run(overrides, expected):
+                output.write_text("")
+                actual = {**env, **overrides}
+                if actual.get("PUBLISH") is None: actual.pop("PUBLISH", None)
+                proc = subprocess.run([str(bash), "-c", script], env=actual, capture_output=True, timeout=10)
+                if expected is None:
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertEqual(output.read_text(), "")
+                else:
+                    self.assertEqual(proc.returncode, 0, proc.stderr.decode(errors="replace"))
+                    self.assertEqual(output.read_text(), "runtime_name=" + expected + "\n")
+            run({}, "rillframe-media-android-" + "a"*40)
+            for value in ("true", "", "unexpected", None):
+                run({"PUBLISH": value}, None)
+            selected = {"VERSION": "0.2.0", "GITHUB_WORKFLOW_REF": unified}
+            run(selected, "rillframe-media-android-candidate-0.2.0-" + "a"*40)
+            for overrides in ({"PUBLISH": "true"}, {"VERSION": ""}, {"GITHUB_RUN_ATTEMPT": "2"},
+                              {"GITHUB_REF": "refs/heads/other"}, {"GITHUB_EVENT_NAME": "push"},
+                              {"GITHUB_WORKFLOW_REF": "other"}):
+                run({**selected, **overrides}, None)
 
     def test_separate_main_promoter_still_accepts_android(self):
         source = PROMOTER.read_text()

@@ -1,13 +1,5 @@
 name: Windows media runtime
 on:
-  workflow_call:
-    inputs:
-      publish_release:
-        type: boolean
-        default: false
-      candidate_version:
-        type: string
-        required: true
   workflow_dispatch:
     inputs:
       publish_release:
@@ -18,6 +10,14 @@ on:
         description: Optional fresh candidate version (MAJOR.MINOR.PATCH); blank retains proof-only artifact names
         type: string
         required: false
+  workflow_call:
+    inputs:
+      publish_release:
+        type: boolean
+        default: false
+      candidate_version:
+        type: string
+        required: true
 permissions:
   contents: read
 jobs:
