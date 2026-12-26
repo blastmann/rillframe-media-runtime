@@ -105,20 +105,23 @@ the derived script. Host reads only seven exact bounded quarantine files from
 the stopped container, verifying all copied digests; source acquisition is
 still network-enabled in the same job. No raw bytes are uploaded or released.
 
-This first detached path intentionally refuses simultaneously enabling the
-`local_handoff_review` hook. A combined raw local stage must first (1) extend
-`whole_candidate_handoff.checksum_set` with an exact opt-in allowlist for the
-derived producer, adapter receipt, forward patch, subrandr patch and pinned
-MuJS wrap (not the original producer allowlist), (2) invoke `runtime_stage`
-inside the offline guest with the actual `/work/producer/work/mpv/build`
-root (no reinterpretation of `/workspace/producer`), (3) retain and rehash
-all five original direct partition trees and the exact adapter/producer
-receipts before their context exits, alongside the graph/cache archives,
-(4) bounded-copy and revalidate the full local stage, then bind that stage to
-its exact graph receipt and callback, before removing any container or scratch.
-Do not route this mode through the old partial copy-out or public artifact
-upload API. This boundary is explicitly unimplemented, not a source, notice,
-relink or distribution gate pass.
+The explicit protected caller may also supply `local_handoff_review` to retain
+actual observed raw material from the same run. The guest request binds this
+choice to its verified input digest (not an environment flag or workflow input).
+It uses a separate exact offline output allowlist for the derived producer,
+adapter receipt, forward patch, subrandr patch and pinned MuJS wrap, verifies the
+actual derived Rust source and local patch, and stages the runtime from its
+actual `/work/producer/work/mpv/build` link root. The stopped guest's full local
+stage is copied to runner-owned scratch and rehashed before container removal.
+The host also retains all five original partition manifests and their complete
+regular bytes, plus the authenticated producer snapshot and exact adapter, in a
+content-addressed local store; original manifests preserve every file path,
+mode and directory. The final graph binds both stage digests and the exact
+source plan, including all original partition receipts, and enforces the shared
+aggregate bound. The seven-file default quarantine cannot substitute for this
+complete observed local stage. The callback is still disconnected from public
+workflows and raw upload; actual full local staging and source, notice, relink
+and distribution gate approvals remain NOT_RUN.
 
 Unit tests are synthetic; exact actual retained small input derivation and
 `bash -n` syntax checks of all three output shells are source-only. Actual

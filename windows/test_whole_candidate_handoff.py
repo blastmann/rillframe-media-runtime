@@ -212,6 +212,89 @@ class Fixtures(unittest.TestCase):
             self.assertIs(final[value], False)
         self.assertEqual(h.read_json(self.local / "local-handoff.json"), final)
 
+    def test_combined_offline_local_stage_retains_all_observed_bytes(self):
+        import direct_media_retained_handoff as direct
+        import direct_media_retained_driver as driver
+        import direct_media_profile as profile
+        import staged_source_manifest as manifest
+        import whole_direct_runtime as runtime_module
+        from test_direct_media_retained_handoff import vendor_receipt
+        env={**ENV,"RUNNER_OS":"Linux","RUNNER_ENVIRONMENT":"github-hosted","RILLFRAME_FRESH_WHOLE_PREFIX":"true","RILLFRAME_FRESH_PREFIX_IMAGE_ID":IMAGE}
+        ident=direct.expected_identity(env,whole=True)
+        adapter_root=self.root/"adapter"
+        adapter_payload={role:(role+"\n").encode() for role in h.OFFLINE_ADAPTER_ROLES}
+        adapter=driver.put_tree(adapter_root,adapter_payload)
+        for name,role in h.OFFLINE_ADAPTER_FILES.items():put(self.out/name,adapter_payload[role])
+        put(self.out/"build/subrandr-offline.patch",b"actual patch fixture")
+        wrap=("mujs.wrap",1,4,sha(b"wrap"));put(self.out/"sources/mujs.wrap",b"wrap")
+        # Old path must reject the exact new producer output rather than accept
+        # adapter-specific members by accidentally widening its allowlist.
+        self.checksums()
+        with self.assertRaises(ValueError):h.checksum_set(self.out)
+        with patch.object(profile,"WRAP_ASSETS",(wrap,)):
+            runtime=h.runtime_stage(self.work,self.roots,self.runtime_path,env,IMAGE,offline_adapter=adapter)
+        self.assertEqual(runtime["offline_adapter_sha256"],sha(whole.canonical(adapter)))
+        self.assertTrue({"out/"+name for name in h.OFFLINE_EXTRA}<=set(runtime["members"]))
+        self.assertIn("linked/libmpv-2.dll",runtime["members"])
+        self.assertIn("relink-inputs/direct_build/test.obj",runtime["members"])
+        # Simulate the separately copied seven-file quarantine: it intentionally
+        # lacks unstripped DLL and resolved linker objects and cannot substitute
+        # for the complete runtime Stage.
+        copy=self.root/"quarantine";self.graph_fixture()
+        copy_rows=runtime_module.copyout_identity(self.work,env)["members"]
+        for name in copy_rows:put(copy/name,(self.work/name).read_bytes())
+        self.assertEqual(set(copy_rows),set(runtime_module.FILES))
+        self.assertFalse((copy/"linked/libmpv-2.dll").exists())
+        def tree(root,files):
+            dirs={parent.as_posix() for n in files for parent in Path(n).parents if parent.as_posix()!="."}
+            entries=[{"path":p,"role":p.split("/")[0],"kind":"directory","mode":0o755} for p in sorted(dirs)]
+            for name,raw in files.items():
+                put(root/name,raw)
+                entries.append({"path":name,"role":name.split("/")[0],"kind":"file","mode":0o644,"bytes":len(raw),"sha256":sha(raw)})
+            return manifest.manifest_from_entries(REV,entries)
+        verified={};receipts=[];roots=[];lock=b"lock bytes";plan_sha=sha(b"plan bytes")
+        common={"recipes/fixture":b"same","tools/fixture":b"same"}
+        for role in profile.PARTITIONS:
+            root=self.root/("retained-"+role);roots.append(root)
+            files={**common,"sources/fixture":role.encode()}
+            if role=="direct-libs":files["sources/subrandr/Cargo.lock"]=lock
+            if role=="windows-rs":files["sources/fancy (unicode) \u00e9.txt"]=b"original source bytes"
+            value=tree(root,files)
+            extra=vendor_receipt([{"name":str(i),"bytes":1,"expanded_bytes":512,"entry_count":1} for i in range(255)]) if role==profile.VENDOR_PARTITION else {"partition":role}
+            receipt={**extra,"manifest_sha256":sha(manifest.canonical_json(value)),"entry_count":len(value["entries"])}
+            receipts.append(receipt);verified[role]=(root,receipt,value)
+        prod=self.root/"producer-snapshot";driver_raw=b"driver file"
+        marker=driver.producer_tool_marker(REV,"e"*40,{"bytes":len(driver_raw),"sha256":sha(driver_raw)})
+        producer=tree(prod,{driver.PRODUCER_DRIVER:driver_raw,"recipes/commit-body":b"commit","recipes/shallow":b"shallow",driver.PRODUCER_MARKER:marker})
+        producer_raw=manifest.canonical_json(producer)
+        proof={"tree":"e"*40,"manifest_sha256":sha(producer_raw),"tracked_count":1,"tracked_bytes":len(driver_raw),"tool_marker":{"bytes":len(marker),"sha256":sha(marker)}}
+        retained=direct.Retained(ident,tuple(roots),tuple(receipts),plan_sha)
+        doc={"identity":ident,"image":IMAGE,"plan_sha256":plan_sha,"partitions":receipts,"producer":proof,"adapter":adapter,"root_keys":{},"retain_local_bytes":True}
+        raw=whole.canonical(doc);runtime_sha=pair(self.runtime_path/h.RUNTIME_RECEIPT)["sha256"]
+        with patch.object(direct,"verify_retained",return_value=(verified,lock)),patch.object(manifest,"capture",return_value=producer_raw):
+            staged=h.direct_input_stage(self.local/"direct",retained,prod,adapter_root,raw,doc,env,IMAGE,runtime,runtime_sha)
+        # CAS deduplicates equal bytes without losing any recorded path or mode.
+        self.assertTrue((self.local/"direct/blobs"/sha(b"original source bytes")).is_file())
+        value=h.read_json(self.local/"direct/manifests/windows-rs.json")
+        self.assertTrue(any(e["path"]=="sources/fancy (unicode) \u00e9.txt" for e in value["entries"]))
+        self.assertEqual(sum(n=="blobs/"+sha(b"same") for n in staged["members"]),1)
+        d={"runtime_build_network_none":True,"readonly_host_inputs":True,"release_authorized":False,"runtime_stage_sha256":runtime_sha,
+           "direct_input_stage_sha256":pair(self.local/"direct"/h.DIRECT_INPUT_RECEIPT)["sha256"],"input_sha256":sha(raw),"plan_sha256":plan_sha,
+           "identity":ident,"partitions":receipts,"producer":proof,"adapter":adapter,"copyout":copy_rows}
+        graph_args=list(self.graph_args);graph_args[5]=copy;graph_args[10]=env
+        with patch.object(profile,"canonical_plan",return_value=b"plan bytes"),patch.object(profile,"WRAP_ASSETS",(wrap,)),patch.object(whole,"PINS",self.pins):
+            final=h.graph_stage(*graph_args,direct_runtime_receipt=d)
+        self.assertTrue(final["runtime_build_network_none"])
+        self.assertGreater(final["direct_input_member_bytes"],0)
+        self.assertEqual(final["direct_input_stage_sha256"],d["direct_input_stage_sha256"])
+        self.assertFalse(final["bytes_uploaded"])
+        for k in h.NEGATIVE:self.assertFalse(final[k])
+        # A forged self-described CAS receipt omitting an observed source byte
+        # cannot be reconciled to the independent original partition manifests.
+        bad=json.loads(json.dumps(staged));bad["members"].pop("blobs/"+sha(b"original source bytes"))
+        with patch.object(profile,"canonical_plan",return_value=b"plan bytes"),self.assertRaisesRegex(ValueError,"omitted"):
+            h.bind_direct_input(self.local/"direct",bad,runtime,h.same_run(env,IMAGE),d)
+
     def test_exact_out_checksum_and_membership_rejects_extra_or_drift(self):
         put(self.out / "surprise", b"secret")
         with self.assertRaisesRegex(ValueError, "membership mismatch"):
