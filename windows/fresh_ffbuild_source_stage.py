@@ -123,14 +123,34 @@ LEAF_A_COMPONENTS=(
 LEAF_A_RECIPE_FILES=('brotli_ffbuild_recipe.sh', 'zstd_ffbuild_recipe.sh', 'fribidi_ffbuild_recipe.sh', 'libunibreak_ffbuild_recipe.sh')
 
 
+# Fixed leaf-C full trees, no gitlinks/symlinks, no build/notice acceptance.
+LEAF_C_GROUP="base-leaf-c"
+LEAF_C_SPECS=(
+    ("lcms2","https://github.com/mm2/Little-CMS.git","https://github.com/mm2/Little-CMS.git",
+     "98220431139b5d71a9543fa8505e94846dc8fcdf","18034b97cbaf5179779daff2bb85e427fbcc3056","sources/lcms2"),
+    ("libxml2","https://github.com/GNOME/libxml2.git","https://github.com/GNOME/libxml2.git",
+     "83ef3a465137a5cbddd9a41a3f426ffb105d6510","be449448cad73bc1abb609c1224bc0695efbc2f7","sources/libxml2"),
+)
+LEAF_C_COMPONENTS=(
+    {"component":"lcms2","recipe":"scripts.d/45-lcms2.sh","staged_recipe":"recipes/45-lcms2.sh",
+     "recipe_sha256":"c3a5b26a209d943b8fcf42ef0dfd74f498ec449d96015864493450351d67ff1c",
+     "sources":["lcms2"],"planned_output_names":["liblcms2.a", "liblcms2_fast_float.a", "liblcms2_threaded.a"]},
+    {"component":"libxml2","recipe":"scripts.d/25-libxml2.sh","staged_recipe":"recipes/25-libxml2.sh",
+     "recipe_sha256":"dbd43da03db0e67a1a0a6e4d7a567af142693f305cb84a1dae09eb4cbf77a021",
+     "sources":["libxml2"],"planned_output_names":["libxml2.a"],"required_development_prefix":["libiconv","zlib"]},
+)
+LEAF_C_RECIPE_FILES=('lcms2_ffbuild_recipe.sh', 'libxml2_ffbuild_recipe.sh')
+
+
 def source_profile(group=BASE_GROUP):
     # Fixed internal profile only: no caller-injected repository/recipe or
     # artifact-driven selection. Existing three-source group stays default.
-    need(type(group) is str and group in (BASE_GROUP,LIBPNG_GROUP,XZ_GROUP,FOUNDATION_GROUP,LEAF_B_GROUP,LEAF_A_GROUP),"Unknown fixed source group")
+    need(type(group) is str and group in (BASE_GROUP,LIBPNG_GROUP,XZ_GROUP,FOUNDATION_GROUP,LEAF_B_GROUP,LEAF_A_GROUP,LEAF_C_GROUP),"Unknown fixed source group")
     if group==BASE_GROUP:return PROFILE,COMPONENTS,FIXED_COMPONENT_FILES
     if group==LIBPNG_GROUP:return PROFILE+(LIBPNG_SPEC,),COMPONENTS+(LIBPNG_COMPONENT,),FIXED_COMPONENT_FILES+("libpng_ffbuild_recipe.sh",)
     if group==FOUNDATION_GROUP:return PROFILE+(LIBPNG_SPEC,XZ_SPEC),COMPONENTS+(LIBPNG_COMPONENT,XZ_COMPONENT),FIXED_COMPONENT_FILES+("libpng_ffbuild_recipe.sh","xz_ffbuild_recipe.sh")
     if group==XZ_GROUP:return PROFILE+(XZ_SPEC,),COMPONENTS+(XZ_COMPONENT,),FIXED_COMPONENT_FILES+("xz_ffbuild_recipe.sh",)
+    if group==LEAF_C_GROUP:return PROFILE+LEAF_C_SPECS,COMPONENTS+LEAF_C_COMPONENTS,FIXED_COMPONENT_FILES+LEAF_C_RECIPE_FILES
     if group==LEAF_A_GROUP:return PROFILE+LEAF_A_SPECS,COMPONENTS+LEAF_A_COMPONENTS,FIXED_COMPONENT_FILES+LEAF_A_RECIPE_FILES
     return PROFILE+LEAF_B_SPECS,COMPONENTS+LEAF_B_COMPONENTS,FIXED_COMPONENT_FILES+LEAF_B_RECIPE_FILES
 
@@ -706,6 +726,7 @@ def make_receipt(identity,stage_digest,tracked_bytes,evidence,commit_metadata,*,
     if group==LIBPNG_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_LIBPNG_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     elif group==XZ_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_XZ_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     elif group==FOUNDATION_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="FOUNDATION_SOURCE_GROUP_STAGED_NOT_CONSUMED")
+    elif group==LEAF_C_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_LEAF_C_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     elif group==LEAF_A_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_LEAF_A_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     elif group==LEAF_B_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_LEAF_B_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     return result

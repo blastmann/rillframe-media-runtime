@@ -178,10 +178,10 @@ def validate_guest(files,source_receipt,m,tree_receipt,metadata,stage_dir,runner
     return rec
 
 def prefix_profile(group):
-    return {intake.stage.BASE_GROUP:"libiconv_prefix",intake.stage.XZ_GROUP:"libiconv_prefix_xz",intake.stage.FOUNDATION_GROUP:"libiconv_prefix_foundation"}[group]
+    return {intake.stage.BASE_GROUP:"libiconv_prefix",intake.stage.XZ_GROUP:"libiconv_prefix_xz",intake.stage.FOUNDATION_GROUP:"libiconv_prefix_foundation",intake.stage.LEAF_C_GROUP:"libiconv_prefix_leaf_c"}[group]
 
 def verify_prefix_receipt(ident,pin,files,container,*,group=intake.stage.BASE_GROUP):
-    need(group in (intake.stage.BASE_GROUP,intake.stage.XZ_GROUP,intake.stage.FOUNDATION_GROUP),"fixed iconv prefix source group")
+    need(group in (intake.stage.BASE_GROUP,intake.stage.XZ_GROUP,intake.stage.FOUNDATION_GROUP,intake.stage.LEAF_C_GROUP),"fixed iconv prefix source group")
     import fresh_ffbuild_prefix_bundle as prefix
     import fresh_ffbuild_zlib_prefix_guest as mask
     expected={**ident,"source_artifact_id":pin["id"],"source_artifact_sha256":pin["digest"],"stage_manifest_sha256":pin["manifest_sha256"]}
@@ -201,7 +201,7 @@ def verify_prefix_receipt(ident,pin,files,container,*,group=intake.stage.BASE_GR
             "postprocess_promotion_authorized":False}
 
 def build_receipt(ident,pin,source,files,published,rec,container,tool,*,capture_prefix=False,group=intake.stage.BASE_GROUP):
-    need(group==intake.stage.BASE_GROUP or (group in (intake.stage.XZ_GROUP,intake.stage.FOUNDATION_GROUP) and capture_prefix),"fixed iconv source group and scope")
+    need(group==intake.stage.BASE_GROUP or (group in (intake.stage.XZ_GROUP,intake.stage.FOUNDATION_GROUP,intake.stage.LEAF_C_GROUP) and capture_prefix),"fixed iconv source group and scope")
     need(source.get("source_group")==group if group!=intake.stage.BASE_GROUP else source.get("source_group") is None,"iconv source group mismatch")
     name="rillframe-media-windows-iconv-candidate-"+ident["candidate_version"]+"-"+ident["producer_revision"]
     final={"schema":"fresh-ffbuild-libiconv-component-candidate-v1",**ident,"component":"libiconv+libcharset","artifact_name":name,
@@ -220,7 +220,7 @@ def build_receipt(ident,pin,source,files,published,rec,container,tool,*,capture_
 
 def build(work,cwd,ident,pin,raw,source,*,capture_prefix=False,group=intake.stage.BASE_GROUP):
     need(type(capture_prefix) is bool,"exact iconv prefix profile")
-    need(group==intake.stage.BASE_GROUP or (group in (intake.stage.XZ_GROUP,intake.stage.FOUNDATION_GROUP) and capture_prefix),"fixed iconv source group and scope")
+    need(group==intake.stage.BASE_GROUP or (group in (intake.stage.XZ_GROUP,intake.stage.FOUNDATION_GROUP,intake.stage.LEAF_C_GROUP) and capture_prefix),"fixed iconv source group and scope")
     need(source.get("source_group")==group if group!=intake.stage.BASE_GROUP else source.get("source_group") is None,"iconv source group mismatch")
     profile=prefix_profile(group) if capture_prefix else "libiconv"
     global last_docker,guest_observation,cleanup_failed,failed_docker_rc
@@ -265,7 +265,7 @@ def build(work,cwd,ident,pin,raw,source,*,capture_prefix=False,group=intake.stag
     for src,dst in ((stage,"/stage"),(evidence,"/evidence"),(runner,"/runner")):args+=["--mount",host.bind(src,dst)]
     if capture_prefix:args+=["--mount",host.bind(mask_root,"/opt/ffbuild")]
     args+=["--entrypoint","/usr/bin/python3",host.IMAGE,"-B","/runner/windows/fresh_ffbuild_iconv_guest.py",pin["manifest_sha256"]]
-    if capture_prefix:args.append({"libiconv_prefix_xz":"capture-prefix-base-xz","libiconv_prefix_foundation":"capture-prefix-foundation","libiconv_prefix":"capture-prefix"}[profile])
+    if capture_prefix:args.append({"libiconv_prefix_xz":"capture-prefix-base-xz","libiconv_prefix_foundation":"capture-prefix-foundation","libiconv_prefix_leaf_c":"capture-prefix-leaf-c","libiconv_prefix":"capture-prefix"}[profile])
     phase("container_create")
     cid=d.run(args,30).decode().strip();need(re.fullmatch("[0-9a-f]{64}",cid),"exact container ID")
     try:
@@ -332,7 +332,7 @@ def main():
     ident,pin=intake.request_identity(os.environ)
     selection=os.environ.get("CAPTURE_ICONV_PREFIX","false");need(selection in ("true","false"),"exact iconv prefix profile")
     group=intake.stage.source_group_from_env(os.environ)
-    need(group==intake.stage.BASE_GROUP or (group in (intake.stage.XZ_GROUP,intake.stage.FOUNDATION_GROUP) and selection=="true"),"fixed iconv source group and scope")
+    need(group==intake.stage.BASE_GROUP or (group in (intake.stage.XZ_GROUP,intake.stage.FOUNDATION_GROUP,intake.stage.LEAF_C_GROUP) and selection=="true"),"fixed iconv source group and scope")
     phase("artifact_download")
     token=os.environ.pop("GH_TOKEN","");raw=intake.download(ident,pin,token);del token
     tmp=Path(os.environ["RUNNER_TEMP"]);intake.stage.no_symlink_chain(tmp)
