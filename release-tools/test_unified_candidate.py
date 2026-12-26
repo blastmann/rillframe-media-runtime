@@ -146,6 +146,83 @@ class CandidateReview(unittest.TestCase):
             a,b=copy.deepcopy(f),copy.deepcopy(manifest);mutation(a,b)
             with self.assertRaises(ValueError):self.check_fixture("android",a,b)
 
+    def test_explicit_lgpl_candidate_review_and_tamper(self):
+        import inspect_android_lgpl as lgpl
+        import difflib
+        f,v=android_fixture()
+        pin=lgpl.profile.PIN
+        f["sources/mpv-android.tar.gz"]=f.pop("sources/git0.tar.gz")
+        old=v["sources"].pop("git0.tar.gz")
+        v["sources"]["mpv-android.tar.gz"]={**old,"declared_pin":pin}
+        f["build/sources.lock"]=f["build/sources.lock"].replace(
+            ("git0 "+"b"*40+" https://example.invalid/git0.git").encode(),
+            ("mpv-android "+pin+" https://github.com/mpv-android/mpv-android.git").encode())
+        v["source_lock"]=row(f["build/sources.lock"])
+        name=f"rillframe-media-android-candidate-lgpl-{VERSION}-{HEAD}"
+        v.update(schema="rillframe-android-media-lgpl-candidate-v1",runtime_artifact_name=name)
+        f["build/licence_profile.py"]=b"trusted helper fixture"
+        script_receipts={};patches=[];expected_scripts={}
+        for script in sorted(lgpl.profile.SCRIPTS):
+            _,_,old,new=lgpl.profile.SCRIPTS[script]
+            original=b"before\n"+old+b"\nafter\n"
+            applied=original.replace(old,new)
+            expected_scripts[script]=(sha(original),sha(applied),old,new)
+            f["build/profile-original-"+script]=original
+            f["build/profile-applied-"+script]=applied
+            p="buildscripts/scripts/"+script
+            patches.append(f"diff --git a/{p} b/{p}\nindex {lgpl.blob(original)[:7]}..{lgpl.blob(applied)[:7]} 100755\n".encode()
+                           +b"".join(difflib.diff_bytes(difflib.unified_diff,original.splitlines(keepends=True),applied.splitlines(keepends=True),
+                                                        fromfile=("a/"+p).encode(),tofile=("b/"+p).encode())))
+            script_receipts[script]={"originalSha256":sha(original),"appliedSha256":sha(applied)}
+        f["build/android-lgpl-applied.patch"]=b"".join(patches)
+        architectures={}
+        for arch in lgpl.profile.ARCHES:
+            files={}
+            for n,flags in ((f"ffmpeg-{arch}.h",lgpl.profile.FFMPEG_FLAGS),(f"ffmpeg-components-{arch}.h",lgpl.profile.COMPONENT_FLAGS),
+                            (f"mpv-{arch}.h",lgpl.profile.MPV_FLAGS)):
+                raw="".join(f"#define {k} {value}\n" for k,value in flags.items()).encode()
+                f["build/"+n]=raw;files[n]={**row(raw),"flags":flags.copy()}
+            architectures[arch]=files
+        v["android_license_profile"]={"profile":"lgpl-experimental","mpvAndroidRevision":pin,"scripts":script_receipts,
+             "appliedPatchSha256":sha(f["build/android-lgpl-applied.patch"]),"architectures":architectures,"sourceComplete":False,
+             "distributionRightsReviewed":False,"actualLinkClosureVerified":False,"relinkVerified":False,"releaseAuthorized":False}
+        f["build/mpv-android-applied.patch"]=b"applied event fixture"
+        f["build/end-file-reason.patch"]=b"declared event fixture"
+        source={"schema":"android-source-observation-v1","groups":[{"group":n.removesuffix(".tar.gz"),"archiveName":n,
+                "declaredPin":d["declared_pin"],"archiveBytes":d["bytes"],"archiveSha256":d["sha256"],"originalSourceObserved":True}
+                for n,d in v["sources"].items()],"appliedPatchSha256":sha(f["build/mpv-android-applied.patch"]),
+                "declaredPatchSha256":sha(f["build/end-file-reason.patch"]),"allDeclaredSourceArchivesObserved":True,
+                "allDeclaredGroupsHaveNoticeCandidates":True,"fullCorrespondingSourceVerified":False,"noticeCompletenessVerified":False,
+                "distributionRightsReviewed":False,"actualLinkClosureVerified":False,"relinkVerified":False,"releaseAuthorized":False}
+        f["build/source-evidence.json"]=encode(source)
+        def inspect(files,manifest,explicit=True):
+            files={**files,"build/fresh-candidate.json":encode(manifest)}
+            files["SHA256SUMS"]=sums(files)
+            return m.inspect(io.BytesIO(zip_bytes(files)),None,"android",VERSION,HEAD,RUN,name,android_lgpl=explicit)
+        with patch.object(lgpl,"LOCK_SHA",sha(f["build/sources.lock"])),patch.object(lgpl,"HELPER_SHA",sha(f["build/licence_profile.py"])),patch.dict(lgpl.profile.SCRIPTS,expected_scripts):
+            self.assertTrue(inspect(f,v)["androidLicenceProfileVerified"])
+            with self.assertRaises(ValueError):inspect(f,v,False)
+            mutations=(
+                lambda a,b:a.update({"build/ffmpeg-arm64.h":a["build/ffmpeg-arm64.h"].replace(b"CONFIG_GPL 0",b"CONFIG_GPL 1")}),
+                lambda a,b:b["android_license_profile"]["architectures"]["arm64"]["ffmpeg-arm64.h"]["flags"].update(CONFIG_GPL=False),
+                lambda a,b:a.update({"build/profile-applied-mpv.sh":b"unreviewed edit"}),
+                lambda a,b:a.update({"build/android-lgpl-applied.patch":a["build/android-lgpl-applied.patch"]+b"extra"}),
+                lambda a,b:b["android_license_profile"].update(releaseAuthorized=True),
+                lambda a,b:a.update({"build/source-evidence.json":encode({**source,"releaseAuthorized":True})}),
+                lambda a,b:b.update(runtime_artifact_name=candidate_name("android")),
+            )
+            for mutation in mutations:
+                a,b=copy.deepcopy(f),copy.deepcopy(v);mutation(a,b)
+                with self.assertRaises(ValueError):inspect(a,b)
+
+    def test_experimental_requires_success_and_windows_skipped(self):
+        run,jobs=run_fixture("android","success")
+        self.assertEqual(m.validate_run(run,jobs,RUN,HEAD,"android",android_lgpl=True),2)
+        jobs["jobs"][2].update(name="windows / build",conclusion="success")
+        with self.assertRaises(ValueError):m.validate_run(run,jobs,RUN,HEAD,"android",android_lgpl=True)
+        run,jobs=run_fixture("android","failure")
+        with self.assertRaises(ValueError):m.validate_run(run,jobs,RUN,HEAD,"android",android_lgpl=True)
+
     def test_windows_exact_link_pointer_and_tamper(self):
         f,manifest,link=windows_fixture();self.assertEqual(self.check_fixture("windows",f,manifest,link)["innerRuntimeSha256"],sha(f["runtime/libmpv-2.dll"]))
         for mutation in (lambda f,v,l:l.update({"libmpv-link.map":b"tampered"}),lambda f,v,l:v.update(actual_link_closure_verified=True),lambda f,v,l:v.update(runtime_binary_sha256="0"*64),lambda f,v,l:l.update({"extra":b"unknown"})):
