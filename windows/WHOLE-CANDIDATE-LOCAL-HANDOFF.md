@@ -6,16 +6,17 @@ library, object, link map or any other staged bytes. Its default producer
 receipt additionally binds the original producer's verified SHA256SUMS and
 fresh candidate manifest. The new preflight uses only small synthetic files.
 
-The source-only local handoff seam is in `windows/whole_candidate_handoff.py`.
-`fresh_whole_prefix.run()` has an optional Python-only review callback; it is
-not exposed by the CLI, a workflow input, an environment flag or a release
-script. No current caller supplies a callback. Wiring or exporting a staged
-candidate requires a separate protected, reviewed workflow and approved
-storage/distribution boundary. The callback is for review in the existing
-owned runner scratch, not permission to upload or publish. Do not add an upload
-of its scratch path to the public workflow.
+The local handoff is in `windows/whole_candidate_handoff.py`. The manual
+Boolean `enable_direct_offline_local_review` (default false) selects the fixed
+`run-direct-offline-review` CLI mode on the same existing hosted workflow,
+first-attempt main only. It installs a fixed Python callback; no arbitrary
+command, callback, environment selector, output path or release action is
+accepted. Exporting the staged candidate requires separate approved storage
+and distribution boundary. The callback is for local review within the
+existing owned runner scratch, not permission to upload or publish. Do not
+add the scratch path to the public workflow upload.
 
-When a future reviewed local caller installs this hook, the existing whole
+When the reviewed local callback is selected, the existing whole
 build runs once. Before its final runtime container is removed, the module
 reuses the original `candidate_manifest.manifest`, `link_evidence.verify_pointer`
 and `link_material_preservation.inventory` to assemble actual observed bytes:
@@ -46,22 +47,24 @@ files are streamed with size/identity/digest checks; aliases, unexpected
 membership and changed bytes fail closed. The optional stage requires at least
 25 GiB of extra runner space at the runtime boundary and is capped at 24 GiB
 aggregate; public default does not copy these bytes or need that extra space.
-The future review receives the two verified local stage receipts before the
-owned temporary directory exits. No valid final handoff receipt is written
-when either half fails. There is no artifact upload or retention after scratch
-cleanup in this change.
+The review receives all three verified local stage receipts (runtime, graph,
+direct input) before the owned temporary directory exits. It rechecks exact
+receipt digests and every file inventory, aggregate bound and run identity, and
+returns bounded counts/digests only in the same metadata quarantine JSON.
+No successful final metadata is emitted if any part fails. Raw storage is not
+retained after scratch cleanup.
 
 This is an **observed-byte handoff foundation**, not a distributable package.
-Final runtime compilation still acquires direct inputs with network access
-(`runtime_direct_source_acquisition_network_isolated:false`); only the pinned
-whole dependency graph compiles offline. The original direct-producer archive
+Direct input acquisition still uses network access
+(`runtime_direct_source_acquisition_network_isolated:false`), but in the
+opt-in lane both pinned whole dependency graph and final runtime compile
+with network disabled (`runtime_build_network_none:true`). The original direct-producer archive
 set is not a complete corresponding-source bundle: in particular sparse
 windows-rs build inputs, exact subrandr/vendor inputs and actual base toolchain
 source, complete per-input component/source/notices, and redistribution/relink
-rights require independent evidence. The separately prepared direct offline
-adapter must be explicitly wired and validated against the new fresh prefix
-in a subsequent reviewed lane; its additional output files must receive their
-own exact allowlist, not be admitted by broadening the current legacy profile.
+rights require independent evidence. The explicitly selected direct offline
+adapter uses its separate exact output allowlist; actual fresh-prefix plus
+offline runtime validation remains NOT_RUN until a successful hosted build.
 The local handoff does not replay linker commands, infer selected archive
 occurrences, validate rights, publish a release or authorize consumer pins.
 

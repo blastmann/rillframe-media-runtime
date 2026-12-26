@@ -73,15 +73,18 @@ class WholeDirect(unittest.TestCase):
                 self.assertEqual(set(result["members"]),set(d.FILES))
                 self.assertEqual(chain.call_count,1+len(d.FILES))
 
-    def test_public_default_remains_disconnected(self):
+    def test_public_default_unchanged_and_fixed_opt_in(self):
         root=Path(__file__).resolve().parent.parent
         script=(root/"windows/fresh_whole_prefix.py").read_text();workflow=(root/".github/workflows/windows-whole-fresh-prefix.yml").read_text()
         self.assertIn('if args==["run"]:run()',script)
         self.assertIn("direct_offline_runtime=False",script)
         self.assertNotIn("direct_offline_runtime",workflow)
-        self.assertNotIn("whole_direct_runtime",workflow)
+        self.assertIn("python3 -B windows/test_whole_direct_runtime.py",workflow)
+        self.assertIn("if: inputs.enable_direct_offline_local_review == false",workflow)
+        self.assertIn("if: inputs.enable_direct_offline_local_review == true",workflow)
+        self.assertIn("windows/fresh_whole_prefix.py run-direct-offline-review",workflow)
         # Explicit protected Python call may now reach the hosted gate with
-        # both options; public CLI can still supply neither. Invalid types
+        # both options; the default CLI still supplies neither. Invalid types
         # refuse before any work, and this fixture executes no producer.
         with patch.object(whole,"hosted",side_effect=ValueError("hosted gate")) as hosted:
             with self.assertRaisesRegex(ValueError,"hosted gate"):

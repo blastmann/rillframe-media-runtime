@@ -1,8 +1,8 @@
 """Local-only assembly of observed Windows whole-graph candidate bytes.
 
-This is NOT a publisher or complete-source/relink proof. The public workflow
-cannot enable staging; a future separately reviewed local consumer can invoke
-the Python handoff hook before the owned runner scratch is discarded.
+This is NOT a publisher or complete-source/relink proof. The explicit offline
+review mode can reverify local staging before owned runner scratch is discarded;
+only bounded metadata is returned, never raw staged bytes.
 """
 from __future__ import annotations
 
@@ -653,9 +653,56 @@ def graph_stage(root, up, sources, recipes, base_path, work, original,
     return result
 
 
+def review_direct_stage(root, result, *, env=None):
+    """Bounded fixed workflow review: rehash local bytes, return digest/count only."""
+    run=same_run(os.environ if env is None else env,result["fresh_local_image_id"])
+    ordinary(root,True)
+    need({p.name for p in root.iterdir()}=={"runtime","graph","direct","local-handoff.json"},
+         "offline review handoff root membership")
+    handoff_raw=whole.read(ordinary(root/"local-handoff.json"))
+    need(handoff_raw==whole.canonical(result) and result.get("schema")==SCHEMA
+         and result.get("status")=="LOCAL_OBSERVED_BYTES_ONLY"
+         and all(type(result.get(k)) is type(v) and result[k]==v for k,v in run.items())
+         and all(result.get(k) is False for k in NEGATIVE)
+         and result.get("bytes_uploaded") is False and result.get("runtime_build_network_none") is True
+         and result.get("runtime_direct_source_acquisition_network_isolated") is False
+         and result.get("base_toolchain_full_source_verified") is False,"offline review handoff identity")
+    parts={};summaries={};total=0
+    for label,part,name,key in (("runtime","runtime",RUNTIME_RECEIPT,"runtime_stage_sha256"),
+                               ("graph","graph",FINAL_RECEIPT,"graph_stage_sha256"),
+                               ("direct","direct-input",DIRECT_INPUT_RECEIPT,"direct_input_stage_sha256")):
+        path=root/label/name
+        identity=file_identity(ordinary(path),whole.MAX_META)
+        need(identity["sha256"]==result[key],"offline review receipt digest mismatch")
+        saved=verify_stage(root/label,name,part,run)
+        need(file_identity(ordinary(path),whole.MAX_META)==identity,"offline review receipt changed")
+        total+=saved["member_bytes"];need(total<=MAX_TOTAL,"offline review aggregate byte cap")
+        parts[label]=saved
+        summaries[label]={"sha256":identity["sha256"],"member_bytes":saved["member_bytes"],"members":len(saved["members"])}
+    runtime,graph,direct=(parts[k] for k in ("runtime","graph","direct"))
+    need(runtime["runtime_binary_sha256"]==graph["runtime_binary_sha256"]==result["runtime_binary_sha256"]
+         ==runtime["members"]["out/runtime/libmpv-2.dll"]["sha256"]
+         and runtime["all_observed_resolved_input_bytes_staged"] is True
+         and runtime["offline_adapter_sha256"]==direct["offline_adapter_sha256"]
+         and whole.SHA.fullmatch(runtime["offline_adapter_sha256"])
+         and direct["all_observed_retained_input_bytes_staged"] is True
+         and direct["retained_partition_count"]==len(profile.PARTITIONS)
+         and graph["runtime_stage_sha256"]==direct["runtime_stage_sha256"]==summaries["runtime"]["sha256"]
+         and graph["direct_input_stage_sha256"]==summaries["direct"]["sha256"]
+         and result["member_bytes"]==total and result["direct_input_member_bytes"]==direct["member_bytes"]
+         and result["runtime_members"]==summaries["runtime"]["members"] and result["graph_members"]==summaries["graph"]["members"],
+         "offline review cross-stage binding")
+    need(whole.read(ordinary(root/"local-handoff.json"))==handoff_raw,"offline review handoff changed")
+    return {"schema":"windows-whole-local-inventory-review-v1",**run,**NEGATIVE,
+            "status":"OBSERVED_LOCAL_MEMBER_INVENTORIES_REVERIFIED",
+            "local_handoff_sha256":whole.sha(handoff_raw),"parts":summaries,"member_bytes":total,
+            "runtime_binary_sha256":runtime["runtime_binary_sha256"],
+            "runtime_build_network_none":True,"bytes_uploaded":False,
+            "runtime_direct_source_acquisition_network_isolated":False,"base_toolchain_full_source_verified":False}
+
+
 if __name__ == "__main__":
-    # Fixed local paths for a future explicitly wired Python-only review hook.
-    # No workflow input or environment variable enables this on the public lane.
+    # Fixed local paths; the default public lane does not enable this helper.
     if sys.argv[1:] != ["stage-runtime"] or os.name != "posix":
         raise SystemExit("unsupported local handoff operation")
     work = Path("/workspace/producer")

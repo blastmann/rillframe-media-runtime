@@ -289,6 +289,20 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(final["direct_input_stage_sha256"],d["direct_input_stage_sha256"])
         self.assertFalse(final["bytes_uploaded"])
         for k in h.NEGATIVE:self.assertFalse(final[k])
+        reviewed=h.review_direct_stage(self.local,final,env=env)
+        self.assertEqual(reviewed["status"],"OBSERVED_LOCAL_MEMBER_INVENTORIES_REVERIFIED")
+        self.assertEqual(reviewed["member_bytes"],final["member_bytes"])
+        self.assertEqual(reviewed["parts"]["direct"]["sha256"],final["direct_input_stage_sha256"])
+        self.assertEqual(reviewed["runtime_binary_sha256"],final["runtime_binary_sha256"])
+        for k in h.NEGATIVE:self.assertFalse(reviewed[k])
+        self.assertFalse(reviewed["bytes_uploaded"])
+        self.assertNotIn("members",reviewed)
+        with self.assertRaises(ValueError):h.review_direct_stage(self.local,final,env={**env,"GITHUB_RUN_ATTEMPT":"2"})
+        with self.assertRaises(ValueError):h.review_direct_stage(self.local,{**final,"release_authorized":True},env=env)
+        retained_blob=self.local/"direct/blobs"/sha(b"original source bytes")
+        with retained_blob.open("r+b") as stream:stream.write(b"tampered")
+        with self.assertRaisesRegex(ValueError,"staged member digest mismatch"):h.review_direct_stage(self.local,final,env=env)
+        retained_blob.write_bytes(b"original source bytes")
         # A forged self-described CAS receipt omitting an observed source byte
         # cannot be reconciled to the independent original partition manifests.
         bad=json.loads(json.dumps(staged));bad["members"].pop("blobs/"+sha(b"original source bytes"))
@@ -404,15 +418,31 @@ class Fixtures(unittest.TestCase):
             h.graph_stage(*args)
         self.assertFalse((self.local / "local-handoff.json").exists())
 
-    def test_no_public_activation_or_raw_upload(self):
+    def test_fixed_manual_activation_and_no_raw_upload(self):
         root = Path(__file__).parent.parent
         workflow = (root / ".github/workflows/windows-whole-fresh-prefix.yml").read_text()
         self.assertIn("windows/fresh_whole_prefix.py run", workflow)
         self.assertIn("path: ${{ runner.temp }}/rillframe-whole-fresh-prefix-review.json", workflow)
+        self.assertIn("enable_direct_offline_local_review:\n", workflow)
+        self.assertRegex(workflow,r"enable_direct_offline_local_review:\n[^\n]+\n\s+type: boolean\n\s+default: false")
+        self.assertIn("if: inputs.enable_direct_offline_local_review == false",workflow)
+        self.assertIn("if: inputs.enable_direct_offline_local_review == true",workflow)
+        self.assertEqual(workflow.count("run: python3 -B windows/fresh_whole_prefix.py run-direct-offline-review"),1)
+        self.assertEqual(workflow.count("uses: actions/upload-artifact@"),1)
+        self.assertEqual(workflow.count("path: "),1)
+        self.assertNotIn("contents: write",workflow)
         self.assertNotIn("local_handoff", workflow)
         self.assertNotIn("stage-runtime", workflow)
         script = (root / "windows/fresh_whole_prefix.py").read_text()
         self.assertIn('if args==["run"]:run()', script)
+        self.assertIn('elif args==["run-direct-offline-review"]:run_direct_offline_review()', script)
+        self.assertIn("run(local_handoff_review=review_direct_stage,direct_offline_runtime=True)",script)
+        with patch.object(whole,"hosted"),patch.object(whole,"run") as execution,patch.dict(whole.os.environ,{"RUNNER_OS":"Linux","RUNNER_ENVIRONMENT":"github-hosted"}):
+            whole.run_direct_offline_review()
+            execution.assert_called_once_with(local_handoff_review=h.review_direct_stage,direct_offline_runtime=True)
+        with patch.object(whole,"hosted"),patch.object(whole,"run") as execution,patch.dict(whole.os.environ,{"RUNNER_OS":"Linux","RUNNER_ENVIRONMENT":"self-hosted"}):
+            with self.assertRaises(ValueError):whole.run_direct_offline_review()
+            execution.assert_not_called()
         self.assertIn("def run(*, local_handoff_review=None, direct_offline_runtime=False):", script)
         self.assertLess(script.index('script+=" && python3 -B windows/whole_candidate_handoff.py stage-runtime"'),
                         script.index('finally:cmd(["docker","rm","-f",container])'))

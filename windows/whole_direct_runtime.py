@@ -1,10 +1,10 @@
-"""Disconnected whole-graph direct offline runtime; no public CLI switch or upload.
+"""Whole-graph direct offline runtime; opt-in local review, no raw upload.
 
-The existing prefix producer may explicitly call this function from a reviewed
-Python caller. Direct acquisition still uses the network in that SAME hosted
+The existing prefix producer invokes this only in the explicit reviewed offline
+mode or from a Python caller. Direct acquisition still uses the network in that SAME hosted
 job; compilation happens in an owned fresh-image layer with network none and
 only readonly source mounts. The default quarantine copies seven fixed files;
-the separate protected Python hook may stage the complete observed local bytes.
+the reviewed local hook stages the complete observed local bytes.
 """
 from contextlib import ExitStack, contextmanager
 import json
