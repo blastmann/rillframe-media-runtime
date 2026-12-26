@@ -385,7 +385,7 @@ def collect(source, packaged, log, output, recipe, ar, strip, objdump, ffbuild_p
     for name, path in configs.items():
         copy_evidence(path, output / name)
     write_json(output / "toolchain-intake.json", {
-        "container_image": "ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-lgpl@sha256:f6f70ebcec494c03999e923bd10755e359c7f33d43c7df827e9655a2dc809128",
+        "container_image": "ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-lgpl@sha256:dab52ef55a953011d2b476462d16ca5948f982fad4f9c4cca2662b441ee6bedf",
         "tools": {name: tool_record(value) for name, value in {
             "ar": ar, "strip": strip, "objdump": objdump, "cc": os.environ["CC"],
             "cxx": os.environ["CXX"], "ninja": "ninja", "meson": "meson",
