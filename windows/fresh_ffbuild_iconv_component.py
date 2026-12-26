@@ -161,7 +161,28 @@ def validate_guest(files,source_receipt,m,tree_receipt,metadata,stage_dir,runner
     need(rec["postprocess_observations"]==recipe.postprocess_observations(rec["postprocess_tool_trace"],rec["archives"]),"raw/post tool observation mismatch")
     return rec
 
-def build(work,cwd,ident,pin,raw,source):
+def verify_prefix_receipt(ident,pin,files,container):
+    import fresh_ffbuild_prefix_bundle as prefix
+    import fresh_ffbuild_zlib_prefix_guest as mask
+    expected={**ident,"source_artifact_id":pin["id"],"source_artifact_sha256":pin["digest"],"stage_manifest_sha256":pin["manifest_sha256"]}
+    prefix.identity(expected)
+    need(container.get("component_profile")=="libiconv_prefix" and
+         container.get("bind_targets_readonly_rprivate")==sorted(("/stage","/evidence","/runner","/opt/ffbuild")) and
+         type(container.get("writable_host_bind_count")) is int and container["writable_host_bind_count"]==0,"missing exact iconv prefix mask")
+    witness=mask.validate_mask(files["prefix-mask.json"],expected,component="libiconv")
+    digests={"lib/"+n:sha(files["raw-"+n]) for n in recipe.ARCHIVES}
+    manifest,content=prefix.parse(files["development-prefix.tar"],"libiconv",expected,digests)
+    for n in recipe.ARCHIVES:
+        need(content["lib/"+n]==files["raw-"+n],"prefix archive differs from raw output")
+    return {"development_prefix_manifest":manifest,"development_prefix_sha256":sha(files["development-prefix.tar"]),
+            "prefix_mask_observation_sha256":sha(files["prefix-mask.json"]),
+            "original_ffbuild_prefix_masked_for_libiconv":witness["guest_readonly_mount_observed"] and witness["empty"],
+            "development_prefix_observed":True,"downstream_link_proof_verified":False,
+            "postprocess_promotion_authorized":False}
+
+def build(work,cwd,ident,pin,raw,source,*,capture_prefix=False):
+    need(type(capture_prefix) is bool,"exact iconv prefix profile")
+    profile="libiconv_prefix" if capture_prefix else "libiconv"
     global last_docker,guest_observation,cleanup_failed,failed_docker_rc
     phase("prepare_evidence")
     need(source["status"]=="SOURCE_STAGE_AND_LOCAL_INDEX_VERIFIED_NOT_BUILT" and
@@ -173,12 +194,18 @@ def build(work,cwd,ident,pin,raw,source):
     materials={n:zipped[n] for n in EVIDENCE};del zipped
     before=canonical(intake.stage.manifest.verify(str(stage),str(manifest),pin["manifest_sha256"]))
     materials["host-stage-verification.json"]=before
+    if capture_prefix:
+        import fresh_ffbuild_prefix_bundle as prefix
+        prefix_id={**ident,"source_artifact_id":pin["id"],"source_artifact_sha256":pin["digest"],"stage_manifest_sha256":pin["manifest_sha256"]}
+        prefix.identity(prefix_id)
+        materials["prefix-identity.json"]=canonical(prefix_id)
+        mask_root=work/"empty-prefix";mask_root.mkdir()
     need(materials["staged.json"]==manifest.read_bytes(),"manifest mismatch")
     for n,b in materials.items():(evidence/n).write_bytes(b)
     phase("prepare_runner")
     runner=work/"runner";(runner/"windows").mkdir(parents=True)
     tool={}
-    for n in RUNNER_FILES:
+    for n in RUNNER_FILES+(("fresh_ffbuild_prefix_bundle.py","fresh_ffbuild_zlib_prefix_guest.py") if capture_prefix else ()):
         b=boundary.read_regular(cwd/"windows"/n,512*1024);p=runner/"windows"/n;p.write_bytes(b);tool[n]=record(b)
     need(shutil.disk_usage(work).free>=12*1024**3,"hosted disk floor")
     d=host.Docker(work);last_docker=d
@@ -196,12 +223,14 @@ def build(work,cwd,ident,pin,raw,source):
           "--security-opt","no-new-privileges","--log-driver","none","--ipc","private","--user",user,"--memory","2g","--cpus","2","--pids-limit","128"]
     for target,options in boundary.TMPFS.items():args+=["--tmpfs",target+":"+options]
     for src,dst in ((stage,"/stage"),(evidence,"/evidence"),(runner,"/runner")):args+=["--mount",host.bind(src,dst)]
+    if capture_prefix:args+=["--mount",host.bind(mask_root,"/opt/ffbuild")]
     args+=["--entrypoint","/usr/bin/python3",host.IMAGE,"-B","/runner/windows/fresh_ffbuild_iconv_guest.py",pin["manifest_sha256"]]
+    if capture_prefix:args.append("capture-prefix")
     phase("container_create")
     cid=d.run(args,30).decode().strip();need(re.fullmatch("[0-9a-f]{64}",cid),"exact container ID")
     try:
         phase("container_inspect")
-        container=boundary.exact_boundary(host.strict_json(d.run(["inspect",cid],30)),cid,host.CONFIG,user,stage,evidence,runner,pin["manifest_sha256"],profile="libiconv")
+        container=boundary.exact_boundary(host.strict_json(d.run(["inspect",cid],30)),cid,host.CONFIG,user,stage,evidence,runner,pin["manifest_sha256"],profile=profile,prefix_root=mask_root if capture_prefix else None)
         phase("guest_execute")
         try:
             output=d.run(["start","-a",cid],600,boundary.MAX_STREAM)
@@ -236,7 +265,7 @@ def build(work,cwd,ident,pin,raw,source):
             cleanup_failed=True
             raise
     phase("output_verify")
-    files=boundary.parse_output(output,profile="libiconv")
+    files=boundary.parse_output(output,profile=profile)
     phase("stage_reverify")
     after=canonical(intake.stage.manifest.verify(str(stage),str(manifest),pin["manifest_sha256"]))
     need(before==after,"host stage changed")
@@ -255,6 +284,10 @@ def build(work,cwd,ident,pin,raw,source):
            "runner_files":tool,"files":{n:record(b) for n,b in published.items()},"archives":rec["archives"],"postprocess_observations":rec["postprocess_observations"],
            "source_zip_bytes_verified":True,"same_run_build_consumed":True,"readonly_guest_mount_verified":True,
            "host_stage_unchanged":True,"guest_stage_verified_and_unchanged":True,"full_runtime_built":False,**{k:False for k in NEGATIVE}}
+    if capture_prefix:
+        need(mask_root.is_dir() and not mask_root.is_symlink() and not any(mask_root.iterdir()),"host empty prefix mask changed")
+        final.update(schema="fresh-ffbuild-libiconv-component-candidate-v2",status="LIBICONV_RAW_DEVELOPMENT_PREFIX_BUILT_NOT_LINKED_OR_RELEASED",
+                     **verify_prefix_receipt(ident,pin,files,container))
     published["receipt.json"]=canonical(final)
     need(sum(map(len,published.values()))<=36*1024**2,"component artifact bound")
     phase("result_move")
@@ -267,6 +300,7 @@ def main():
     phase("request")
     need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_OS")=="Linux","hosted proof only")
     ident,pin=intake.request_identity(os.environ)
+    selection=os.environ.get("CAPTURE_ICONV_PREFIX","false");need(selection in ("true","false"),"exact iconv prefix profile")
     phase("artifact_download")
     token=os.environ.pop("GH_TOKEN","");raw=intake.download(ident,pin,token);del token
     tmp=Path(os.environ["RUNNER_TEMP"]);intake.stage.no_symlink_chain(tmp)
@@ -275,7 +309,7 @@ def main():
         cwd=Path.cwd();work=Path(d)
         phase("prepare_group")
         source=intake.prepare_group(raw,ident,pin,cwd,work)
-        result=build(work,cwd,ident,pin,raw,source)
+        result=build(work,cwd,ident,pin,raw,source,capture_prefix=selection=="true")
         print(canonical({"artifact_name":result["artifact_name"],"status":result["status"],"release_authorized":False}).decode().strip())
 if __name__=="__main__":
     try:main()

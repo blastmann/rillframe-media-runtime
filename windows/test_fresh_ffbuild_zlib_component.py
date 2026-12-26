@@ -56,6 +56,25 @@ class Boundaries(unittest.TestCase):
         obj["layers"][0]["size"]=1024;obj["config"]["digest"]="sha256:"+"b"*64
         with self.assertRaises(ValueError):C.check_oci(json.dumps(obj).encode())
 
+    def test_fixed_iconv_prefix_profile_mask_and_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);row,args=self.fixture(root)
+            mask=root/"empty-prefix";mask.mkdir()
+            row["Config"].update(Entrypoint=["/usr/bin/python3"],Cmd=["-B","/runner/windows/fresh_ffbuild_iconv_guest.py",args[-1],"capture-prefix"])
+            row["Mounts"].append(dict(Type="bind",Destination="/opt/ffbuild",Source=str(mask.resolve()),RW=False,Propagation="rprivate"))
+            self.assertEqual(B.exact_boundary([row],*args,profile="libiconv_prefix",prefix_root=mask)["component_profile"],"libiconv_prefix")
+            with self.assertRaises(ValueError):B.exact_boundary([row],*args,profile="libiconv")
+            with self.assertRaises(ValueError):B.exact_boundary([row],*args,profile="libiconv_prefix")
+            row["Mounts"][-1]["RW"]=True
+            with self.assertRaises(ValueError):B.exact_boundary([row],*args,profile="libiconv_prefix",prefix_root=mask)
+            row["Mounts"][-1]["RW"]=False
+            (mask/"opaque").write_bytes(b"bad")
+            with self.assertRaises(ValueError):B.exact_boundary([row],*args,profile="libiconv_prefix",prefix_root=mask)
+        raw=self.stream(limits=B.ICONV_PREFIX_LIMITS)
+        self.assertEqual(set(B.parse_output(raw,profile="libiconv_prefix")),set(B.ICONV_PREFIX_LIMITS))
+        with self.assertRaises(ValueError):B.parse_output(raw,profile="libiconv")
+        with self.assertRaises(ValueError):B.parse_output(self.stream(limits=B.ICONV_LIMITS),profile="libiconv_prefix")
+
     def test_fixed_libiconv_profile_no_cross_role_acceptance(self):
         with tempfile.TemporaryDirectory() as tmp:
             row,args=self.fixture(Path(tmp))
