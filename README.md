@@ -394,3 +394,34 @@ and rejects existing tags rather than overwriting assets. Use a new version
 for a new build. If a publish attempt leaves a tag or incomplete release,
 inspect it manually before retrying. Pin both the release version and the
 expected archive SHA256 in consuming builds; do not use a latest-release URL.
+
+### Forward source staging for a future same-run candidate
+
+The reusable .github/workflows/fresh-ffbuild-source-stage.yml has no direct
+push, PR, or manual trigger. A separately reviewed candidate orchestrator
+can call it only from the approved feat/windows-link-evidence-20261226
+producer ref in the same fresh manual dispatch, supplying the same explicit
+candidate version. This initial group acquires only zlib, libiconv and
+gnulib from fixed public Git commit/tree pairs, validates full tracked
+Git blobs and canonical root trees, includes two exact pinned FFBuild
+recipes and the staging tools, and verifies a bounded immutable staged
+source archive. It records the candidate version, producer revision,
+ref, run ID and attempt, per-blob hashes, manifest digest and archive digest.
+The generated plain USTAR gzip is independently streamed against every
+manifest path, type, mode, byte digest and approved internal symlink; no
+archive extraction or extended/hidden member is allowed.
+The reusable job exposes the actual artifact ID/digest, name and staged
+manifest digest to a future caller. No previous proof/source artifact is
+consumed, no historical digest comparison is made, and no source build or
+toolchain/image acquisition runs in this stage.
+
+The initial input group does not replace any /opt/ffbuild library and
+does not change the existing candidate workflow. A future offline
+component build must independently authenticate the exact same-run
+artifact ID, ZIP digest, receipt/manifest, all archive entries and recipe
+bytes before materializing a read-only source stage; then bind actual
+fresh installed archive hashes and toolchain/configuration to that input.
+Scale the staged groups, eliminate opaque cached library inputs, validate
+actual final link/member provenance and corresponding-source/notice/relink
+closure before introducing a Windows promoter. This source-only scaffold
+is neither a complete source bundle nor release authorization.

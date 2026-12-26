@@ -1,0 +1,63 @@
+# Optional proof-only manual caller. This new workflow must be registered on
+# the default branch by normal review before GitHub accepts a dispatch; the
+# actual dispatch ref must still be the exact candidate producer branch.
+# Never builds a runtime, promotes an artifact, or publishes a release.
+name: Fresh Windows source-stage validation
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_version:
+        description: Fresh candidate version (MAJOR.MINOR.PATCH); source-stage validation only
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  request:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Validate proof-only request
+        shell: bash
+        env:
+          VERSION: ${{ inputs.candidate_version }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/feat/windows-link-evidence-20261226 ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,17}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]]
+  stage:
+    needs: request
+    # Relative local reusable workflow is bound to the same commit as this caller.
+    uses: ./.github/workflows/fresh-ffbuild-source-stage.yml
+    with:
+      candidate_version: ${{ inputs.candidate_version }}
+  observe:
+    name: Record source-stage validation identity (not runtime or release)
+    needs: stage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Validate actual artifact output references
+        shell: bash
+        env:
+          VERSION: ${{ inputs.candidate_version }}
+          ARTIFACT_ID: ${{ needs.stage.outputs.source_stage_artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.stage.outputs.source_stage_artifact_digest }}
+          MANIFEST_SHA: ${{ needs.stage.outputs.stage_manifest_sha256 }}
+          ARTIFACT_NAME: ${{ needs.stage.outputs.source_stage_artifact_name }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/feat/windows-link-evidence-20261226 ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,17}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]]
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]{0,17}$ && "$ARTIFACT_DIGEST" =~ ^[0-9a-f]{64}$ && "$MANIFEST_SHA" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$ARTIFACT_NAME" == "rillframe-media-windows-source-stage-$VERSION-$GITHUB_SHA" ]]
+          {
+            echo "### Source-stage validation only"
+            echo "Initial zlib + libiconv/gnulib staged input group. No runtime build or release."
+            printf 'Candidate version: %s\nProducer ref: %s\nRevision: %s\nRun: %s (attempt 1)\n' "$VERSION" "$GITHUB_REF" "$GITHUB_SHA" "$GITHUB_RUN_ID"
+            printf 'Artifact name: %s\nArtifact ID: %s\nArtifact archive SHA-256: %s\nStaged manifest SHA-256: %s\n' "$ARTIFACT_NAME" "$ARTIFACT_ID" "$ARTIFACT_DIGEST" "$MANIFEST_SHA"
+            echo "Artifact references observed; independent byte verification remains required before same-run offline consumption."
+            echo "Complete source, notice, toolchain, link/relink and release acceptance: NOT ESTABLISHED."
+          } >> "$GITHUB_STEP_SUMMARY"
