@@ -93,6 +93,62 @@ def generator_tools(r,source,component):
 
 PHASES=("preflight","source_verify","empty_prefix","copy_source","tool_context","original_recipe","capture","reverify","finalize")
 FAILURES={"pinned zstd overlay input":"zstd_overlay_input","pinned zstd overlay bytes":"zstd_overlay_bytes","actual zstd overlay mismatch":"zstd_overlay_output","unreviewed libunibreak alias":"unibreak_alias","pinned Brotli metadata":"brotli_metadata","pinned zstd metadata":"zstd_metadata","pinned FriBidi metadata":"fribidi_metadata","pinned libunibreak metadata":"unibreak_metadata","pinned leaf pkg-config template mismatch":"leaf_pc_template","unexpected or missing exact prefix paths":"leaf_install_paths","unreviewed development path":"leaf_extra_development_path","unexpected linked/special install object":"leaf_install_object","leaf prefix variables":"leaf_pc_variables","unreviewed leaf public flags":"leaf_pc_flags","unreviewed leaf private flags":"leaf_pc_private_flags","unreviewed leaf dependency":"leaf_pc_dependency","leaf version syntax":"leaf_pc_version","pinned image CMake toolchain path":"leaf_cmake_toolchain","leaf generator path":"leaf_generator_path","leaf generator version":"leaf_generator_version"}
+# Fixed non-reproducing observations of the original FriBidi bash -x trace.
+# Never return or print a source line, shell argv, path, environment or message.
+FRIBIDI_STEPS=("unknown","mkdir_build","enter_build","meson_setup","ninja_compile","ninja_install","pkgconfig_edit")
+FRIBIDI_HINTS=("unknown","multiple","meson_unknown_option","meson_missing_dependency","meson_cross_execution","meson_compiler","missing_tool","readonly_filesystem","no_space","permission_refused","ninja_subcommand_failed")
+FRIBIDI_EXIT_MARK=b"RF_FRIBIDI_RECIPE_EXIT "
+FRIBIDI_DETAIL_MARK=b"RF_FRESH_LEAF_A_RECIPE_DETAIL "
+FRIBIDI_SHELL=r'''trap 'rf_recipe_status=$?; printf "RF_FRIBIDI_RECIPE_EXIT %s\n" "$rf_recipe_status" >&2; exit "$rf_recipe_status"' EXIT; source "$1"; ffbuild_dockerbuild'''
+
+
+def recipe_shell(component):
+    # Same original source/function execution, same -ex mode and status.
+    # Only FriBidi gets an EXIT status observation; never rerun the command.
+    return FRIBIDI_SHELL if component=="fribidi" else 'source "$1"; ffbuild_dockerbuild'
+
+
+def fribidi_failure_detail(stdout,stderr):
+    need(type(stdout) is bytes and len(stdout)<=8*1024**2 and type(stderr) is bytes and len(stderr)<=1024**2,"fixed recipe diagnostic byte bound")
+    step="unknown";markers=[]
+    for line in stderr.splitlines():
+        if line.startswith(FRIBIDI_EXIT_MARK):
+            markers.append(line.removeprefix(FRIBIDI_EXIT_MARK))
+        if len(line)>4096:continue
+        if line==b"+ mkdir build":step="mkdir_build"
+        elif line==b"+ cd build":step="enter_build"
+        elif line.startswith(b"+ meson "):step="meson_setup"
+        elif re.fullmatch(rb"\+ ninja -j[1-9][0-9]{0,3}",line):step="ninja_compile"
+        elif line==b"+ ninja install":step="ninja_install"
+        elif line.startswith(b"+ sed -i "):step="pkgconfig_edit"
+    code=None
+    if len(markers)==1 and re.fullmatch(rb"[1-9][0-9]{0,2}",markers[0]) and int(markers[0])<=255:code=int(markers[0])
+    # Hints are evidence of fixed observed error patterns, not a root-cause
+    # conclusion. A conflicting observation collapses to `multiple`.
+    hints=set()
+    for line in (stdout+b"\n"+stderr).splitlines():
+        if len(line)>4096:continue
+        if b"ERROR: Unknown options:" in line or b"ERROR: Unknown option:" in line:hints.add("meson_unknown_option")
+        if b"ERROR: Dependency " in line and b" not found" in line:hints.add("meson_missing_dependency")
+        if b"Can not run test applications in this cross environment" in line or b"cannot run test executable" in line:hints.add("meson_cross_execution")
+        if b"ERROR: Unknown compiler" in line or b"cannot compile programs" in line:hints.add("meson_compiler")
+        if b"Program " in line and b"not found or not executable" in line:hints.add("missing_tool")
+        if b"Read-only file system" in line:hints.add("readonly_filesystem")
+        if b"No space left on device" in line:hints.add("no_space")
+        if b"Permission denied" in line:hints.add("permission_refused")
+        if b"ninja: build stopped: subcommand failed" in line:hints.add("ninja_subcommand_failed")
+    hint=next(iter(hints)) if len(hints)==1 else "multiple" if hints else "unknown"
+    return {"step":step,"recipe_exit_code":code,"observed_hint":hint}
+
+
+def emit_fribidi_failure(scratch,log):
+    try:stdout=read(log,8*1024**2)
+    except Exception:stdout=b""  # no stdout hint; still inspect bounded stderr
+    try:detail=fribidi_failure_detail(stdout,read(scratch/"cmd.stderr",1024**2))
+    except Exception:detail={"step":"unknown","recipe_exit_code":None,"observed_hint":"unknown"}
+    print(FRIBIDI_DETAIL_MARK.decode("ascii")+canonical(detail).decode("ascii").strip(),file=sys.stderr,flush=True)
+
+
 phase_now="preflight"
 def phase(n):
     global phase_now
@@ -121,7 +177,10 @@ def run():
     need(sha(read(recipe,4096))==row["recipe_sha256"],"exact pinned leaf recipe")
     overlay=zstd_overlay(source,component)
     log=scratch/"recipe.log"
-    r.run(["/bin/bash","-ex","-c",'source "$1"; ffbuild_dockerbuild',"_",str(recipe)],source,target=log,cap=8*1024**2)
+    try:r.run(["/bin/bash","-ex","-c",recipe_shell(component),"_",str(recipe)],source,target=log,cap=8*1024**2)
+    except ValueError as exc:
+        if component=="fribidi" and exc.args==("bounded command failed",):emit_fribidi_failure(scratch,log)
+        raise
     if overlay is not None:need(material(read(source/"build/cmake/CMakeLists.txt",256*1024))==overlay["after"],"actual zstd overlay mismatch")
     recipe_log={"stdout":material(log.read_bytes()),"stderr":material((scratch/"cmd.stderr").read_bytes()),"exit_code":0}
     phase("capture");root=install/"opt/ffbuild";data,excluded=prefix.capture(root,component)
