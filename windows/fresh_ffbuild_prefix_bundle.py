@@ -14,6 +14,9 @@ import fresh_ffbuild_source_stage as stage
 
 # These are proposed explicit component profiles, not an observed current
 # install inventory. Extra development paths or absent required paths fail.
+BASE_COMPONENTS={"zlib","libiconv"}
+XZ_HEADERS=("base","bcj","block","check","container","delta","filter","hardware","index","index_hash","lzma12","stream_flags","version","vli")
+XZ_DEVELOPMENT={"include/lzma.h","lib/liblzma.a","lib/pkgconfig/liblzma.pc"}|{"include/lzma/"+name+".h" for name in XZ_HEADERS}
 PROFILES={
     "zlib":({"include/zlib.h","include/zconf.h","lib/libz.a","lib/pkgconfig/zlib.pc"},set(),{"lib/libz.a"}),
     # Pinned upstream Makefile.in/charset Makefile.in install these three
@@ -22,6 +25,7 @@ PROFILES={
     "libiconv":({"include/iconv.h","include/libcharset.h","include/localcharset.h","lib/libiconv.a","lib/libcharset.a"},
                 set(),
                 {"lib/libiconv.a","lib/libcharset.a"}),
+    "xz":(XZ_DEVELOPMENT,set(),{"lib/liblzma.a"}),
 }
 MAX_FILES=256
 MAX_FILE=8*1024**2
@@ -80,6 +84,7 @@ def pc_metadata(raw,*,component=None):
     variables={};fields={};valid_vars={"prefix","exec_prefix","libdir","sharedlibdir","includedir"}
     valid_fields={"Name","Description","Version","URL","Requires","Requires.private","Conflicts","Libs","Libs.private","Cflags"}
     if component=="zlib":valid_fields=set(ZLIB_PC_FIELDS)
+    if component=="xz":valid_fields={"Name","Description","License","URL","Version","Cflags","Cflags.private","Libs","Libs.private"}
     for line in text.splitlines():
         line=line.strip()
         if not line or line.startswith("#"):continue
@@ -103,7 +108,16 @@ def pc_metadata(raw,*,component=None):
     resolved={k:expand(v) for k,v in variables.items()}
     if component=="zlib":
         need(fields==ZLIB_PC_FIELDS and resolved==ZLIB_PC_RESOLVED,"pinned zlib pkg-config template mismatch")
-    for k in ("Libs","Libs.private","Cflags"):
+    if component=="xz":
+        expected={"Name":"liblzma","Description":"General purpose data compression library","License":"0BSD","URL":"https://tukaani.org/xz/",
+                  "Version":"5.8.5","Cflags":"-I${includedir}","Cflags.private":"-DLZMA_API_STATIC","Libs":"-L${libdir} -llzma"}
+        need(set(fields)==set(expected)|{"Libs.private"} and all(fields[k]==v for k,v in expected.items()),"pinned xz pkg-config template mismatch")
+        need(resolved=={"prefix":"/opt/ffbuild","exec_prefix":"/opt/ffbuild","libdir":"/opt/ffbuild/lib","includedir":"/opt/ffbuild/include"},"pinned xz pkg-config variables")
+        # Exact selected dependency spellings only. Unknown actual target
+        # substitution refuses; never silently promote or widen this profile.
+        flags=fields["Libs.private"].split()
+        need(len(flags)<=4 and len(set(flags))==len(flags) and set(flags)<={"-pthread","-lpthread","-lwinpthread","-liconv","-lintl"},"unreviewed xz private flags")
+    for k in ("Libs","Libs.private","Cflags","Cflags.private"):
         for token in fields.get(k,"").split():
             if token.startswith(("-I","-L")):expand(token[2:])
             else:need(re.fullmatch(r"-l[A-Za-z0-9_+.-]+|-D[A-Za-z_][A-Za-z0-9_]*(?:=[A-Za-z0-9_.+-]+)?|-pthread|-mthreads",token),"unreviewed pkg-config compiler/link token")
@@ -198,7 +212,13 @@ def capture(prefix,component):
     own_dir(prefix);required,optional,_=PROFILES[component];data={};excluded=0;total=0;count=0
     deadline=time.monotonic()+60
     def fail(err):raise err
-    for parent,dirs,files in os.walk(prefix,followlinks=False,onerror=fail):
+    # XZ installs command and man-page symlinks by design; we do not
+    # traverse or package any bin/share subtree. Strictly inspect only the
+    # two declared development roots, never follow an excluded alias.
+    roots=(prefix/"include",prefix/"lib") if component=="xz" else (prefix,)
+    for root in roots:own_dir(root)
+    from itertools import chain
+    for parent,dirs,files in chain.from_iterable(os.walk(root,followlinks=False,onerror=fail) for root in roots):
         stage.manifest.check_time(deadline);count+=len(dirs)+len(files);need(count<=MAX_SCAN,"prefix scan entry cap")
         base=Path(parent);own_dir(base)
         for n in dirs:
@@ -225,7 +245,7 @@ def merge_base(validated,ident):
             need(n.casefold() not in {p.casefold() for p in combined},"cross-component prefix path collision")
             combined[n]=b
         components.add(c)
-    need(components==set(PROFILES) and sum(map(len,combined.values()))<=MAX_PAYLOAD,"exact base prefix set or cap")
+    need(components==BASE_COMPONENTS and sum(map(len,combined.values()))<=MAX_PAYLOAD,"exact base prefix set or cap")
     return {"schema":"fresh-ffbuild-merged-base-prefix-v1","identity":ident,"components":sorted(components),
             "files":{n:record(b) for n,b in sorted(combined.items())},"readonly_mount_verified":False,
             "downstream_component_link_proof_verified":False,"release_authorized":False},combined
@@ -269,7 +289,7 @@ def verify_materialized(root,expected):
     need(os.name=="posix","Linux prefix verification required")
     own_dir(root)
     need(type(expected) is dict and expected.get("schema") in ("fresh-ffbuild-merged-base-prefix-v1","fresh-ffbuild-zlib-dependency-prefix-v1") and
-         expected.get("components")==(sorted(PROFILES) if expected["schema"]=="fresh-ffbuild-merged-base-prefix-v1" else ["zlib"]) and expected.get("readonly_mount_verified") is False and
+         expected.get("components")==(sorted(BASE_COMPONENTS) if expected["schema"]=="fresh-ffbuild-merged-base-prefix-v1" else ["zlib"]) and expected.get("readonly_mount_verified") is False and
          expected.get("downstream_component_link_proof_verified") is False and expected.get("release_authorized") is False,"invalid merged prefix witness")
     identity(expected["identity"])
     rows=expected["files"];need(type(rows) is dict and 0<len(rows)<=MAX_FILES,"merged file count")

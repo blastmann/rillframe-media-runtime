@@ -44,7 +44,7 @@ def verify_prefix_receipt(ident,pin,files,container):
 
 def build_receipt(ident,pin,source_receipt,files,oci_bytes,runner_hash,container,*,profile="zlib",group=intake.stage.BASE_GROUP):
     intake.stage.source_profile(group)
-    need(source_receipt.get("source_group")==group if group==intake.stage.LIBPNG_GROUP else source_receipt.get("source_group") is None,"source group selection mismatch")
+    need(source_receipt.get("source_group")==group if group!=intake.stage.BASE_GROUP else source_receipt.get("source_group") is None,"source group selection mismatch")
     need(source_receipt.get("schema")=="rillframe-windows-fresh-source-consumer-v1"
          and source_receipt["status"]=="SOURCE_STAGE_AND_LOCAL_INDEX_VERIFIED_NOT_BUILT"
          and source_receipt.get("libiconv_authentic_index_reconstruction_verified") is True
@@ -87,7 +87,7 @@ def build_receipt(ident,pin,source_receipt,files,oci_bytes,runner_hash,container
                 actual_complete_toolchain_source_verified=False,actual_link_closure_verified=False,
                 notice_completeness_verified=False,relink_verified=False,release_authorized=False)
     if profile=="zlib_prefix":result.update(verify_prefix_receipt(ident,pin,files,container))
-    if group==intake.stage.LIBPNG_GROUP:result["source_group"]=group
+    if group!=intake.stage.BASE_GROUP:result["source_group"]=group
     return result
 
 

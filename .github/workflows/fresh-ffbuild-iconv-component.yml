@@ -3,6 +3,9 @@ name: Fresh Windows FFBuild iconv candidate
 on:
   workflow_call:
     inputs:
+      source_group:
+        type: string
+        default: base
       capture_prefix:
         type: boolean
         default: false
@@ -54,6 +57,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CAPTURE_ICONV_PREFIX: ${{ inputs.capture_prefix }}
+          RILLFRAME_SOURCE_GROUP: ${{ inputs.source_group }}
           RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
           SOURCE_ARTIFACT_ID: ${{ inputs.source_artifact_id }}
           SOURCE_ARTIFACT_DIGEST: ${{ inputs.source_artifact_digest }}

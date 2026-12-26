@@ -63,6 +63,11 @@ class Boundaries(unittest.TestCase):
             row["Config"].update(Entrypoint=["/usr/bin/python3"],Cmd=["-B","/runner/windows/fresh_ffbuild_iconv_guest.py",args[-1],"capture-prefix"])
             row["Mounts"].append(dict(Type="bind",Destination="/opt/ffbuild",Source=str(mask.resolve()),RW=False,Propagation="rprivate"))
             self.assertEqual(B.exact_boundary([row],*args,profile="libiconv_prefix",prefix_root=mask)["component_profile"],"libiconv_prefix")
+            with self.assertRaises(ValueError):B.exact_boundary([row],*args,profile="libiconv_prefix_xz",prefix_root=mask)
+            row["Config"]["Cmd"][-1]="capture-prefix-base-xz"
+            self.assertEqual(B.exact_boundary([row],*args,profile="libiconv_prefix_xz",prefix_root=mask)["component_profile"],"libiconv_prefix_xz")
+            with self.assertRaises(ValueError):B.exact_boundary([row],*args,profile="libiconv_prefix",prefix_root=mask)
+            row["Config"]["Cmd"][-1]="capture-prefix"
             with self.assertRaises(ValueError):B.exact_boundary([row],*args,profile="libiconv")
             with self.assertRaises(ValueError):B.exact_boundary([row],*args,profile="libiconv_prefix")
             row["Mounts"][-1]["RW"]=True
