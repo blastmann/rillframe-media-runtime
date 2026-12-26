@@ -425,3 +425,34 @@ Scale the staged groups, eliminate opaque cached library inputs, validate
 actual final link/member provenance and corresponding-source/notice/relink
 closure before introducing a Windows promoter. This source-only scaffold
 is neither a complete source bundle nor release authorization.
+
+#### Same-run source consumer gate (proof-only caller)
+
+The reusable fresh-ffbuild-source-consumer.yml requires the caller to grant
+contents:read and actions:read and accepts only exact outputs
+from the source-stage job in the same fresh manual candidate run, matching
+candidate version, fixed producer branch, run ID/attempt and revision.
+It independently reads GitHub run/artifact metadata, checks actual ZIP bytes
+against the digest, validates all six ZIP members, strict receipt and source
+manifest, canonical Git trees and all actual Git blob bytes, then materializes
+the already validated USTAR archive under an owned temporary directory.
+No archive extraction API is used; only explicit paths and verified regular
+files are created, with safe internal symlinks last. The actual materialized
+tree is reverified against the producer manifest. The proof CLI emits only
+receipt metadata and discards the temporary source tree. The separately
+registered manual source-stage proof caller sequences source and consumer
+jobs via exact artifact outputs in the same run. The production/runtime
+workflow still does not invoke this consumer. It never loads,
+executes, configures, compiles or links any staged input.
+
+For a future same-job offline component builder, prepare_group returns the
+verified receipt and materializes the original-mode stage and its external
+manifest in caller-owned scratch. The builder must independently inspect and
+enforce a read-only guest bind plus network isolation and reverify the stage
+before/after; no mount or build verification is claimed here. The source
+artifact does NOT include original libiconv commit-body/shallow bytes required
+for its authentic Git/index bootstrap. A future source-stage acquisition must
+capture those exact public bytes during the same Git fetch and verify the Git
+object/tree and real shallow boundary before reconstructing any index. No
+invented Git metadata, previous-run proof artifact or historical digest may
+substitute for that input.
