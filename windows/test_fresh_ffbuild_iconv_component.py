@@ -73,6 +73,21 @@ truncate -s 8 "$1"
             self.assertEqual(obs["libiconv.a"]["status"],"STRIP_RANLIB_SUCCEEDED_SHRUNK_OUTPUT_OBSERVED")
             self.assertEqual(obs["libcharset.a"]["status"],"STRIP_FAILED_RAW_KEPT")
             self.assertEqual(obs["libcharset.a"]["strip_exit_code"],7)
+    def test_exact_observed_uutils_aliases_and_forged_paths(self):
+        digest="f84e76ea4da1e0c4e92254bd0d7dccdabe2c8b3098e734f27997dae3ee5d8e02"
+        for n in ("sort","chmod","touch"):
+            record={"name":n,"path":"/usr/lib/cargo/bin/coreutils/"+n,"sha256":digest,"version":n+" (uutils coreutils) 0.10.0"}
+            # The prior validator rejected this actual pinned image path.
+            self.assertFalse(record["path"].startswith(("/usr/bin/","/bin/","/usr/local/bin/")))
+            self.assertEqual(component.validate_generator_record(n,record),record)
+            for bad in ({**record,"path":"/usr/lib/cargo/bin/coreutils/other"},
+                        {**record,"path":"/usr/lib/unknown/"+n},{**record,"path":"/usr/bin/"+n},{**record,"sha256":"0"*64},
+                        {**record,"version":n+" (uutils coreutils) other"},{**record,"name":"grep"}):
+                with self.assertRaises(ValueError):component.validate_generator_record(n,bad)
+        forged={"name":"grep","path":"/usr/lib/cargo/bin/coreutils/sort","sha256":digest,"version":"sort (uutils coreutils) 0.10.0"}
+        with self.assertRaises(ValueError):component.validate_generator_record("grep",forged)
+        ordinary={"name":"git","path":"/usr/bin/git","sha256":"1"*64,"version":"git version 2.0"}
+        self.assertEqual(component.validate_generator_record("git",ordinary),ordinary)
     def test_negative_flags_present(self):
         self.assertIn("release_authorized",component.NEGATIVE)
         self.assertIn("source_assembly_verified",component.NEGATIVE)

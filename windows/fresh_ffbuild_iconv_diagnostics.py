@@ -47,6 +47,7 @@ REASONS={
     "evidence changed":"host_evidence_changed","guest runner changed":"host_runner_changed",
     "guest authentic Git index mismatch":"guest_index_mismatch","guest receipt schema":"guest_receipt_schema",
     "generator tool record":"generator_tool_record","generator tool version":"generator_tool_version",
+    "generator uutils identity mismatch":"generator_uutils_identity_mismatch","generator tool path mismatch":"generator_tool_path_mismatch",
     "generator context":"generator_context","generated diff before identity mismatch":"generated_before_mismatch",
     "generated diff reconstructed count":"generated_count_mismatch","strict raw archive receipt":"archive_receipt_mismatch",
     "raw/post tool observation mismatch":"postprocess_receipt_mismatch","guest material mismatch":"guest_material_mismatch",
