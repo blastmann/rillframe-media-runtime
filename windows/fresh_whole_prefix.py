@@ -39,6 +39,34 @@ RAV1E_RECIPE="scripts.d/50-rav1e.sh"
 RAV1E_RECIPE_BLOB="ad90c941df009acdebaf33129093d766836f3e35"
 LIBRSVG_RECIPE="scripts.d/50-librsvg/99-librsvg.sh"
 LIBRSVG_RECIPE_BLOB="85a64ca7e10eaf23cc1db3dd5b1bec3db6070675"
+KVAZAAR_RECIPE="scripts.d/50-kvazaar.sh"
+KVAZAAR_RECIPE_BLOB="5e36bb79266dcec814b1da0f20e4b94c7ae711ce"
+DAV1D_RECIPE="scripts.d/50-dav1d.sh"
+DAV1D_RECIPE_BLOB="30b46a373382383da54c3f0d9d090342d5a7b452"
+OFFLINE_RECIPE_SHAS={KVAZAAR_RECIPE:"13d18483f9538fc05cb9399759a7eeb79422328edf75a2035e322251650e84d1",
+                     DAV1D_RECIPE:"acf4be243ccf30a8c61b048ca16a0e8819d63be9bc72bf39a96f75be0dd3eb2b"}
+# Both FreeType passes independently unpack their own source archive.
+# Values are from the exact FFBuild parent commits and their gitlinks, not
+# current branches/tags of the submodule repositories.
+DLG={"parent":"84255ea20269cfc0f92fd15cdfcd8afa1e7e9c8c",
+     "parent_tree":"d80131f287aec07c74ef02ffa284fde58625c8cd",
+     "gitmodules_blob":"b452dffb93b18b41c75a50de9c08e4b07962ee6e",
+     "name":"dlg","path":"subprojects/dlg","url":"https://github.com/nyorain/dlg.git",
+     "commit":"395ccad2c1e0daae535c4d20bb0a3f2424648e17",
+     "tree":"2cb75941a2859cf0801048f5b613a1e02f500184","members":28,
+     "required_members":{"include/dlg/dlg.h":"fa10730e83a173eecae015068473376c15c821ba",
+                         "include/dlg/output.h":"453e4a56138630132e1a4989f7d3449c158c65c9",
+                         "src/dlg/dlg.c":"0e6bc74b6ccc37df807d6621a18d4a1e8eba9288"}}
+GREATEST={"parent":"e5f407fb94639e54ad9be62013d692dd0445fbbf",
+          "parent_tree":"d883e4dece3f50ef940a65cf551e292173bc7802",
+          "gitmodules_blob":"f1389501f1a7c67744f3573492d129a4da630016",
+          "name":"greatest","path":"greatest","url":"https://github.com/ultravideo/greatest.git",
+          "commit":"60e25ce7658ced49f03b52ac14c553cf6ea33de4",
+          "tree":"feeee32bac25bf6508cca182af850d6514765cba","members":8,
+          "required_members":{"greatest.h":"b3c4d9ef47780f5c42dd896560ce3fc7adbff8f3"}}
+SUBMODULE_STAGES={"25-freetype":DLG,"50-freetype":DLG,"50-kvazaar":GREATEST}
+KVAZAAR_AUTOGEN_BLOB="161333116c0203936304b85d9921248bf781cda8"
+KVAZAAR_AUTOGEN=b"#!/bin/sh\n\ngit submodule update --init --depth 1\nautoreconf -if\n"
 CRATES_IO="registry+https://github.com/rust-lang/crates.io-index"
 # Exact metadata emitted by the newer Cargo vendor writer; older Cargo
 # emitted only files/package. This comment is not a security assertion.
@@ -241,6 +269,110 @@ def rust_recipe(raw):
     return text.encode("utf-8")
 
 
+def offline_subproject_recipe(path,raw):
+    """Change only the pinned network-prone calls, not build options/tests."""
+    if path==KVAZAAR_RECIPE:
+        need(git_blob(raw)==KVAZAAR_RECIPE_BLOB,"Kvazaar upstream recipe identity")
+        # The exact upstream autogen script has only two commands. Its
+        # submodule update is fulfilled during acquisition; preserve autoreconf.
+        return replace_once(raw.decode("utf-8"),"    ./autogen.sh\n",
+                            "    test -f greatest/greatest.h\n    autoreconf -if\n").encode("utf-8")
+    need(path==DAV1D_RECIPE and git_blob(raw)==DAV1D_RECIPE_BLOB,"dav1d upstream recipe identity")
+    # CheckASM is a required:false, build_by_default:false test-only fallback.
+    # Keep enable_tests and the normal test/header targets as upstream.
+    return replace_once(raw.decode("utf-8"),'    meson "${myconf[@]}" ..\n',
+                        '    meson --wrap-mode=nodownload "${myconf[@]}" ..\n').encode("utf-8")
+
+
+def git_at(root,*args,timeout=60):
+    return cmd(["git","-c","core.hooksPath="+os.devnull,"-C",str(root),*args],capture=True,timeout=timeout)
+
+
+def git_head(root,commit,tree):
+    head=git_at(root,"rev-parse","HEAD").decode().strip()
+    actual_tree=git_at(root,"rev-parse","HEAD^{tree}").decode().strip()
+    body=git_at(root,"cat-file","commit",head)
+    need(head==commit and actual_tree==tree and
+         hashlib.sha1(b"commit "+str(len(body)).encode()+b"\0"+body).hexdigest()==head
+         and body.startswith(b"tree "+tree.encode()+b"\n"),"pinned subproject Git identity")
+
+
+def verify_submodule_tree(root,pin):
+    """Check every tracked member's Git blob, mode, and exact checkout set."""
+    git_head(root,pin["commit"],pin["tree"])
+    listing=git_at(root,"ls-tree","-r","-z","--full-tree","HEAD")
+    need(listing.endswith(b"\0"),"submodule tree listing shape")
+    entries={}
+    for record in listing[:-1].split(b"\0"):
+        m=re.fullmatch(rb"(100644|100755) blob ([0-9a-f]{40})\t([A-Za-z0-9_.+/-]+)",record)
+        need(m is not None,"unsupported submodule tree member")
+        mode,oid,rel=[x.decode("ascii") for x in m.groups()]
+        need(all(x not in ("",".","..",".git") for x in rel.split("/")) and rel not in entries,
+             "invalid submodule member path")
+        entries[rel]=(mode,oid)
+    need(len(entries)==pin["members"] and len(entries)<=128 and
+         all(rel in entries and entries[rel][1]==oid for rel,oid in pin["required_members"].items()),
+         "submodule required member inventory")
+    actual=set();rows=[];total=0
+    def walkerr(err):raise err
+    for directory,dirs,files in os.walk(root,followlinks=False,onerror=walkerr):
+        p=Path(directory)
+        need(all(not (p/d).is_symlink() for d in dirs),"submodule directory link")
+        for name in files:
+            child=p/name;rel=child.relative_to(root).as_posix()
+            if rel==".git":continue # pointer verified by prepare_submodule
+            need(rel in entries and rel not in actual,"unexpected submodule working-tree member")
+            mode,oid=entries[rel];identity=file_identity(child,16*1024**2)
+            raw=read(child,16*1024**2) if identity["bytes"] else b""
+            need(sha(raw)==identity["sha256"] and git_blob(raw)==oid,"submodule working-tree content changed")
+            if os.name=="posix":
+                need(bool(child.stat().st_mode&stat.S_IXUSR)==(mode=="100755"),"submodule executable mode changed")
+            actual.add(rel);total+=identity["bytes"]
+            need(total<=16*1024**2,"submodule payload bound")
+            rows.append({"path":rel,"git_mode":mode,"git_blob":oid,**identity})
+    need(actual==set(entries),"missing submodule working-tree member")
+    return {"git_tree_listing_sha256":sha(listing),"member_inventory_sha256":sha(canonical(sorted(rows,key=lambda r:r["path"]))),
+            "members":len(rows),"payload_bytes":total}
+
+
+def prepare_submodule(root,name):
+    if name not in SUBMODULE_STAGES:return None
+    pin=SUBMODULE_STAGES[name]
+    git_head(root,pin["parent"],pin["parent_tree"])
+    modules=read(root/".gitmodules",64*1024)
+    need(git_blob(modules)==pin["gitmodules_blob"] and git_at(root,"show","HEAD:.gitmodules")==modules,
+         "parent submodule configuration identity")
+    need(git_at(root,"config","--file",".gitmodules","--get",f"submodule.{pin['name']}.url").decode().strip()==pin["url"]
+         and git_at(root,"config","--file",".gitmodules","--get",f"submodule.{pin['name']}.path").decode().strip()==pin["path"],
+         "parent submodule URL/path")
+    expected=f"160000 commit {pin['commit']}\t{pin['path']}\0".encode("ascii")
+    need(git_at(root,"ls-tree","-z","HEAD","--",pin["path"])==expected,"parent gitlink identity")
+    if name=="50-kvazaar":
+        need(git_blob(KVAZAAR_AUTOGEN)==KVAZAAR_AUTOGEN_BLOB and read(root/"autogen.sh")==KVAZAAR_AUTOGEN
+             and git_at(root,"show","HEAD:autogen.sh")==KVAZAAR_AUTOGEN,"pinned Kvazaar autogen identity")
+    child=root/pin["path"]
+    need(child.resolve()==child and child.is_relative_to(root) and
+         (not child.exists() or (child.is_dir() and not any(child.iterdir()))),"unexpected child acquisition tree")
+    # Explicit reviewed URL, exact parent gitlink, no recursive/mutable tag
+    # acquisition; the network is available only in this acquisition stage.
+    git_at(root,"-c",f"submodule.{pin['name']}.url={pin['url']}","-c",f"submodule.{pin['name']}.update=checkout",
+           "-c","protocol.file.allow=never","submodule","update","--init","--depth=1","--checkout","--",pin["path"],timeout=600)
+    need(child.resolve(strict=True)==child and (child/".git").is_file() and not (child/".git").is_symlink(),
+         "checked out submodule root")
+    gd=Path(git_at(child,"rev-parse","--absolute-git-dir").decode().strip()).resolve(strict=True)
+    expected_gd=root/".git/modules"/pin["name"]
+    need(gd==expected_gd and expected_gd.resolve(strict=True)==expected_gd,"submodule Git directory escaped parent")
+    pointer=read(child/".git",4096).decode("utf-8").strip()
+    relative_gitdir=Path(os.path.relpath(gd,child)).as_posix()
+    relative_worktree=Path(os.path.relpath(child,gd)).as_posix()
+    need(pointer=="gitdir: "+relative_gitdir and
+         git_at(child,"config","--local","--get","core.worktree").decode().strip()==relative_worktree,
+         "submodule Git metadata not relocatable with source archive")
+    observation=verify_submodule_tree(child,pin)
+    return {"parent_commit":pin["parent"],"parent_tree":pin["parent_tree"],"gitmodules_git_blob":pin["gitmodules_blob"],
+            "path":pin["path"],"url":pin["url"],"commit":pin["commit"],"tree":pin["tree"],**observation}
+
+
 def unique_json_object(pairs):
     obj={}
     for key,value in pairs:
@@ -358,6 +490,7 @@ def source_observation(root,name,dh):
     need(re.fullmatch(r"[A-Za-z0-9_.+-]+",name) and SHA.fullmatch(dh),"source stage identity")
     root=root.resolve(strict=True);repos=[];visited=0
     rust=prepare_rust_stage(root,name)
+    submodule=prepare_submodule(root,name)
     def walkerr(err):raise err
     for directory,dirs,files in os.walk(root,followlinks=False,onerror=walkerr):
         visited+=len(dirs)+len(files);need(visited<=MAX_ROWS,"source acquisition metadata bound")
@@ -379,7 +512,27 @@ def source_observation(root,name,dh):
     write(Path("/dldir")/f"rillframe-meta-{name}_{dh}.json",
           {"stage":name,"download_command_sha256":dh,"git_repositories":repos,
            "observed_git_commit_tree_metadata_only":True,"complete_source_verified":False,
-           "cargo_vendor":rust})
+           "cargo_vendor":rust,"pinned_submodule":submodule})
+
+
+def validate_submodule_witness(name,metadata):
+    child=metadata.get("pinned_submodule")
+    if name not in SUBMODULE_STAGES:
+        need(child is None,"unrecognized submodule observation");return
+    pin=SUBMODULE_STAGES[name]
+    expected={"parent_commit":pin["parent"],"parent_tree":pin["parent_tree"],"gitmodules_git_blob":pin["gitmodules_blob"],
+              "path":pin["path"],"url":pin["url"],"commit":pin["commit"],"tree":pin["tree"],"members":pin["members"]}
+    need(type(child) is dict and all(child.get(k)==v for k,v in expected.items()) and
+         set(child)==set(expected)|{"git_tree_listing_sha256","member_inventory_sha256","payload_bytes"} and
+         all(type(child.get(k)) is str and SHA.fullmatch(child[k]) for k in ("git_tree_listing_sha256","member_inventory_sha256")) and
+         type(child.get("payload_bytes")) is int and 0<child["payload_bytes"]<=16*1024**2,"pinned submodule acquisition witness")
+    repos=metadata.get("git_repositories",[])
+    parents=[r for r in repos if r.get("relative_repository")=="."]
+    children=[r for r in repos if r.get("relative_repository")==pin["path"]]
+    need(len(parents)==1 and parents[0]["commit"]==pin["parent"] and parents[0]["tree"]==pin["parent_tree"]
+         and len(children)==1 and children[0]["commit"]==pin["commit"] and children[0]["tree"]==pin["tree"]
+         and children[0]["git_tree_listing_sha256"]==child["git_tree_listing_sha256"]
+         and children[0]["gitlink_count"]==0,"submodule receipt not bound to observed source repositories")
 
 
 def prefix_inventory(root,out,allow_empty=False):
@@ -458,7 +611,8 @@ def run():
         original=read(up/"Dockerfile",2*1024**2).decode("utf-8")
         generated,caches,recipes=graph(original)
         need(RAV1E_RECIPE in recipes and LIBRSVG_RECIPE in recipes
-             and set(RUST_STAGES)<=set(n for n,_ in caches),"expected pinned Rust stages")
+             and {KVAZAAR_RECIPE,DAV1D_RECIPE}<=set(recipes)
+             and (set(RUST_STAGES)|set(SUBMODULE_STAGES))<=set(n for n,_ in caches),"expected pinned Rust and subproject stages")
         recipe_records={}
         for path in recipes:
             body=read(up/path);need(git("show","HEAD:"+path)==body,"stage recipe differs from pinned tree")
@@ -473,6 +627,11 @@ def run():
                 need(sha(effective)==RAV1E_EFFECTIVE_RECIPE_SHA,"reviewed rav1e candidate recipe identity")
                 (up/path).write_bytes(effective)
                 recipe_records[path]["effective_sha256"]=sha(effective)
+        for path in (KVAZAAR_RECIPE,DAV1D_RECIPE):
+            effective=offline_subproject_recipe(path,read(up/path))
+            need(sha(effective)==OFFLINE_RECIPE_SHAS[path],"reviewed offline subproject recipe identity")
+            (up/path).write_bytes(effective)
+            recipe_records[path]["effective_sha256"]=sha(effective)
         (up/"Dockerfile").write_bytes(generated.encode())
         names=top/"selected-stages.txt";names.write_text("".join(n+"\n" for n,_ in caches),encoding="ascii")
         acquisition=acquisition_script(read(up/"download.sh"));(up/"download.sh").write_bytes(acquisition.encode())
@@ -497,6 +656,7 @@ def run():
                      and rust.get("tracked_lock_git_blob")==RUST_STAGES[name][1]
                      and rust.get("complete_source_verified") is False,"Rust acquisition witness")
             else:need(m.get("cargo_vendor") is None,"unrecognized Rust source observation")
+            validate_submodule_witness(name,m)
             sources.append({**m,"cache_archive":archive.name,**row})
         need(shutil.disk_usage(temp).free>=15*GIB,"insufficient scratch after source acquisition")
         iid=top/"image-id"
