@@ -116,7 +116,7 @@ class MaterialReview(unittest.TestCase):
                 review.run_review(cwd,temp,ident)
             self.assertEqual(vendor.call_args.args[-1],b"lock")
             out=temp/"rillframe-direct-media-material-review";files=list(out.iterdir());self.assertEqual([x.name for x in files],[review.RECEIPT]);self.assertEqual(list(temp.iterdir()),[out])
-            receipt=json.loads(files[0].read_bytes());self.assertEqual(tuple(x["partition"] for x in receipt["partitions"]),profile.PARTITIONS);self.assertTrue(receipt["same_run_direct_material_observed"])
+            receipt=json.loads(files[0].read_bytes());self.assertEqual(receipt["schema"],"direct-media-material-review-v2");self.assertEqual(tuple(x["partition"] for x in receipt["partitions"]),profile.PARTITIONS);self.assertTrue(receipt["same_run_direct_material_observed"])
             for field in ("raw_material_uploaded","all_required_inputs_verified","vendor_extracted_or_cargo_validated","build_executed","source_correspondence_verified","notice_policy_approved","relink_verified","release_authorized"):
                 self.assertIs(receipt[field],False)
             failure=base/"failure";failure.mkdir()
@@ -155,6 +155,7 @@ class MaterialReview(unittest.TestCase):
         first=archive([("first-1.0.0/file","file",b"x")]);second=archive([("second-1.0.0/link","link",b"")]);blobs=(first,second)
         names=("first","second")
         crates=[{"name":n,"version":"1.0.0","sha256":hashlib.sha256(b).hexdigest(),"url":"https://static.crates.io/crates/"+n} for n,b in zip(names,blobs)]
+        crates.extend({"name":f"z{i:03d}","version":"1.0.0","sha256":"0"*64,"url":"never"} for i in range(253))
         class Runner:
             deadline=time.monotonic()+20
             def check(self):pass
@@ -169,6 +170,73 @@ class MaterialReview(unittest.TestCase):
             self.assertEqual(record["package"]["ordinal"],2);self.assertEqual(record["package"]["name"],"second");self.assertEqual(record["package"]["sha256"],crates[1]["sha256"])
             self.assertEqual(record["completed_crates"],1);self.assertEqual(record["compressed_bytes"],len(first)+len(second));self.assertEqual(record["entry_count"],1)
             self.assertEqual(str(raised.exception),"direct material vendor refused")
+
+    def test_fixed_vendor_chunks_exact_coverage_and_reject_plan_drift(self):
+        crates=[{"name":f"crate{i:03d}","version":"1.0.0"} for i in range(1,256)]
+        groups=review.vendor_chunk_plan(crates)
+        self.assertEqual(tuple((a,b) for a,b,_ in groups),((1,128),(129,192),(193,224),(225,255)))
+        self.assertEqual([p for _,_,g in groups for p in g],crates)
+        for bad in (crates[:-1],crates+[crates[-1]],crates[:128]+[crates[127]]+crates[129:],list(reversed(crates))):
+            with self.assertRaises(ValueError):review.vendor_chunk_plan(bad)
+        with patch.object(review,"VENDOR_CHUNKS",((1,128),(128,255))):
+            with self.assertRaises(ValueError):review.vendor_chunk_plan(crates)
+
+    def test_all_chunks_keep_caps_and_global_exact_inventory(self):
+        # Synthetic byte-sized fixture; no real archive, network or large
+        # payload. Simulate each archive consuming bounded expanded work.
+        import time
+        raw=b"x";digest=hashlib.sha256(raw).hexdigest()
+        crates=[{"name":f"crate{i:03d}","version":"1.0.0","sha256":digest,"url":str(i)} for i in range(1,256)]
+        plan={"partitions":[{"name":profile.VENDOR_PARTITION,"crates":crates}]}
+        class Runner:
+            deadline=time.monotonic()+20
+            def check(self):pass
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            def setup(*_):
+                (root/"sources").mkdir(exist_ok=True);(root/"recipes").mkdir(exist_ok=True)
+                return root
+            def receive(url,dest,cap,digest,check):
+                self.assertGreaterEqual(cap,1);dest.write_bytes(raw);return 1
+            seen=[]
+            def inspect(dest,name,cap,check):
+                seen.append(cap)
+                self.assertGreaterEqual(cap,1)
+                return {"expanded_bytes":1,"entry_count":1}
+            with patch.object(profile,"material_plan",return_value=plan),patch.object(profile,"VENDOR_UNPACKED_CAP",128),patch.object(review,"setup_stage",side_effect=setup),patch.object(review,"download",side_effect=receive),patch.object(review,"tar_inventory",side_effect=inspect),patch.object(review,"rehash_stage",return_value={}):
+                result=review.vendor_partition(Runner(),root,"a"*40,b"lock")
+            self.assertEqual([seen[i-1] for i in (1,128,129,192,193,224,225,255)],[128,1,128,65,128,97,128,98])
+            self.assertEqual(result["expanded_bytes"],255);self.assertEqual(result["compressed_bytes"],255)
+            self.assertEqual(result["aggregate_expanded_cap"],512)
+            self.assertEqual([g["expanded_bytes"] for g in result["chunks"]],[128,64,32,31])
+            self.assertEqual([g["crate_count"] for g in result["chunks"]],[128,64,32,31])
+            self.assertEqual(sum(g["entry_count"] for g in result["chunks"]),255)
+            expected=[{"name":p["name"],"version":p["version"],"sha256":digest,"bytes":1,"expanded_bytes":1,"entry_count":1} for p in crates]
+            self.assertEqual(result["crate_inventory_sha256"],review.sha(review.canonical(expected)))
+            for group in result["chunks"]:
+                self.assertEqual(group["crate_inventory_sha256"],review.sha(review.canonical(expected[group["first_ordinal"]-1:group["last_ordinal"]])))
+            self.assertTrue(result["archive_bytes_verified"]);self.assertFalse(result["vendor_extracted_or_cargo_validated"])
+
+    def test_chunk_refusal_never_carries_excess_into_next_chunk(self):
+        import time
+        raw=b"x";digest=hashlib.sha256(raw).hexdigest()
+        crates=[{"name":f"crate{i:03d}","version":"1.0.0","sha256":digest,"url":str(i)} for i in range(1,256)]
+        plan={"partitions":[{"name":profile.VENDOR_PARTITION,"crates":crates}]}
+        class Runner:
+            deadline=time.monotonic()+20
+            def check(self):pass
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);(root/"sources").mkdir();(root/"recipes").mkdir()
+            def receive(url,dest,cap,digest,check):dest.write_bytes(raw);return 1
+            def inspect(dest,name,cap,check):
+                if name.startswith("crate129"):return {"expanded_bytes":128,"entry_count":1}
+                return {"expanded_bytes":1,"entry_count":1}
+            with patch.object(profile,"material_plan",return_value=plan),patch.object(profile,"VENDOR_UNPACKED_CAP",128),patch.object(review,"setup_stage",return_value=root),patch.object(review,"download",side_effect=receive) as downloader,patch.object(review,"tar_inventory",side_effect=inspect),patch.object(review,"rehash_stage") as rehash:
+                with self.assertRaises(review.VendorRefused) as err:review.vendor_partition(Runner(),root,"a"*40,b"lock")
+            self.assertEqual(downloader.call_count,130);self.assertEqual(err.exception.record["package"]["ordinal"],130)
+            self.assertEqual(err.exception.record["completed_crates"],129)
+            self.assertEqual(err.exception.record["reason"],"expanded_cap")
+            rehash.assert_not_called()
 
 
 if __name__=="__main__":unittest.main()
