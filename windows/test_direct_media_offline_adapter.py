@@ -1,0 +1,84 @@
+import hashlib
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+import direct_media_offline_adapter as d
+import direct_media_profile as profile
+
+
+class OfflineAdapter(unittest.TestCase):
+    def test_exact_one_seam_refuses_drift(self):
+        self.assertEqual(d.replace_one(b"a\nb\n",b"b\n",b"c\n"),b"a\nc\n")
+        for raw in (b"a\n",b"b\nb\n"):
+            with self.assertRaises(ValueError):d.replace_one(raw,b"b\n",b"c\n")
+        with self.assertRaises(ValueError):d.checksum_line("a"*64,"bad;command")
+
+    def test_common_and_nested_cargo(self):
+        common=b'    git clone --depth=1 https://github.com/afishhh/subrandr.git\n    cargo xtask install --prefix "$@"\n'
+        self.assertEqual(d.transform_common(common),b'    cargo run --locked --offline --package xtask -- install --prefix "$@"\n')
+        self.assertEqual(d.transform_rustc(b'        .arg("rustc")\n'),b'        .arg("rustc")\n        .arg("--locked")\n        .arg("--offline")\n')
+        self.assertIn(b'directory = "/work/cargo-vendor"',d.CARGO_CONFIG)
+        self.assertIn(b'offline = true',d.CARGO_CONFIG)
+
+    def test_mingw_fixed_acquisitions_are_removed(self):
+        # Synthetic small seam fixture, not the complete upstream script.
+        raw=(b'gitclone="git clone --depth=1 --recursive --shallow-submodules"\n'
+             b'$gitclone https://github.com/FFmpeg/FFmpeg.git ffmpeg\n'
+             b'$gitclone -b v2.1 https://github.com/LuaJIT/LuaJIT.git\n'
+             b'$gitclone https://github.com/saitoha/libsixel.git\n'
+             b'$gitclone https://github.com/libarchive/libarchive.git\n'
+             b'$gitclone -b v0.0.8 https://gitlab.freedesktop.org/uchardet/uchardet.git\n'
+             b'windows_rs_ver=73\n'
+             b'wget -q "https://github.com/microsoft/cppwinrt/archive/${cppwinrt_ver}.tar.gz" \\\n'
+             b'     -O "cppwinrt-$cppwinrt_ver.tar.gz"\n'
+             b'tar -xzf "cppwinrt-$cppwinrt_ver.tar.gz"\n'
+             b'git clone --depth=1 --filter=blob:none --sparse -b "$windows_rs_ver" \\\n'
+             b'    https://github.com/microsoft/windows-rs.git\n'
+             b'git -C windows-rs sparse-checkout set crates/libs/bindgen/default\n'
+             b'mkdir -p subprojects\nmeson wrap install mujs\nmeson subprojects download\n'
+             b'meson setup build "${mpv_args[@]}"\n')
+        actual=d.transform_mingw(raw)
+        for old in (b'git clone',b'gitclone',b'wget',b'tar -xzf',b'meson wrap install',b'meson subprojects download'):
+            self.assertNotIn(old,actual)
+        self.assertIn(b'--wrap-mode=nodownload',actual)
+        for n,_,_,digest in profile.WRAP_ASSETS:
+            self.assertIn(n.encode(),actual);self.assertIn(digest.encode(),actual)
+        self.assertIn(profile.CPP_ARCHIVE[3].encode(),actual)
+        with self.assertRaises(ValueError):d.transform_mingw(raw.replace(b'windows_rs_ver=73',b'windows_rs_ver=74'))
+
+    def test_exact_handoff_is_not_a_build_authorization(self):
+        h=d.material_handoff_contract()
+        self.assertEqual(tuple(h["source_partition_names"]),profile.PARTITIONS)
+        self.assertEqual(len(h["required_git_worktrees"]),8)
+        self.assertEqual(h["required_vendor_registry_count"],255)
+        self.assertTrue(h["metadata_only_review_is_insufficient"])
+        self.assertFalse(h["actual_retained_material_verified"])
+        self.assertFalse(h["source_complete"])
+        self.assertFalse(h["release_authorized"])
+
+    def test_derive_gates_before_transformation(self):
+        with self.assertRaises(ValueError):d.derive({})
+        inputs={p:b"fixture" for p in d.INPUTS}
+        with self.assertRaises(ValueError):d.derive(inputs)
+        with patch.object(profile,"verify_small"):
+            with self.assertRaises(ValueError):d.derive(inputs)  # command_context exact bytes
+        with self.assertRaises(ValueError):d.derive(dict(inputs,unexpected=b"x"))
+
+    def test_receipt_and_patch_deterministic_synthetic(self):
+        inputs={p:b"fixture\n" for p in d.INPUTS}
+        context=b'.arg("metadata")\n            .arg("--locked")\n            .arg("--offline")'+b" "*(5682-65)
+        # construct exact-length synthetic metadata source, bind digest only in test
+        context=context[:5682].ljust(5682,b" ");inputs[d.COMMAND_CONTEXT]=context
+        with patch.object(profile,"verify_small"),patch.object(d,"COMMAND_CONTEXT_SHA",hashlib.sha256(context).hexdigest()), \
+             patch.object(d,"transform_mingw",return_value=b"mingw\n"),patch.object(d,"transform_common",return_value=b"common\n"), \
+             patch.object(d,"transform_rustc",return_value=b"rustc\n"),patch.object(d,"transform_producer",return_value=b"producer\n"):
+            out,receipt=d.derive(inputs)
+            self.assertEqual((out,receipt),d.derive(inputs))
+        self.assertEqual(receipt["forward_patch_sha256"],hashlib.sha256(out["forward-offline.patch"]).hexdigest())
+        self.assertEqual(receipt["vulkan_patch_sha256"],hashlib.sha256(inputs[d.VULKAN]).hexdigest())
+        for field in ("actual_retained_material_verified","network_isolation_verified","build_executed","linked_runtime_verified","source_correspondence_verified","source_complete","notice_policy_approved","relink_verified","release_authorized"):
+            self.assertIs(receipt[field],False)
+
+
+if __name__=="__main__":unittest.main()
