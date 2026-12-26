@@ -263,7 +263,7 @@ def prepare_group(raw,ident,pin,cwd,work,*,group=stage.BASE_GROUP):
             "all_required_inputs_verified":False,"source_assembly_verified":False,"opaque_ffbuild_inputs_replaced":False,
             "actual_complete_toolchain_source_verified":False,"actual_link_closure_verified":False,
             "notice_completeness_verified":False,"relink_verified":False,"release_authorized":False}
-    if group in (stage.LIBPNG_GROUP,stage.XZ_GROUP,stage.FOUNDATION_GROUP,stage.LEAF_B_GROUP,stage.LEAF_A_GROUP):result["source_group"]=group
+    if group in (stage.LIBPNG_GROUP,stage.XZ_GROUP,stage.FOUNDATION_GROUP,stage.LEAF_B_GROUP,stage.LEAF_A_GROUP,stage.LEAF_C_GROUP):result["source_group"]=group
     return result
 
 def main():
