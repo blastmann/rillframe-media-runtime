@@ -64,7 +64,7 @@ def main():
         seg=load(files["target-segment-metadata.json"])
         suffix,wrapper=recipe.recipe_suffix((Path(__file__).parent/"libiconv_ffbuild_recipe.sh").read_bytes())
         need(seg=={"recipe_sha256":recipe.RECIPE_SHA,"original_suffix_sha256":sha(suffix),"wrapper_sha256":sha(wrapper)},"target segment recipe mismatch")
-        recipe.validate_target_context(load(files["target-tools.json"]))
+        recipe.validate_target_context(load(files["target-tools.json"]),(Path(__file__).parent/"zlib_ffbuild_run_stage.sh.txt").read_bytes())
         for n in ("target-log.json","postprocess-log.json"):
             log=load(files[n])
             for k in ("stdout","stderr"):need(sha(base64.b64decode(log[k+"_base64"],validate=True))==log[k+"_sha256"],"actual recipe trace hash mismatch")

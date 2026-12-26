@@ -1,6 +1,6 @@
 import hashlib
 import io
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import tempfile
 import tarfile
 import unittest
@@ -55,19 +55,38 @@ class RecipeProofTests(unittest.TestCase):
         ]
         for raw in malformed:
             with self.subTest(raw=raw[:50]),self.assertRaises(ValueError):result.members(raw)
+    def test_pinned_image_stage_flags_reach_tool_discovery(self):
+        from types import SimpleNamespace
+        class ReachedToolDiscovery(Exception):pass
+        image={"TARGET":"win64","FFBUILD_PREFIX":"/opt/ffbuild","FFBUILD_TOOLCHAIN":"x86_64-w64-mingw32",
+               "FFBUILD_CROSS_PREFIX":segment.PREFIX,"VARIANT":"lgpl","ADDINS_STR":"",
+               "CFLAGS":segment.FLAGS["CFLAGS"],"CXXFLAGS":segment.FLAGS["CFLAGS"],"LDFLAGS":segment.FLAGS["LDFLAGS"],
+               "STAGE_CFLAGS":"-fno-semantic-interposition","STAGE_CXXFLAGS":"-fno-semantic-interposition"}
+        runner=SimpleNamespace(env={"PATH":"/usr/bin"})
+        with patch("libiconv_recipe_segments.shutil.which",side_effect=ReachedToolDiscovery):
+            with self.assertRaises(ReachedToolDiscovery):
+                segment.target_context(runner,Path("/work/iconv"),PurePosixPath("/work/install"),image,(Path(__file__).parent/"zlib_ffbuild_run_stage.sh.txt").read_bytes())
+        self.assertEqual(runner.env["CFLAGS"],image["CFLAGS"]+" "+image["STAGE_CFLAGS"])
+        self.assertEqual(runner.env["CXXFLAGS"],image["CXXFLAGS"]+" "+image["STAGE_CXXFLAGS"])
     def test_target_context_exact(self):
-        env={**segment.TARGET_FIXED_ENV,"CXXFLAGS":""}
+        upstream=(Path(__file__).parent/"zlib_ffbuild_run_stage.sh.txt").read_bytes()
+        image={**segment.IMAGE_FIELDS,**{k:v for k,v in segment.IMAGE_FLAG_SELECTION.items() if v is not None}}
+        projection=segment.project_flags(image,upstream)
+        env=segment.fixed_target_env(projection)
         rows=[{"name":segment.PREFIX+t,"path":"/opt/ct-ng/bin/"+segment.PREFIX+t,
                "sha256":segment.KNOWN_TOOLS.get(t,"a"*64),"version":"version fixture"}
               for t in segment.TARGET_TOOLS]
-        ctx={"historical_environment_verified":False,"selected_target_environment":env,"target_tool_records":rows}
-        self.assertEqual(segment.validate_target_context(ctx),ctx)
-        for k in segment.TARGET_FIXED_ENV:
+        ctx={"historical_environment_verified":False,"selected_target_environment":env,"target_tool_records":rows,"flag_projection":projection}
+        self.assertEqual(segment.validate_target_context(ctx,upstream),ctx)
+        for k in env:
             bad=copy.deepcopy(ctx);bad["selected_target_environment"][k]="unexpected"
-            with self.subTest(field=k),self.assertRaises(ValueError):segment.validate_target_context(bad)
+            with self.subTest(field=k),self.assertRaises(ValueError):segment.validate_target_context(bad,upstream)
         for key,value in (("CXXFLAGS","x"*4097),("CXXFLAGS","x\ny"),("unknown","x")):
             bad=copy.deepcopy(ctx);bad["selected_target_environment"][key]=value
-            with self.subTest(field=key),self.assertRaises(ValueError):segment.validate_target_context(bad)
+            with self.subTest(field=key),self.assertRaises(ValueError):segment.validate_target_context(bad,upstream)
+        for k in projection:
+            bad=copy.deepcopy(ctx);bad["flag_projection"][k]="unexpected"
+            with self.subTest(projection=k),self.assertRaises(ValueError):segment.validate_target_context(bad,upstream)
         for kind in ("duplicate","missing","reorder","bad_path","bad_digest","bad_version","extra_field"):
             bad=copy.deepcopy(ctx);r=bad["target_tool_records"]
             if kind=="duplicate":r[1]=r[0]
@@ -77,7 +96,36 @@ class RecipeProofTests(unittest.TestCase):
             elif kind=="bad_digest":r[0]["sha256"]="f"*64
             elif kind=="bad_version":r[0]["version"]="bad\nversion"
             elif kind=="extra_field":r[0]["unexpected"]=True
-            with self.subTest(kind=kind),self.assertRaises(ValueError):segment.validate_target_context(bad)
+            with self.subTest(kind=kind),self.assertRaises(ValueError):segment.validate_target_context(bad,upstream)
+    def test_pinned_projection_rejects_drift_and_matches_exact_shell(self):
+        upstream=(Path(__file__).parent/"zlib_ffbuild_run_stage.sh.txt").read_bytes()
+        image={**segment.IMAGE_FIELDS,**{k:v for k,v in segment.IMAGE_FLAG_SELECTION.items() if v is not None}}
+        projected=segment.project_flags(image,upstream)
+        self.assertEqual(projected["effective_flags"]["CFLAGS"],image["CFLAGS"]+" -fno-semantic-interposition")
+        self.assertEqual(projected["effective_flags"]["CXXFLAGS"],image["CXXFLAGS"]+" -fno-semantic-interposition")
+        self.assertEqual(projected["effective_flags"]["LDFLAGS"],image["LDFLAGS"])
+        self.assertIsNone(projected["stage_flags"]["STAGE_LDFLAGS"])
+        self.assertIsNone(projected["image_cppflags"])
+        for k in image:
+            bad=dict(image);bad[k]="unexpected"
+            with self.subTest(field=k),self.assertRaises(ValueError):segment.project_flags(bad,upstream)
+        for k in ("STAGE_CFLAGS","CXXFLAGS","TARGET","ADDINS_STR"):
+            bad=dict(image);del bad[k]
+            with self.subTest(missing=k),self.assertRaises(ValueError):segment.project_flags(bad,upstream)
+        for k in ("STAGE_LDFLAGS","CPPFLAGS"):
+            for value in ("","-unknown"):
+                with self.subTest(absent=k,value=value),self.assertRaises(ValueError):segment.project_flags({**image,k:value},upstream)
+        with self.assertRaises(ValueError):segment.project_flags(image,upstream+b"x")
+        shell=(r"C:\Program Files\Git\bin\bash.exe" if os.name=="nt" else shutil.which("bash"))
+        if not shell or not Path(shell).is_file():self.skipTest("No stock Bash for original six-line projection")
+        block=b"".join(upstream.splitlines(keepends=True)[3:9])
+        variables=dict(os.environ);variables.update(image)
+        for key in ("CPPFLAGS","STAGE_LDFLAGS"):variables.pop(key,None)
+        names=["RAW_"+k for k in segment.FLAG_NAMES]+list(segment.FLAG_NAMES)
+        body=block.decode()+"\nprintf '%s\\n' "+" ".join('"$'+n+'"' for n in names)
+        proc=subprocess.run([shell,"-c",body],env=variables,capture_output=True,text=True,timeout=10)
+        self.assertEqual(proc.returncode,0,proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(),[projected["raw_flags"][k] for k in segment.FLAG_NAMES]+[projected["effective_flags"][k] for k in segment.FLAG_NAMES])
     def test_groff_record_exact_for_both_outcomes(self):
         rec={"name":"groff","path":"/usr/bin/groff","sha256":"a"*64,"version":"GNU groff version 1.23.0","prior_inventory_omitted":True}
         self.assertEqual(segment.validate_groff(rec),rec)

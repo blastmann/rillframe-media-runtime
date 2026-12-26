@@ -113,7 +113,8 @@ def main():
         {"recipe_sha256":recipe.RECIPE_SHA,"original_suffix_sha256":sha(suffix),"wrapper_sha256":sha(wrapper)}))
     install=work/"install";need(not install.exists(),"fresh install path required")
     phase("target_context")
-    context=recipe.target_context(r,source,install,os.environ)
+    upstream=(evidence/"tools/zlib_ffbuild_run_stage.sh.txt").read_bytes()
+    context=recipe.target_context(r,source,install,os.environ,upstream)
     (out/"target-tools.json").write_bytes(stage.manifest.canonical_json(context))
     phase("target_recipe")
     rawlog=scratch/"target.log"
@@ -134,7 +135,6 @@ def main():
         archives[name]={"raw":recipe.archive_metadata(r,path,source)}
         shutil.copyfile(path,out/("raw-"+name))
     phase("postprocess")
-    upstream=(evidence/"tools/zlib_ffbuild_run_stage.sh.txt").read_bytes()
     block=recipe.postprocess_projection(upstream);project=scratch/"postprocess.sh";project.write_bytes(block)
     postlog=scratch/"post.log";r.run(["/bin/bash","-ex",str(project)],source,target=postlog,cap=1024*1024)
     postout=postlog.read_bytes();posterr=(scratch/"cmd.stderr").read_bytes()

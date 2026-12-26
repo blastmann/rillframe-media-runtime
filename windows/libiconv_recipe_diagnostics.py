@@ -13,7 +13,13 @@ GUEST_PHASES=("guest_preflight","stage_verify","copy_source","reconstruct_index"
 HOST_PHASES=("artifact_intake","prepare_tools","image_manifest","image_pull","image_verify",
              "container_create","container_inspect","guest_execute","guest_exit",
              "output_verify","result_validate","result_move")
-REASONS={"prior generator tool receipt mismatch":"generator_digest_mismatch",
+REASONS={"stage flag projection mismatch":"stage_flag_projection_mismatch",
+         "stage flag receipt mismatch":"stage_flag_receipt_mismatch",
+         "unexpected inherited absent flag":"inherited_absent_flag",
+         "unexpected install root":"install_root_refused",
+         "target compiler mismatch":"target_compiler_mismatch",
+         "exact tool record fields":"tool_record_fields_refused",
+         "prior generator tool receipt mismatch":"generator_digest_mismatch",
          "missing observed native generator groff":"groff_missing",
          "exact extra generator record":"groff_record_refused",
          "tool identity/path mismatch":"tool_path_refused",
@@ -32,9 +38,9 @@ REASONS={"prior generator tool receipt mismatch":"generator_digest_mismatch",
          "exact target environment fields":"target_context_refused",
          "target tool hash mismatch":"target_tool_hash_mismatch",
          "exact target tool count":"target_tool_count_mismatch"}
-for field in ("CFLAGS","CPPFLAGS","LDFLAGS"):
+for field in ("CFLAGS","CPPFLAGS","CXXFLAGS","LDFLAGS","STAGE_CFLAGS","STAGE_CXXFLAGS","STAGE_LDFLAGS"):
     REASONS["pinned image flag mismatch: "+field]="image_flag_"+field.lower()+"_mismatch"
-for field in ("FFBUILD_PREFIX","FFBUILD_TOOLCHAIN","FFBUILD_CROSS_PREFIX","VARIANT"):
+for field in ("FFBUILD_PREFIX","FFBUILD_TOOLCHAIN","FFBUILD_CROSS_PREFIX","VARIANT","TARGET","ADDINS_STR"):
     REASONS["pinned image field mismatch: "+field]="image_field_"+field.lower()+"_mismatch"
 for tool,code in (("gcc","gcc"),("g++","gxx"),("ar","ar"),("ranlib","ranlib"),("strip","strip"),("objdump","objdump"),("ld","ld"),("nm","nm")):
     REASONS["missing target tool "+tool]="target_tool_"+code+"_missing"
