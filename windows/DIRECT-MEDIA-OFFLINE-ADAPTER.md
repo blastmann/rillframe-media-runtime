@@ -132,3 +132,49 @@ Unit tests are synthetic; exact actual retained small input derivation and
 `bash -n` syntax checks of all three output shells are source-only. Actual
 retained source, vendor extraction, network isolation, compiler/link/runtime,
 source correspondence, notice rights, relink and release remain NOT_RUN.
+
+
+## 2026-12-26: actual offline C++/WinRT transitive acquisition correction
+
+The whole observed 0.5.5 run
+[52004820624](https://github.com/blastmann/rillframe-media-runtime/actions/runs/52004820624)
+(job 160793234139) completed the whole graph, same-run retained acquisition,
+reconstruction and Cargo metadata, then failed `compile/cppwinrt` at derived
+Mingw line 108 (`ninja cppwinrt`, exit 1). The fixed upstream script hash is
+`e7d550051224fe5a6a7254c3b85d90b1062c04ff36010a9b3b302607b66b958d`.
+The exact pinned [C++/WinRT CMakeLists.txt](https://github.com/microsoft/cppwinrt/blob/69c78cfc7920367c4ce9cc024cf8c5b8d217fb1b/CMakeLists.txt)
+(6,519 bytes, SHA-256 `793194473db552c4a8ee607c57cbd0c05f61620556a7d8300b9c0319e6a4c098`)
+observably schedules a Ninja `ExternalProject_Add(winmd)` Git download when
+`EXTERNAL_WINMD_INCLUDE_DIR` is unset. The exact Git tag there is commit
+`0f1eae3bfa63fa2ba3c2912cbfe72a01db94cc5a`. This delayed acquisition cannot succeed
+in the private network-none runtime. The private raw failure log is not retained;
+this is the concrete reproducible network requirement at the observed failing
+command, not an assertion that no further cppwinrt or runtime defect exists.
+
+The adapter now verifies the full exact winmd tree
+`aa5cc24ff545e9eeee75661bb704f9565cb05874` (39 regular blobs / 823,978 bytes)
+with the existing direct-libs partition, retaining authentic same-fetch Git
+metadata and local worktree reconstruction. Its derived producer verifies exact
+HEAD/tree/tracked cleanliness and archives the original tree and root LICENSE
+before compilation. The offline output checker requires both; the default legacy
+producer output allowlist is unchanged. The local C++/WinRT stage verifies the
+exact pinned CMake file digest and the ordinary resolved local header path
+`/work/producer/work/mpv/winmd/src` before configuring CMake with that same absolute
+`-DEXTERNAL_WINMD_INCLUDE_DIR` path. No download fallback, separate library CI,
+network relaxation, raw output or release policy change is introduced.
+
+Actual existing pinned original source bytes were rederived with the corrected
+adapter: `build-mingw64-full.sh` 7,518 B SHA-256
+`6677d3e5422ff3cf79f280a91b2656e1f9c87a5dab3bc9922181f9e95a5c11c2`,
+`build-offline.sh` 10,724 B SHA-256
+`e18e5071816eb10383ed1f1bb3750b872713bce8d3f781638d4d998b00844c31`, and forward
+patch SHA-256 `d661e126b6a11bbc49607498e30d37bf94f217c067aee0884b92843e7cc6788b`.
+These supersede the historical derived hashes above. All three derived shell
+scripts pass actual `bash -n`. A non-compiling CMake/Ninja fixture using the
+exact upstream winmd `ExternalProject_Add` source block generated the default
+Git clone command (not executed), then with explicit local header input
+produced no clone target and completed the synthetic Ninja target. The existing
+Windows fixture suite passed 313 / 339 (26 platform skips), including required
+pin, source archive and notice negative tests. This is a narrow source and build
+system correction; the actual whole graph, cppwinrt build and final runtime
+must still pass a new same-run CI candidate. No release or consumer lock change.

@@ -46,6 +46,11 @@ class GitPin:
         return self.role, self.url, self.url, self.commit, self.tree, "sources/" + self.role
 
 
+# Supplemental official Git tree observation: the pinned C++/WinRT recipe
+# invokes this exact winmd revision as a Ninja ExternalProject. It was not
+# included in the historical metadata receipt above. Keep the same graph lane.
+WINMD = GitPin("winmd", "https://github.com/microsoft/winmd.git", "0f1eae3bfa63fa2ba3c2912cbfe72a01db94cc5a", "aa5cc24ff545e9eeee75661bb704f9565cb05874", 39, 823978, 823978)
+
 GIT = (
     GitPin("mpv", "https://github.com/mpv-player/mpv.git", "97f1d50712d2f1256a6a99a5031a91ba9804e65b", "467aab04354e2ed94198c6c714e40cf5122f6b49", 914, 15878803, 15878803),
     GitPin("ffmpeg", "https://github.com/FFmpeg/FFmpeg.git", "6821e70fc6c4ed591f2772de32eb5f3796fe7dd7", "5a65c7d904cbe3f3c0de06b1da3da9ced42ffa4b", 11458, 95440690, 95440690),
@@ -56,6 +61,7 @@ GIT = (
     # Git fetch must independently bind exactly this reconstructed tree to HEAD.
     GitPin("uchardet", "https://gitlab.freedesktop.org/uchardet/uchardet.git", "ae6302a016088ad07177f86d417b20010053632b", "dd3dd104bf501637606ad57d69c6100b7badcbb6", 313, None, 16*MIB),
     GitPin("subrandr", "https://github.com/afishhh/subrandr.git", "d73d44a65e318580e60f153fa84be5a90dde72df", "2908bbcaa5f3d656331c82cd3abaae9a18e84830", 295, 1869489, 1869489),
+    WINMD,
     GitPin("windows-rs", "https://github.com/microsoft/windows-rs.git", "65c0c07b5b88ac031cf56acddd9f892efee1634a", "09b1ae7373df1f42a84b9abe3c5bda6d6aec4626", 2693, 245841048, 245841048),
 )
 # Only these partitions; no caller-supplied source or URL. Retain existing
@@ -63,7 +69,7 @@ GIT = (
 # payload limits. Windows-rs is separate because full Git bytes are 245.8 MB.
 GIT_PARTITIONS = (
     ("core", ("mpv", "ffmpeg"), 128*MIB),
-    ("direct-libs", ("LuaJIT", "libsixel", "libarchive", "uchardet", "subrandr"), 64*MIB),
+    ("direct-libs", ("LuaJIT", "libsixel", "libarchive", "uchardet", "subrandr", "winmd"), 64*MIB),
     ("windows-rs", ("windows-rs",), 256*MIB),
 )
 ARCHIVE_PARTITION = "wraps-and-cppwinrt"
@@ -91,6 +97,7 @@ WRAP_ASSETS = (
     ("mujs-1.3.8.tar.gz", 320284092, 130858, "506d34882f2620a2fdeb6db63dbb7a8ffd98f417689d8f3c84f2feac275e39a9"),
     ("mujs_1.3.8-1_patch.zip", 320284096, 2899, "20bf51cb657b22f02df05815677003f971da5896a7250940fd02bdabab5fe870"),
 )
+CPP_CMAKE_SHA = "793194473db552c4a8ee607c57cbd0c05f61620556a7d8300b9c0319e6a4c098"
 CPP_ARCHIVE = ("cppwinrt-2.0.250303.1.tar.gz", "https://github.com/microsoft/cppwinrt/archive/2.0.250303.1.tar.gz", 16*MIB, "da75b7047f4615a3db582ed8c75ee327f228b05bb47750621593594d2d0459e1")
 VENDOR_MEMBER_CAP = 32*MIB
 VENDOR_COMPRESSED_CAP = 192*MIB

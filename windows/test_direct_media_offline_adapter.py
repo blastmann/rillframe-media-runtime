@@ -54,11 +54,15 @@ class OfflineAdapter(unittest.TestCase):
              b'git clone --depth=1 --filter=blob:none --sparse -b "$windows_rs_ver" \\\n'
              b'    https://github.com/microsoft/windows-rs.git\n'
              b'git -C windows-rs sparse-checkout set crates/libs/bindgen/default\n'
+             b'          -DCPPWINRT_BUILD_VERSION="$cppwinrt_ver" ..\n'
              b'mkdir -p subprojects\nmeson wrap install mujs\nmeson subprojects download\n'
              b'meson setup build "${mpv_args[@]}"\n')
         actual=d.transform_mingw(raw)
         for old in (b'git clone',b'gitclone',b'wget',b'tar -xzf',b'meson wrap install',b'meson subprojects download'):
             self.assertNotIn(old,actual)
+        self.assertIn(b'-DEXTERNAL_WINMD_INCLUDE_DIR=/work/producer/work/mpv/winmd/src',actual)
+        self.assertIn(b'winmd/src/winmd_reader.h',actual)
+        self.assertIn(b'cppwinrt-2.0.250303.1/CMakeLists.txt',actual)
         self.assertIn(b'--wrap-mode=nodownload',actual)
         self.assertIn(d.bash_error_trap("mingw"),actual)
         for n,_,_,digest in profile.WRAP_ASSETS:
@@ -77,6 +81,8 @@ class OfflineAdapter(unittest.TestCase):
         derived = {r: b"derived fixture\n" for r in (d.MINGW,d.COMMON,d.RUSTC)}
         actual = d.transform_producer(raw, original, derived)
         self.assertIn(b"verify_staged_source mpv", actual)
+        self.assertIn(b"verify_staged_source winmd https://github.com/microsoft/winmd.git 0f1eae3bfa63fa2ba3c2912cbfe72a01db94cc5a", actual)
+        self.assertLess(actual.index(b"verify_staged_source winmd "),actual.index(b"LC_ALL=C ./ci/build-mingw64-full.sh"))
         self.assertNotIn(b"git -C \"$dir\" fetch", actual)
         self.assertIn(b'export CARGO_NET_OFFLINE=true',actual)
         self.assertIn(b'cp "$root/windows/link_material_preservation.py" "$root/out/build/"',actual)
@@ -110,7 +116,9 @@ class OfflineAdapter(unittest.TestCase):
         self.assertEqual(h["required_vendor_inventory_policy"],"fixed-lock-ordinal-inventory-v2")
         self.assertEqual(h["required_vendor_chunk_ranges"],[[1,128],[129,192],[193,224],[225,255]])
         self.assertEqual(tuple(h["source_partition_names"]),profile.PARTITIONS)
-        self.assertEqual(len(h["required_git_worktrees"]),8)
+        self.assertEqual(len(h["required_git_worktrees"]),9)
+        self.assertIn({"path":"/work/producer/work/mpv/winmd","commit":profile.WINMD.commit,
+                       "tree":profile.WINMD.tree,"authentic_index_required":True},h["required_git_worktrees"])
         self.assertEqual(h["required_vendor_registry_count"],255)
         self.assertTrue(h["metadata_only_review_is_insufficient"])
         self.assertFalse(h["actual_retained_material_verified"])
@@ -138,7 +146,7 @@ class OfflineAdapter(unittest.TestCase):
         self.assertEqual(receipt["schema"],"direct-media-offline-adapter-v2")
         self.assertEqual(receipt["required_handoff"],d.material_handoff_contract())
         self.assertEqual(json.loads(out["adapter-receipt.json"]),receipt)
-        self.assertEqual(hashlib.sha256(out["adapter-receipt.json"]).hexdigest(),"321a4721a0d2e8865764b56357341e99ec0fb2d9709822719603c02e086881ad")
+        self.assertEqual(hashlib.sha256(out["adapter-receipt.json"]).hexdigest(),"9396ba5620e86f532f7c7d510b69a3b8857f29c640ff7ab82e73f9b9db7069d7")
         self.assertNotIn(b"direct-media-material-review-v1",out["adapter-receipt.json"])
         self.assertEqual(receipt["forward_patch_sha256"],hashlib.sha256(out["forward-offline.patch"]).hexdigest())
         self.assertEqual(receipt["vulkan_patch_sha256"],hashlib.sha256(inputs[d.VULKAN]).hexdigest())

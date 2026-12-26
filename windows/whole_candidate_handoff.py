@@ -38,7 +38,11 @@ NEGATIVE = {
     "source_assembly_verified": False,
     "exact_selected_occurrences_verified": False,
 }
-DIRECT_ROLES = tuple(pin.role for pin in profile.GIT if pin.role != "windows-rs")
+# The ordinary producer still obtains winmd through its upstream CMake
+# ExternalProject and does not emit its source archive. Only the new offline
+# adapter explicitly stages and archives this source/notice.
+DIRECT_ROLES = tuple(pin.role for pin in profile.GIT if pin.role not in ("windows-rs", "winmd"))
+OFFLINE_DIRECT_ROLES = DIRECT_ROLES + (profile.WINMD.role,)
 ARCHIVES = {"sources/" + profile.CPP_ARCHIVE[0]: profile.CPP_ARCHIVE[3],
             **{"sources/" + name: digest for name, _, _, digest in profile.WRAP_ASSETS if name != "mujs.wrap"}}
 REQUIRED_OUT = {
@@ -59,7 +63,7 @@ OFFLINE_ADAPTER_FILES={"build/build-offline.sh":"producer/build-offline.sh",
                        "build/adapter-receipt.json":"adapter-receipt.json"}
 OFFLINE_ADAPTER_ROLES=set(OFFLINE_ADAPTER_FILES.values())|{"mpv/ci/build-mingw64-full.sh","mpv/ci/build-common.sh",
                     "subrandr/xtask/src/build.rs","cargo-home/config.toml"}
-OFFLINE_EXTRA=set(OFFLINE_ADAPTER_FILES)|{"build/subrandr-offline.patch","sources/mujs.wrap"}
+OFFLINE_EXTRA=set(OFFLINE_ADAPTER_FILES)|{"build/subrandr-offline.patch","sources/mujs.wrap","sources/winmd.tar.gz"}
 DIRECT_INPUT_RECEIPT="direct-input-stage.json"
 
 
@@ -154,14 +158,15 @@ def checksum_set(out, *, offline_adapter=None):
         need(rows.get("sources/mujs.wrap")==wrap,"offline producer MuJS wrap differs")
     need(mandatory <= set(rows) and len(rows) <= MAX_ROWS, "missing mandatory producer output")
     need(all(rows[name] == digest for name, digest in ARCHIVES.items()), "pinned direct archive checksum differs")
+    direct_roles=OFFLINE_DIRECT_ROLES if offline_adapter is not None else DIRECT_ROLES
     roles = set()
     for name in set(rows) - mandatory:
         parts = PurePosixPath(name).parts
-        need(len(parts) == 3 and parts[0] == "licenses" and parts[1] in DIRECT_ROLES
+        need(len(parts) == 3 and parts[0] == "licenses" and parts[1] in direct_roles
              and parts[2].lower().startswith(("license", "copying", "copyright")),
              "unexpected producer output member")
         roles.add(parts[1])
-    need(roles == set(DIRECT_ROLES), "missing observed direct license role")
+    need(roles == set(direct_roles), "missing observed direct license role")
     return rows, hashlib.sha256(raw).hexdigest()
 
 

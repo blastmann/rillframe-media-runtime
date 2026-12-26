@@ -14,18 +14,25 @@ locked/offline inputs. The existing Vulkan patch and `SOURCE_DATE_EPOCH`
 1796309951 are retained. The new plan freezes forward identities, not claims
 about historical source material or byte equivalence.
 
-Official metadata observations are represented by the fixed digest in
+Historical official metadata observations are represented by the fixed digest in
 `direct_media_profile.py`. Seven GitHub recursive tree listings were complete,
 with zero gitlinks and symlinks. Uchardet's GitLab root was reconstructed from
 top-level names/modes/object IDs at the pinned commit and its recursive listing
 was complete; the metadata did not expose the raw commit object or blob byte
 counts. The actual Git fetch must independently validate its root, and its
-unknown payload is capped rather than guessed.
+unknown payload is capped rather than guessed. The current offline producer adds a
+separate official observation for the previously missed C++/WinRT build-time
+winmd dependency: [exact commit](https://github.com/microsoft/winmd/commit/0f1eae3bfa63fa2ba3c2912cbfe72a01db94cc5a),
+[recursive tree](https://api.github.com/repos/microsoft/winmd/git/trees/aa5cc24ff545e9eeee75661bb704f9565cb05874?recursive=1),
+39 ordinary Git blobs, 823,978 bytes, no symlink/gitlink or truncated listing.
+Its fixed pin is part of the existing direct-libs partition and is revalidated
+through the same actual same-run fetch/metadata/retained-byte gate; it is not
+attributed to the historical receipt.
 
 | Fixed partition | Sources | Tracked payload cap |
 | --- | --- | ---: |
 | core | mpv + FFmpeg | 128 MiB |
-| direct-libs | LuaJIT + libsixel + libarchive + uchardet + subrandr | 64 MiB |
+| direct-libs | LuaJIT + libsixel + libarchive + uchardet + subrandr + winmd | 64 MiB |
 | windows-rs | complete pinned tree (not only the historically sparse metadata subtree) | 256 MiB |
 | wraps-and-cppwinrt | exact MuJS wrap/source/patch and producer-pinned C++/WinRT tarball | 16 MiB C++/WinRT + exact MuJS sizes |
 | subrandr-crates | exact Cargo.lock registry graph, 255 `.crate` packages and 9 workspace packages, no Git dependencies | 32 MiB per crate, 192 MiB compressed aggregate, 384 MiB unpacked aggregate |
@@ -43,7 +50,7 @@ helpers. It checks exact observed blob counts, modes, tree and known total
 bytes. It does not yet write the staged trees or reconstruct build indexes.
 The later orchestrator must use bounded blob materialization and verify every
 staged byte before and after transport, emit authentic original commit metadata
-for all eight Git roots, then recreate only the required exact local Git
+for all nine Git roots, then recreate only the required exact local Git
 objects/index in a writable guest copy. No synthetic Git history or moving
 clone should enter the target build.
 
@@ -64,7 +71,8 @@ extractor. Same for MuJS source. No source/archive extraction is implemented
 by this plan.
 
 Future offline target build must consume only verified same-run materials,
-replace moving windows-rs clone with its exact local metadata subtree, remove
+replace moving windows-rs clone with its exact local metadata subtree, provide
+winmd headers via the pinned C++/WinRT `EXTERNAL_WINMD_INCLUDE_DIR` option, remove
 all archive/wrap downloads, prepopulate verified Meson packagecache with
 `--wrap-mode=nodownload`, and stage every checksum-verified crate with strict
 Cargo vendor manifest/source replacement. The original subrandr xtask invokes

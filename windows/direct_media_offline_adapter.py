@@ -81,7 +81,16 @@ def transform_mingw(raw):
          b'git -C windows-rs sparse-checkout set crates/libs/bindgen/default\n')
     cpp=profile.CPP_ARCHIVE
     new=checksum_line(cpp[3],cpp[0])+b'[[ -d "cppwinrt-$cppwinrt_ver" && ! -L "cppwinrt-$cppwinrt_ver" ]]\n[[ -d windows-rs/crates/libs/bindgen/default ]]\n'
+    # The original C++/WinRT CMakeLists declares a Ninja ExternalProject
+    # fetching winmd unless this include directory is explicitly supplied.
+    # Both the exact upstream CMake declaration and its local header tree
+    # are checked before running CMake; no download fallback in network-none.
+    new+=checksum_line(profile.CPP_CMAKE_SHA,"cppwinrt-2.0.250303.1/CMakeLists.txt")
+    new+=b'[[ -d winmd/src && ! -L winmd && ! -L winmd/src && -f winmd/src/winmd_reader.h && ! -L winmd/src/winmd_reader.h ]]\n'
+    new+=b'[[ $(realpath -- winmd/src) == /work/producer/work/mpv/winmd/src ]]\n'
     raw=replace_one(raw,old,new)
+    raw=replace_one(raw,b'          -DCPPWINRT_BUILD_VERSION="$cppwinrt_ver" ..\n',
+                    b'          -DCPPWINRT_BUILD_VERSION="$cppwinrt_ver" -DEXTERNAL_WINMD_INCLUDE_DIR=/work/producer/work/mpv/winmd/src ..\n')
     wrap=[]
     for n,_,_,digest in profile.WRAP_ASSETS:
         path="subprojects/mujs.wrap" if n=="mujs.wrap" else "subprojects/packagecache/"+n
@@ -132,6 +141,10 @@ mkdir out
     raw=replace_one(raw,old,local)
     need(raw.count(b"fetch_source")==8,"direct source invocation count")
     raw=raw.replace(b"fetch_source",b"verify_staged_source")
+    winmd=profile.WINMD
+    raw=replace_one(raw,b'SUBRANDR_LOCK_SHA=$(sha256sum subrandr/Cargo.lock)\n',
+                    f'verify_staged_source {winmd.role} {winmd.url} {winmd.commit}\n'.encode("ascii")+
+                    b'SUBRANDR_LOCK_SHA=$(sha256sum subrandr/Cargo.lock)\n')
     raw=replace_one(raw,b'git -C ffmpeg apply --check "$root/windows/ffmpeg-vulkan-portability-subset.patch"\n',checksum_line(sha(original[VULKAN]),"/work/producer/windows/ffmpeg-vulkan-portability-subset.patch")+b'git -C ffmpeg apply --check "$root/windows/ffmpeg-vulkan-portability-subset.patch"\n')
     raw=replace_one(raw,b'SUBRANDR_LOCK_SHA=$(sha256sum subrandr/Cargo.lock)\nSUBRANDR_LOCK_SHA=${SUBRANDR_LOCK_SHA%% *}\n',b'SUBRANDR_LOCK_SHA=67eac5608b98706aea0fd5c543110e15c671ccabb2a413fe754ebf390b796f17\n'+checksum_line('67eac5608b98706aea0fd5c543110e15c671ccabb2a413fe754ebf390b796f17','subrandr/Cargo.lock'))
     old=(b'# The pinned upstream script clones these projects from moving branches.\n'

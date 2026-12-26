@@ -227,6 +227,16 @@ class Fixtures(unittest.TestCase):
         for name,role in h.OFFLINE_ADAPTER_FILES.items():put(self.out/name,adapter_payload[role])
         put(self.out/"build/subrandr-offline.patch",b"actual patch fixture")
         wrap=("mujs.wrap",1,4,sha(b"wrap"));put(self.out/"sources/mujs.wrap",b"wrap")
+        # Retained same-run winmd source archive + notice are mandatory only
+        # for the offline adapter, whose C++/WinRT build consumes local headers.
+        self.checksums()
+        with patch.object(profile,"WRAP_ASSETS",(wrap,)), self.assertRaisesRegex(ValueError,"missing mandatory producer output"):
+            h.checksum_set(self.out,offline_adapter=adapter)
+        put(self.out/"sources/winmd.tar.gz",b"winmd source fixture")
+        self.checksums()
+        with patch.object(profile,"WRAP_ASSETS",(wrap,)), self.assertRaisesRegex(ValueError,"missing observed direct license role"):
+            h.checksum_set(self.out,offline_adapter=adapter)
+        put(self.out/"licenses/winmd/LICENSE",b"winmd notice fixture")
         # Old path must reject the exact new producer output rather than accept
         # adapter-specific members by accidentally widening its allowlist.
         self.checksums()

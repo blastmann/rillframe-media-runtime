@@ -23,7 +23,12 @@ class DirectMediaProfile(unittest.TestCase):
                 self.assertEqual(p.spec()[1], p.spec()[2])
                 self.assertEqual(p.spec()[-1], "sources/"+p.role)
         self.assertEqual(seen, [x.role for x in d.GIT])
-        self.assertEqual(len(set(seen)), 8)
+        self.assertEqual(len(set(seen)), 9)
+        pins,cap=d.fixed_partition("direct-libs")
+        winmd=[p for p in pins if p.role=="winmd"]
+        self.assertEqual(len(winmd),1)
+        self.assertEqual((winmd[0].url,winmd[0].commit,winmd[0].tree,winmd[0].blobs,winmd[0].observed_bytes,winmd[0].byte_cap),
+            ("https://github.com/microsoft/winmd.git","0f1eae3bfa63fa2ba3c2912cbfe72a01db94cc5a","aa5cc24ff545e9eeee75661bb704f9565cb05874",39,823978,823978))
         for v in (None, 1, True, "core/../windows-rs", "external", "subrandr-crates", "wraps-and-cppwinrt"):
             with self.assertRaises(ValueError):
                 d.fixed_partition(v)
