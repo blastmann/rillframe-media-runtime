@@ -15,9 +15,10 @@ import fresh_ffbuild_leaf_a_guest as guest
 import fresh_ffbuild_zlib_prefix_guest as mask
 import fresh_ffbuild_zlib_component as zlib
 import zlib_proof_boundary as boundary
+import fresh_ffbuild_meson_diagnostics as meson_diag
 
 OUT="fresh-ffbuild-leaf-a-component-out"
-RUNNER_FILES=prior.RUNNER_FILES+("fresh_ffbuild_leaf_a_guest.py","fresh_ffbuild_zlib_prefix_guest.py","zlib_proof_boundary.py")
+RUNNER_FILES=prior.RUNNER_FILES+("fresh_ffbuild_leaf_a_guest.py","fresh_ffbuild_zlib_prefix_guest.py","zlib_proof_boundary.py","fresh_ffbuild_meson_diagnostics.py")
 FIELDS={"schema","component","identity","stage_manifest_sha256","prefix_mount","copied_source","original_recipe_sha256",
         "target_context","extra_toolchain","zstd_overlay","generator_tools","original_recipe_log","scratch_monitor","raw_archives","development_prefix_sha256","files",*guest.TRUE,*guest.NEGATIVE}
 need=intake.need
@@ -116,7 +117,7 @@ def failure_observation(raw,component,returncode):
         if (type(item) is dict and set(item)=={"step","recipe_exit_code","observed_hint"} and item["step"] in guest.FRIBIDI_STEPS and
             item["observed_hint"] in guest.FRIBIDI_HINTS and (item["recipe_exit_code"] is None or type(item["recipe_exit_code"]) is int and 1<=item["recipe_exit_code"]<=255)):
             detail=item
-    return {"schema":"fresh-leaf-a-component-failure-v2","component":component,"phase":phase,"reason":reason,"docker_cli_exit_code":returncode,"fribidi_detail":detail,"release_authorized":False}
+    return {"schema":"fresh-leaf-a-component-failure-v3","component":component,"phase":phase,"reason":reason,"docker_cli_exit_code":returncode,"fribidi_detail":detail,"meson_detail":meson_diag.from_stderr(raw,component) if phase=="original_recipe" and reason=="bounded_command_failed" else None,"release_authorized":False}
 
 
 def build(component,work,cwd,ident,pin,source,m,witness):
