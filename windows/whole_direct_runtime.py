@@ -134,6 +134,89 @@ def phase(label):
     print("RF_WHOLE_DIRECT_PHASE "+label,file=sys.stderr,flush=True)
 
 
+RUNTIME_LOG_CAP=512*1024**2
+RUNTIME_LINE_CAP=16*1024
+RUNTIME_ERR_MARKER=re.compile(rb"RF_WHOLE_RUNTIME_ERR (producer|mingw) ([1-9][0-9]{0,4}) ([1-9][0-9]{0,2})")
+RUNTIME_FAILURE_REASONS=("process_monitor","deadline","disk_floor","log_cap","wine_drain",
+                         "process_inventory","owned_process_drain","build_exit","unexpected_live_process")
+RUNTIME_STAGES=("setup","source_verification","compile","postcompile","link_evidence",
+                "wine_smoke","meson_tests","verify_pointer","preserve_material",
+                "candidate_manifest","output_checksums","complete")
+RUNTIME_GROUPS={b"::group::Building FFmpeg":"ffmpeg",b"::group::Building LuaJIT":"luajit",
+                b"::group::Building libsixel":"libsixel",b"::group::Building libarchive":"libarchive",
+                b"::group::Building uchardet":"uchardet",b"::group::Building subrandr":"subrandr",
+                b"::group::Building cppwinrt":"cppwinrt",b"::group::Building mpv":"mpv",
+                b"::group::Packaging":"packaging"}
+# Fixed predicates only. Do not print matching lines, capture groups, variable
+# values or paths. These categories are clues, never acceptance evidence.
+RUNTIME_CATEGORIES={
+    "cargo_dependency_unavailable":(b"no matching package named",b"failed to download",b"attempting to make an http request"),
+    "cargo_compile_error":(b"error: could not compile",),
+    "compiler_fatal":(b"fatal error:",),
+    "linker_error":(b"undefined reference to",b"cannot find -l",b"ld returned"),
+    "missing_resource":(b"no such file or directory",b"no space left on device"),
+    "process_killed":(b"killed signal",b"killed process"),
+    "configure_error":(b"configure: error:",b"cmake error",b"meson.build: error:"),
+    "test_failure":(b"fail:",b"failed:",b"failed test",b"unexpected pass"),
+    "evidence_mismatch":(b"checksum did not match",b"material changed",b"hash mismatch"),
+}
+
+
+def runtime_log_diagnostics(log,size):
+    """Inspect the owned, drained log; return only bounded diagnostic enums."""
+    result={"phase":"unknown","subphase":"none","categories":[],"errors":[],"log_status":"ok"}
+    if type(size) is not int or not 0<=size<=RUNTIME_LOG_CAP:
+        result["log_status"]="over_cap";return result
+    phase_index=-1;group_index=-1;groups=tuple(RUNTIME_GROUPS);categories=set();errors={}
+    log.seek(0);remaining=size;discard=False
+    while remaining:
+        raw=log.readline(min(remaining,RUNTIME_LINE_CAP+1))
+        if not raw:
+            result["log_status"]="short_read";break
+        remaining-=len(raw)
+        complete=raw.endswith(b"\n")
+        if discard or len(raw)>RUNTIME_LINE_CAP:
+            discard=not complete;continue
+        if not complete:continue # incomplete final line is not a marker
+        line=raw.rstrip(b"\r\n")
+        prefix=b"RF_WHOLE_RUNTIME_STAGE "
+        if line.startswith(prefix):
+            # The adapter only emits these literal names in sequence. A phase
+            # label from arbitrary log text cannot affect any pass/fail check.
+            expected=phase_index+1
+            if expected<len(RUNTIME_STAGES) and line==prefix+RUNTIME_STAGES[expected].encode("ascii"):
+                phase_index=expected;result["phase"]=RUNTIME_STAGES[phase_index]
+                result["subphase"]="none";categories.clear();errors.clear()
+            continue
+        if result["phase"]=="compile" and line in RUNTIME_GROUPS:
+            index=groups.index(line)
+            if index>group_index:
+                group_index=index;result["subphase"]=RUNTIME_GROUPS[line];categories.clear();errors.clear()
+            continue
+        if line.startswith(b"RF_WHOLE_RUNTIME_ERR "):
+            marker=RUNTIME_ERR_MARKER.fullmatch(line)
+            if marker and int(marker[2])<=10000 and int(marker[3])<=255:
+                role=marker[1].decode("ascii")
+                errors[role]={"role":role,"line":int(marker[2]),"exit_code":int(marker[3])}
+            continue
+        low=line.lower()
+        for category,patterns in RUNTIME_CATEGORIES.items():
+            if any(pattern in low for pattern in patterns):categories.add(category)
+    result["categories"]=sorted(categories)
+    result["errors"]=[errors[k] for k in sorted(errors)]
+    return result
+
+
+def report_runtime_failure(log,size,returncode,reason):
+    # Only enums and numeric exit codes leave the private guest. Keep the
+    # existing build failure unconditional even when diagnostics cannot read.
+    try:obs=runtime_log_diagnostics(log,size)
+    except (OSError,ValueError):obs={"phase":"unknown","subphase":"none","categories":[],"errors":[],"log_status":"unreadable"}
+    obs["exit_code"]=returncode if type(returncode) is int and -255<=returncode<=255 else None
+    obs["reason"]=reason if reason in RUNTIME_FAILURE_REASONS else "unknown"
+    print("RF_WHOLE_RUNTIME_FAILURE "+json.dumps(obs,sort_keys=True,separators=(",",":")),file=sys.stderr,flush=True)
+
+
 def validate_materialization(m,doc):
     need(set(m)=={"schema","plan_sha256","producer_tree","git","wraps","vendor","adapter_receipt_sha256","actual_guest_material_observed","actual_guest_binding_verified","prefix_ready_verified","cargo_vendor_validated","build_executed","source_complete","release_authorized"}
          and m["schema"]=="direct-media-guest-material-observation-v2" and m["plan_sha256"]==doc["plan_sha256"]
@@ -202,23 +285,41 @@ def guest(digest):
         # proof Runner's tiny command env) and the generated isolated Cargo home.
         build_env={**env,"PATH":str(tools["cargo"].parent)+":"+env["PATH"],"RUSTC":str(tools["rustc"])}
         phase("runtime_build")
-        with (root/"runtime-build.log").open("xb") as log:
+        with (root/"runtime-build.log").open("x+b") as log:
             proc=subprocess.Popen(["/bin/bash","/stage/adapter/producer/build-offline.sh"],cwd=WORK,env=build_env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
-            unexpected_live=True
+            unexpected_live=True;reason="process_monitor"
             try:
-                while not driver.process.leader_exited(proc.pid):
-                    need(time.monotonic()<deadline and shutil.disk_usage(root).free>=2*whole.GIB and log.tell()<=512*1024**2,"direct runtime resource floor")
-                    time.sleep(5)
-                # Wine servers may outlive the shell; give only the owned
-                # private-prefix server a bounded drain before hashing output.
-                server=shutil.which("wineserver",path=build_env["PATH"])
-                if server is not None:
-                    subprocess.run([server,"-w"],env=build_env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,timeout=30,check=True)
-                unexpected_live=bool(driver.process.other_live_guest_processes())
-            finally:
-                driver.process.drain_owned_group(proc)
-            print("RF_WHOLE_DIRECT_EXIT "+str(proc.returncode),file=sys.stderr,flush=True)
-            need(proc.returncode==0 and log.tell()<=512*1024**2 and not unexpected_live and not driver.process.other_live_guest_processes(),"direct runtime compile/tests/drain failed")
+                try:
+                    while not driver.process.leader_exited(proc.pid):
+                        reason="deadline"
+                        need(time.monotonic()<deadline,"direct runtime resource floor")
+                        reason="disk_floor"
+                        need(shutil.disk_usage(root).free>=2*whole.GIB,"direct runtime resource floor")
+                        reason="log_cap"
+                        need(log.tell()<=RUNTIME_LOG_CAP,"direct runtime resource floor")
+                        reason="process_monitor";time.sleep(5)
+                    # Wine servers may outlive the shell; give only the owned
+                    # private-prefix server a bounded drain before hashing output.
+                    reason="wine_drain"
+                    server=shutil.which("wineserver",path=build_env["PATH"])
+                    if server is not None:
+                        subprocess.run([server,"-w"],env=build_env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,timeout=30,check=True)
+                    reason="process_inventory"
+                    unexpected_live=bool(driver.process.other_live_guest_processes())
+                finally:
+                    try:driver.process.drain_owned_group(proc)
+                    except BaseException:
+                        reason="owned_process_drain";raise
+                print("RF_WHOLE_DIRECT_EXIT "+str(proc.returncode),file=sys.stderr,flush=True)
+                reason="build_exit"
+                need(proc.returncode==0,"direct runtime compile/tests/drain failed")
+                reason="log_cap"
+                need(log.tell()<=RUNTIME_LOG_CAP,"direct runtime compile/tests/drain failed")
+                reason="unexpected_live_process"
+                need(not unexpected_live and not driver.process.other_live_guest_processes(),"direct runtime compile/tests/drain failed")
+            except BaseException:
+                report_runtime_failure(log,log.tell(),proc.returncode,reason)
+                raise
         phase("runtime_posttest");whole.prefix_inventory(Path("/opt/ffbuild"),WORK/"prefix-after.json")
         # Bind actual source material and runtime outcome prior to container exit.
         verify();need(guest_mounts(keys)==mounts and review.read_exact_owned(Path("/stage/evidence/input.json"),driver.EVIDENCE_CAP)==raw,"direct guest inputs changed")

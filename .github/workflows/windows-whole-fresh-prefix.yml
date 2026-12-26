@@ -36,7 +36,9 @@ jobs:
         run: |
           python3 -B windows/test_fresh_whole_prefix.py
           python3 -B windows/test_whole_candidate_handoff.py
+          python3 -B windows/test_direct_media_offline_adapter.py
           python3 -B windows/test_whole_direct_runtime.py
+          python3 -B windows/test_whole_runtime_failure_diagnostics.py
           python3 -B windows/test_whole_stage_observer.py
           python3 -B windows/test_whole_stage_provenance.py
       - name: Require compatible whole observation mode
