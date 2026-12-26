@@ -1,5 +1,7 @@
 """Offline guest seam for fresh same-run libiconv/libcharset; no caller enabled."""
 import os
+import errno
+import stat
 import hashlib
 import json
 from pathlib import Path
@@ -67,10 +69,61 @@ def verify_boundary():
         info=os.statvfs(p);need(info.f_blocks*info.f_frsize<=cap,"scratch tmpfs cap")
     need(not any(k in os.environ for k in ("GH_TOKEN","GITHUB_TOKEN","ACTIONS_RUNTIME_TOKEN")),"unexpected guest credentials")
 
+def strict_scratch_size(root,deadline):
+    """Complete sampled traversal, never silence directory or leaf errors."""
+    def check():need(time.monotonic()<deadline,"proof deadline")
+    def fail(exc):raise exc
+    def dir_identity(p):
+        info=p.lstat()
+        need(stat.S_ISDIR(info.st_mode),"guest scratch sample directory changed")
+        return (info.st_dev,info.st_ino,info.st_mode)
+    check()
+    expected={root:dir_identity(root)};visited=set();total=0
+    # onerror is mandatory. The shared source-stage size() is intentionally
+    # unchanged; only the active guest's private scratch is sampled here.
+    for parent,dirs,files in os.walk(root,followlinks=False,onerror=fail):
+        check();base=Path(parent)
+        need(base in expected and base not in visited and dir_identity(base)==expected[base],"guest scratch sample directory changed")
+        visited.add(base)
+        for name in list(dirs):
+            check();p=base/name;info=p.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                dirs.remove(name) # declared link, never traverse
+            else:
+                need(stat.S_ISDIR(info.st_mode) and p not in expected,"guest scratch sample inconsistent entry")
+                expected[p]=(info.st_dev,info.st_ino,info.st_mode)
+        for name in files:
+            check();info=(base/name).lstat()
+            # An entry classified as a non-directory by walk must not
+            # silently turn into a directory (that would omit its subtree).
+            need(not stat.S_ISDIR(info.st_mode),"guest scratch sample inconsistent entry")
+            if stat.S_ISREG(info.st_mode):total+=info.st_size
+    # os.walk may skip a previously observed directory if it becomes a
+    # symlink before descent. Recheck every enumerated directory identity
+    # and exact visited set; vanished directories surface actual ENOENT.
+    for p,witness in expected.items():
+        check();need(dir_identity(p)==witness,"guest scratch sample directory changed")
+    need(visited==set(expected),"guest scratch sample incomplete directory walk")
+    return total
+
 class GuestRunner(stage.Runner):
     def check(self):
-        super().check()
-        need(stage.size(Path("/work"))+stage.size(Path("/tmp"))+stage.size(Path("/out"))<=608*1024**2,"combined guest scratch limit")
+        # Active make can remove an enumerated transient file/dir before
+        # lstat/scandir. Repeat the ENTIRE original inherited-equivalent
+        # scratch+output AND combined guest sample; never accept partial
+        # counts. Only exact ENOENT permits bounded resampling.
+        for attempt in range(3):
+            try:
+                need(time.monotonic()<self.deadline,"proof deadline")
+                need(strict_scratch_size(self.scratch,self.deadline)+strict_scratch_size(self.output,self.deadline)<=stage.SCRATCH_CAP,"sampled scratch cap")
+                need(sum(strict_scratch_size(p,self.deadline) for p in (Path("/work"),Path("/tmp"),Path("/out")))<=608*1024**2,"combined guest scratch limit")
+                return
+            except FileNotFoundError as exc:
+                if exc.errno!=errno.ENOENT:raise diag.ScratchSampleIOError(exc.errno) from None
+                if attempt==2:raise ValueError("guest scratch sample repeated ENOENT") from None
+                need(time.monotonic()<self.deadline,"proof deadline")
+            except OSError as exc:
+                raise diag.ScratchSampleIOError(exc.errno) from None
 
 def read(path,cap):
     need(path.is_file() and not path.is_symlink() and 0<path.stat().st_size<=cap,"guest evidence bound")

@@ -1,4 +1,5 @@
 import json
+import errno
 import unittest
 from contextlib import redirect_stderr
 import io
@@ -25,6 +26,13 @@ class FailureDiagnostics(unittest.TestCase):
     def test_container_exit_is_observation_only(self):
         for x,v in ((b"exited/1"+bytes([10]),1),(b"exited/0",0),(b"running/0",None),(b"exited/256",None),(b"exited/01",None)):
             self.assertEqual(diag.observe_exit(x),v)
+    def test_errno_labels_no_path_or_unknown_exception_text(self):
+        for n in ("ENOENT","ENOSPC","EACCES","EPERM","EIO","ENOMEM","EFBIG","EROFS"):
+            code=getattr(errno,n)
+            self.assertEqual(diag.reason(OSError(code,"secret", "/private/path")),"io_"+n.lower())
+            self.assertEqual(diag.reason(diag.ScratchSampleIOError(code)),"scratch_sample_io_"+n.lower())
+        self.assertEqual(diag.reason(OSError(99999,"secret","/private/path")),"io_error")
+        self.assertEqual(diag.reason(ValueError("guest scratch sample repeated ENOENT")),"guest_scratch_sample_churn")
     def test_fixed_enum_emit(self):
         out=io.StringIO()
         with redirect_stderr(out):diag.breadcrumb("guest_preflight","guest_network")
