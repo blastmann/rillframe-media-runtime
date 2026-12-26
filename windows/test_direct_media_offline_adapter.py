@@ -48,6 +48,36 @@ class OfflineAdapter(unittest.TestCase):
         self.assertIn(profile.CPP_ARCHIVE[3].encode(),actual)
         with self.assertRaises(ValueError):d.transform_mingw(raw.replace(b'windows_rs_ver=73',b'windows_rs_ver=74'))
 
+    def test_current_tracked_producer_retains_candidate_evidence(self):
+        # Real current producer recipe; upstream derived-script bytes are
+        # synthetic here to avoid acquiring third-party material in unit tests.
+        raw = (Path(__file__).resolve().parent.parent / "build.sh").read_bytes()
+        profile.verify_small(d.PRODUCER, raw)
+        self.assertEqual(len(raw), 5543)
+        self.assertEqual(d.sha(raw), "b4e20d2fbc7b4fd16657f96310d70439aefcaaaa545c01f66052df5f5e770987")
+        original = {r: b"original fixture\n" for r in (d.MINGW,d.COMMON,d.RUSTC,d.VULKAN)}
+        derived = {r: b"derived fixture\n" for r in (d.MINGW,d.COMMON,d.RUSTC)}
+        actual = d.transform_producer(raw, original, derived)
+        self.assertIn(b"verify_staged_source mpv", actual)
+        self.assertNotIn(b"git -C \"$dir\" fetch", actual)
+        self.assertIn(b'export CARGO_NET_OFFLINE=true',actual)
+        self.assertIn(b'cp "$root/windows/link_material_preservation.py" "$root/out/build/"',actual)
+        positions = [actual.index(x) for x in (
+            b'meson test -C build --print-errorlogs',
+            b'link_evidence.py" verify-pointer',
+            b'link_material_preservation.py" "$root/out" "$root/review-evidence" "$PWD/build" "$FFBUILD_PREFIX"',
+            b'candidate_manifest.py" "$root/out" "$root/review-evidence"',
+            b'sha256sum -c SHA256SUMS',
+        )]
+        self.assertEqual(positions, sorted(positions))
+        old = raw.replace(b'    cp "$root/windows/link_material_preservation.py" "$root/out/build/"\n'
+                          b'    python3 -B "$root/windows/link_material_preservation.py" "$root/out" "$root/review-evidence" "$PWD/build" "$FFBUILD_PREFIX"\n',b'')
+        # This is the exact predecessor, not arbitrary malformed input.
+        self.assertEqual(len(old),5343)
+        self.assertEqual(d.sha(old),"6110e53e546027a4d86ac9e6d733eb50e8600de3cca72a825f21087a28ecb268")
+        with self.assertRaises(ValueError):profile.verify_small(d.PRODUCER,old)
+        with self.assertRaises(ValueError):d.transform_producer(old,original,derived)
+
     def test_exact_handoff_is_not_a_build_authorization(self):
         h=d.material_handoff_contract()
         self.assertEqual(h["schema"],"direct-media-retained-handoff-required-v2")

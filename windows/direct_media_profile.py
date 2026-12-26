@@ -14,6 +14,9 @@ MIB = 1024**2
 PROFILE = "direct-media-v1"
 METADATA_RECEIPT_SHA256 = "962aeb344f812d6f5074fa3963eb9866607c165c1bed22999a19a6e77204644d"
 OBSERVED_PRODUCER = "b670371cb88516420d54138609befb6737e7ac8b"
+# The upstream metadata receipt remains historical; the exact build recipe
+# below is independently re-pinned from this later tracked producer revision.
+PRODUCER_BUILD_RECIPE_REVISION = "2016db5553d3d244ebc3bfba0b1732a8b2d154eb"
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 CRATE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 CRATE_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.+-]+)?\Z")
@@ -69,7 +72,7 @@ PARTITIONS = tuple(x[0] for x in GIT_PARTITIONS) + (ARCHIVE_PARTITION, VENDOR_PA
 
 # Exact small committed/released bytes required before an offline rewrite.
 SMALL = (
-    ("producer/build.sh", 5343, "6110e53e546027a4d86ac9e6d733eb50e8600de3cca72a825f21087a28ecb268"),
+    ("producer/build.sh", 5543, "b4e20d2fbc7b4fd16657f96310d70439aefcaaaa545c01f66052df5f5e770987"),
     ("producer/windows/ffmpeg-vulkan-portability-subset.patch", 981, "7598698c9b69d364464671e78f98d0cfbfd7aaac20da084ec67d729088485726"),
     ("mpv/ci/build-mingw64-full.sh", 7144, "e7d550051224fe5a6a7254c3b85d90b1062c04ff36010a9b3b302607b66b958d"),
     ("mpv/ci/build-common.sh", 406, "373f1ed969afb3c4ffbf1c51a93a1a04bb23a9730ce61e66d208935646c083a2"),
@@ -207,7 +210,8 @@ def material_plan(lock_raw):
                    "per_crate_compressed_cap": VENDOR_MEMBER_CAP, "aggregate_compressed_cap": VENDOR_COMPRESSED_CAP,
                    "aggregate_unpacked_cap": VENDOR_UNPACKED_CAP, "crates": crates, "actual_vendor_acquired": False})
     return {"schema": PROFILE, "metadata_observation_sha256": METADATA_RECEIPT_SHA256,
-            "observed_producer_revision": OBSERVED_PRODUCER, "partitions": groups,
+            "observed_producer_revision": OBSERVED_PRODUCER,
+            "producer_build_recipe_revision": PRODUCER_BUILD_RECIPE_REVISION, "partitions": groups,
             "required_small_material": [dict(role=p, bytes=n, sha256=h) for p,n,h in SMALL],
             "full_source_acquired": False, "complete_source_verified": False, "build_executed": False,
             "historical_correspondence_verified": False, "notice_policy_approved": False, "release_authorized": False}

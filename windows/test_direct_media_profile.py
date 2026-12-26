@@ -93,6 +93,8 @@ class DirectMediaProfile(unittest.TestCase):
             verify.assert_called_with("subrandr/Cargo.lock", b"fixture")
         p = json.loads(raw)
         self.assertEqual(p["schema"], "direct-media-v1")
+        self.assertEqual(p["observed_producer_revision"], "b670371cb88516420d54138609befb6737e7ac8b")
+        self.assertEqual(p["producer_build_recipe_revision"], "2016db5553d3d244ebc3bfba0b1732a8b2d154eb")
         self.assertEqual(tuple(x["name"] for x in p["partitions"]), d.PARTITIONS)
         self.assertEqual(p["partitions"][-1]["crate_count"], 255)
         for field in ("full_source_acquired", "complete_source_verified", "build_executed", "historical_correspondence_verified", "notice_policy_approved", "release_authorized"):
