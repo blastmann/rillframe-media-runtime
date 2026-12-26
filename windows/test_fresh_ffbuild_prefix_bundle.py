@@ -28,7 +28,7 @@ Libs: -L${libdir} -L${sharedlibdir} -lz
 Cflags: -I${includedir}
 """.encode()
     z={"include/zlib.h":b"header","include/zconf.h":b"config","lib/libz.a":lib,"lib/pkgconfig/zlib.pc":pc}
-    i={"include/iconv.h":b"header","lib/libiconv.a":lib,"lib/libcharset.a":lib}
+    i={"include/iconv.h":b"header","include/libcharset.h":b"charset","include/localcharset.h":b"local","lib/libiconv.a":lib,"lib/libcharset.a":lib}
     return ident,z,i
 def digests(data):return {k:bundle.sha(v) for k,v in data.items() if k.endswith(".a")}
 class PrefixProof(unittest.TestCase):

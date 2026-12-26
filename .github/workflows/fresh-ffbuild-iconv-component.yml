@@ -3,6 +3,9 @@ name: Fresh Windows FFBuild iconv candidate
 on:
   workflow_call:
     inputs:
+      capture_prefix:
+        type: boolean
+        default: false
       candidate_version:
         required: true
         type: string
@@ -45,10 +48,12 @@ jobs:
           python3 -B -m unittest discover -s windows -p test_archive_compare.py
           python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_iconv_guest.py
           python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_iconv_diagnostics.py
+          python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_iconv_prefix.py
       - name: Intake exact same-run source and build only libiconv/libcharset offline
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          CAPTURE_ICONV_PREFIX: ${{ inputs.capture_prefix }}
           RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
           SOURCE_ARTIFACT_ID: ${{ inputs.source_artifact_id }}
           SOURCE_ARTIFACT_DIGEST: ${{ inputs.source_artifact_digest }}

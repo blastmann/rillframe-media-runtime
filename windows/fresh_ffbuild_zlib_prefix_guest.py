@@ -62,7 +62,8 @@ def load_identity(raw,digest):
     need(ident["stage_manifest_sha256"]==digest,"prefix identity source stage mismatch")
     return ident
 
-def mount_witness(mountinfo,ident,root):
+def mount_witness(mountinfo,ident,root,*,component="zlib"):
+    need(component in ("zlib","libiconv"),"fixed leaf prefix mask component")
     need(type(mountinfo) is str and len(mountinfo)<=4*1024**2,"prefix mount table bound")
     rows=[]
     for line in mountinfo.splitlines():
@@ -76,14 +77,15 @@ def mount_witness(mountinfo,ident,root):
     need(len(rows)==1,"exact prefix mount required")
     info=root.lstat()
     need(stat.S_ISDIR(info.st_mode) and not root.is_symlink() and not any(root.iterdir()),"nonempty leaf prefix mask")
-    return {"schema":"fresh-zlib-empty-prefix-mask-v1","identity_sha256":bundle.sha(canonical(ident)),
+    return {"schema":f"fresh-{component}-empty-prefix-mask-v1","identity_sha256":bundle.sha(canonical(ident)),
             "mount_id":rows[0],"mount_target":"/opt/ffbuild","guest_readonly_mount_observed":True,"empty":True,
             "complete_toolchain_source_verified":False,"release_authorized":False}
 
-def validate_mask(raw,ident):
+def validate_mask(raw,ident,*,component="zlib"):
+    need(component in ("zlib","libiconv"),"fixed leaf prefix mask component")
     d=json.loads(raw,object_pairs_hook=stage.manifest.distinct_pairs,parse_constant=stage.manifest.bad_constant)
     need(type(d) is dict and canonical(d)==raw,"noncanonical prefix mask witness")
-    expected={"schema":"fresh-zlib-empty-prefix-mask-v1","identity_sha256":bundle.sha(canonical(ident)),
+    expected={"schema":f"fresh-{component}-empty-prefix-mask-v1","identity_sha256":bundle.sha(canonical(ident)),
               "mount_id":d.get("mount_id"),"mount_target":"/opt/ffbuild","guest_readonly_mount_observed":True,"empty":True,
               "complete_toolchain_source_verified":False,"release_authorized":False}
     need(type(d.get("mount_id")) is int and 0<d["mount_id"]<2**31 and canonical(d)==canonical(expected),"prefix mask witness mismatch")
