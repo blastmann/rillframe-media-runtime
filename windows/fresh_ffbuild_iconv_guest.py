@@ -2,6 +2,7 @@
 import os
 import errno
 import stat
+import signal
 import hashlib
 import json
 from pathlib import Path
@@ -143,6 +144,92 @@ def strict_scratch_size(root,deadline):
     return total
 
 
+# Each mount is a kernel-enforced tmpfs file-data allocation ceiling,
+# independent of mutable child names and sparse apparent file sizes.
+LIVE_MOUNT_CAPS={"/work":512*1024**2,"/tmp":64*1024**2,"/out":32*1024**2}
+LIVE_TOTAL_CAP=sum(LIVE_MOUNT_CAPS.values())
+
+
+def mount_identity(raw,roots):
+    need(type(raw) is str and 0<len(raw)<=4*1024**2,"guest scratch mount table bound")
+    result={}
+    for line in raw.splitlines():
+        fields=line.split()
+        need(len(fields)>=10 and "-" in fields,"invalid mount record")
+        name=fields[4]
+        if any(name.startswith(p+"/") for p in LIVE_MOUNT_CAPS):
+            raise ValueError("guest scratch nested mount")
+        if name not in LIVE_MOUNT_CAPS:continue
+        sep=fields.index("-")
+        need(name not in result and sep+3<len(fields) and fields[sep+1]=="tmpfs" and "rw" in fields[5].split(","),
+             "guest scratch mount identity")
+        need(fields[0].isdigit() and int(fields[0])>0 and re.fullmatch("[0-9]+:[0-9]+",fields[2]),"guest scratch mount identity")
+        dev=roots[Path(name)][0]
+        need(fields[2]==f"{os.major(dev)}:{os.minor(dev)}","guest scratch mount volume")
+        result[name]=(int(fields[0]),fields[2])
+    need(set(result)==set(LIVE_MOUNT_CAPS) and len({x[0] for x in result.values()})==3 and
+         len({x[1] for x in result.values()})==3,"guest scratch mount identity")
+    return result
+
+
+def mount_snapshot(roots):
+    with Path("/proc/self/mountinfo").open("r",encoding="utf8") as f:raw=f.read(4*1024**2+1)
+    return mount_identity(raw,roots)
+
+
+def allocated_bytes(usage,cap):
+    fields=(usage.f_frsize,usage.f_blocks,usage.f_bfree,usage.f_bavail)
+    need(all(type(n) is int for n in fields),"guest scratch allocation stat")
+    unit,blocks,free,available=fields
+    need(unit>0 and blocks>0 and 0<=available<=free<=blocks and 0<unit*blocks<=cap,
+         "guest scratch kernel allocation cap")
+    return unit*(blocks-free)
+
+
+def other_live_guest_processes():
+    # Actual hosted container has private PID namespace, Python is PID 1.
+    # No unrelated live process is expected; never kill an unknown group.
+    need(os.getpid()==1,"guest private PID namespace")
+    names=[p.name for p in Path("/proc").iterdir() if p.name.isdigit()]
+    need(len(names)<=256,"guest process table bound")
+    live=[]
+    for name in names:
+        if name=="1":continue
+        try:
+            with (Path("/proc")/name/"stat").open("rb") as f:raw=f.read(4097)
+        except OSError as exc:
+            if exc.errno in (errno.ENOENT,errno.ESRCH):continue # vanished process, not a file-size sample
+            raise
+        need(0<len(raw)<=4096 and b") " in raw,"guest process stat malformed")
+        state=raw.rsplit(b") ",1)[1].split(b" ",1)[0]
+        need(state in (b"R",b"S",b"D",b"T",b"t",b"Z",b"X",b"x",b"I",b"W",b"P"),"guest process stat malformed")
+        if state not in (b"Z",b"X",b"x"):live.append(name)
+    return live
+
+
+def leader_exited(pid):
+    # WNOWAIT deliberately retains the own leader's PID until group kill,
+    # so os.killpg cannot target a recycled process-group identifier.
+    return os.waitid(os.P_PID,pid,os.WEXITED|os.WNOHANG|os.WNOWAIT) is not None
+
+
+def drain_owned_group(p):
+    try:os.killpg(p.pid,signal.SIGKILL)
+    except ProcessLookupError:pass
+    p.wait(timeout=5)
+    deadline=time.monotonic()+5
+    while True:
+        # As container PID1 we may inherit orphaned build children. Reap
+        # only exited adopted descendants, after the owned leader is waited.
+        while True:
+            try:pid,_=os.waitpid(-1,os.WNOHANG)
+            except ChildProcessError:break
+            if pid==0:break
+        if not other_live_guest_processes():return
+        need(time.monotonic()<deadline,"guest owned process group not drained")
+        time.sleep(.05)
+
+
 class GuestRunner(stage.Runner):
     def __init__(self,scratch,output):
         super().__init__(scratch,output)
@@ -151,6 +238,71 @@ class GuestRunner(stage.Runner):
         # not merely within an individual resample.
         self.scratch_roots={p:scratch_directory_identity(p) for p in
                             (self.scratch,self.output,Path("/work"),Path("/tmp"),Path("/out"))}
+        need(os.name=="posix" and os.getpid()==1 and self.output==Path("/out") and self.scratch.is_relative_to(Path("/work")),
+             "guest private PID namespace")
+        self.mounts=mount_snapshot(self.scratch_roots)
+        self.live_samples=0;self.quiescent_samples=0;self.peak_allocated_bytes=0;self.drained_commands=0
+        need(not other_live_guest_processes(),"guest owned process group not drained")
+
+    def live_check(self):
+        need(time.monotonic()<self.deadline,"proof deadline")
+        self.verify_scratch_roots()
+        need(mount_snapshot(self.scratch_roots)==self.mounts,"guest scratch mount identity")
+        used=sum(allocated_bytes(os.statvfs(path),cap) for path,cap in LIVE_MOUNT_CAPS.items())
+        need(used<=LIVE_TOTAL_CAP,"combined guest scratch allocated limit")
+        self.verify_scratch_roots()
+        need(mount_snapshot(self.scratch_roots)==self.mounts,"guest scratch mount identity")
+        self.live_samples+=1;self.peak_allocated_bytes=max(self.peak_allocated_bytes,used)
+
+    def run(self,argv,cwd,*,stdin=None,target=None,cap=stage.META_CAP,fetch_url=None):
+        # Original command/log/deadline/RLIMIT_FSIZE semantics preserved.
+        # Source transport is prohibited in this isolated guest. Never scan
+        # concurrent mutable trees: kernel allocation cap + mount identity
+        # are enforced continuously, logical bytes/path checks while quiet.
+        need(fetch_url is None,"guest source transport prohibited")
+        need(not other_live_guest_processes(),"guest owned process group not drained")
+        self.check();self.quiescent_samples+=1
+        log=self.scratch/"cmd.stdout";err=self.scratch/"cmd.stderr";out=target or log
+        if stdin is not None:need(stdin.is_file() and not stdin.is_symlink(),"invalid controlled command input")
+        with out.open("wb") as stdout,err.open("wb") as stderr,(stdin.open("rb") if stdin else open(os.devnull,"rb")) as inp:
+            p=subprocess.Popen(argv,cwd=cwd,env=self.env,stdin=inp,stdout=stdout,stderr=stderr,start_new_session=True,preexec_fn=stage.limits)
+            left_live_children=False
+            try:
+                until=min(self.deadline,time.monotonic()+240)
+                while True:
+                    need(time.monotonic()<until,"command deadline")
+                    need(out.stat().st_size<=cap and err.stat().st_size<=1024**2,"command output cap")
+                    self.live_check()
+                    if leader_exited(p.pid):
+                        # A successfully exited shell may leave unfinished work
+                        # running. Observe before cleanup, exclude its unreaped
+                        # zombie leader; killing descendants cannot turn a
+                        # partial command into accepted output.
+                        left_live_children=bool(other_live_guest_processes())
+                        break
+                    time.sleep(.25)
+            finally:
+                drain_owned_group(p)
+            need(not other_live_guest_processes(),"guest owned process group not drained")
+            self.drained_commands+=1
+            # Full strict logical/path scan only after the entire guest is
+            # quiet, before any next command, including failed command exits.
+            self.check();self.quiescent_samples+=1
+            need(out.stat().st_size<=cap and err.stat().st_size<=1024**2,"command output cap")
+            need(p.returncode==0,"bounded command failed")
+            need(not left_live_children,"guest command left live children")
+        return None if target else log.read_bytes()
+
+    def monitor_receipt(self):
+        need(self.drained_commands>0 and self.quiescent_samples==2*self.drained_commands and self.live_samples>=self.drained_commands,
+             "guest scratch monitor incomplete")
+        return {"schema":"fresh-guest-scratch-monitor-v1","live_allocation_guard":"kernel_tmpfs_and_statvfs",
+                "logical_scan_scope":"quiescent_before_after_drained_command","mount_caps":LIVE_MOUNT_CAPS,
+                "aggregate_allocated_cap":LIVE_TOTAL_CAP,"quiescent_logical_cap":608*1024**2,
+                "inherited_logical_cap":stage.SCRATCH_CAP,"per_child_file_size_cap":stage.FILE_CAP,
+                "live_samples":self.live_samples,"quiescent_samples":self.quiescent_samples,
+                "peak_observed_allocated_bytes":self.peak_allocated_bytes,"drained_commands":self.drained_commands,
+                "continuous_logical_byte_bound_verified":False}
 
     def verify_scratch_roots(self):
         check_scratch_roots(self.scratch_roots)
@@ -314,7 +466,7 @@ def run():
       "index":idx,"generator_tools":generator,"additional_generator_tool":extra,"target_context":context,
       "generated_diff":record(diff),"recipe_sha256":recipe.RECIPE_SHA,"original_suffix_sha256":sha(suffix),
       "wrapper_sha256":sha(wrapper),"postprocess_projection_sha256":sha(block),"target_log":target_log,"postprocess_log":post_log,
-      "archives":archives,"postprocess_tool_trace":trace,"postprocess_observations":observed,
+      "scratch_monitor":r.monitor_receipt(),"archives":archives,"postprocess_tool_trace":trace,"postprocess_observations":observed,
       "postprocess_observer_wrapper_sha256":sha(recipe.observed_projection(upstream)),
       "raw_post_link_semantic_equivalence_verified":False,"postprocess_promotion_authorized":False,"native_generator_c_may_have_executed":True,"target_recipe_observed":True,"source_stage_unchanged":True,
       "component_build_completed":True,"all_required_inputs_verified":False,"source_assembly_verified":False,

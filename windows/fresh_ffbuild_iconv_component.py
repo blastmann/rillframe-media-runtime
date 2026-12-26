@@ -38,7 +38,7 @@ TRUE=("native_generator_c_may_have_executed","target_recipe_observed","source_st
 GUEST_FIELDS={"schema","stage_manifest_sha256","source_tree_receipt_sha256","commit_metadata","complete_copied_source",
               "index","generator_tools","additional_generator_tool","target_context","generated_diff","recipe_sha256",
               "original_suffix_sha256","wrapper_sha256","postprocess_projection_sha256","target_log","postprocess_log",
-              "archives","postprocess_tool_trace","postprocess_observations","postprocess_observer_wrapper_sha256","files",*NEGATIVE,*TRUE}
+              "scratch_monitor","archives","postprocess_tool_trace","postprocess_observations","postprocess_observer_wrapper_sha256","files",*NEGATIVE,*TRUE}
 
 def need(ok,msg):intake.need(ok,msg)
 def sha(b):return intake.sha(b)
@@ -109,8 +109,24 @@ def validate_generator_record(n,r):
     need(r["version"] is None if n in ("sh","awk") else recipe.bounded_text(r["version"],512),"generator tool version")
     return r
 
+def validate_scratch_monitor(row):
+    fixed={"schema":"fresh-guest-scratch-monitor-v1","live_allocation_guard":"kernel_tmpfs_and_statvfs",
+           "logical_scan_scope":"quiescent_before_after_drained_command","mount_caps":guest.LIVE_MOUNT_CAPS,
+           "aggregate_allocated_cap":guest.LIVE_TOTAL_CAP,"quiescent_logical_cap":608*1024**2,
+           "inherited_logical_cap":intake.stage.SCRATCH_CAP,"per_child_file_size_cap":intake.stage.FILE_CAP,
+           "continuous_logical_byte_bound_verified":False}
+    counters={"live_samples","quiescent_samples","peak_observed_allocated_bytes","drained_commands"}
+    need(type(row) is dict and set(row)==set(fixed)|counters and canonical({k:row[k] for k in fixed})==canonical(fixed),
+         "scratch monitor policy mismatch")
+    need(all(type(row[k]) is int and 0<=row[k] for k in counters) and
+         0<row["drained_commands"]<=row["live_samples"]<=100000 and row["quiescent_samples"]==2*row["drained_commands"] and
+         row["peak_observed_allocated_bytes"]<=guest.LIVE_TOTAL_CAP,"scratch monitor observation mismatch")
+    return row
+
+
 def validate_guest(files,source_receipt,m,tree_receipt,metadata,stage_dir,runner):
     rec=load(files["component-guest.json"])
+    validate_scratch_monitor(rec["scratch_monitor"])
     need(type(rec) is dict and set(rec)==GUEST_FIELDS and rec["schema"]=="fresh-libiconv-component-guest-v1","guest receipt schema")
     need(all(rec[k] is False for k in NEGATIVE) and all(rec[k] is True for k in TRUE),"unexpected completion claim")
     need(rec["stage_manifest_sha256"]==source_receipt["stage_manifest_sha256"] and
