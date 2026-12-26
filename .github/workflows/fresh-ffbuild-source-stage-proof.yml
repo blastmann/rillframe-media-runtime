@@ -34,6 +34,16 @@ on:
         type: boolean
         default: false
         required: true
+      stage_xz:
+        description: Stage pinned XZ with both raw base component candidates
+        type: boolean
+        default: false
+        required: true
+      build_xz:
+        description: Build XZ against the verified same-run raw base prefix (candidate only)
+        type: boolean
+        default: false
+        required: true
 permissions:
   contents: read
   actions: read
@@ -51,6 +61,8 @@ jobs:
           BUILD_ICONV: ${{ inputs.build_iconv }}
           BUILD_LIBPNG: ${{ inputs.build_libpng }}
           CAPTURE_ICONV_PREFIX: ${{ inputs.capture_iconv_prefix }}
+          STAGE_XZ: ${{ inputs.stage_xz }}
+          BUILD_XZ: ${{ inputs.build_xz }}
         run: |
           set -euo pipefail
           [[ "$CAPTURE_ICONV_PREFIX" == false || ( "$CAPTURE_ICONV_PREFIX" == true && "$BUILD_ICONV" == true ) ]]
@@ -61,20 +73,24 @@ jobs:
           [[ "$STAGE_LIBPNG" != true || ( "$BUILD_ZLIB" == true && "$BUILD_ICONV" == false ) ]]
           [[ "$BUILD_LIBPNG" == true || "$BUILD_LIBPNG" == false ]]
           [[ "$BUILD_LIBPNG" != true || "$STAGE_LIBPNG" == true ]]
+          [[ "$STAGE_XZ" == true || "$STAGE_XZ" == false ]]
+          [[ "$BUILD_XZ" == true || "$BUILD_XZ" == false ]]
+          [[ "$STAGE_XZ" != true || ( "$STAGE_LIBPNG" == false && "$BUILD_LIBPNG" == false && "$BUILD_ZLIB" == true && "$BUILD_ICONV" == true && "$CAPTURE_ICONV_PREFIX" == true ) ]]
+          [[ "$BUILD_XZ" != true || "$STAGE_XZ" == true ]]
   stage:
     needs: request
     # Relative local reusable workflow is bound to the same commit as this caller.
     uses: ./.github/workflows/fresh-ffbuild-source-stage.yml
     with:
       candidate_version: ${{ inputs.candidate_version }}
-      source_group: ${{ inputs.stage_libpng && 'base-libpng' || 'base' }}
+      source_group: ${{ inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
   consume:
     # Same exact caller run, never a previous-run artifact or a release.
     needs: stage
     uses: ./.github/workflows/fresh-ffbuild-source-consumer.yml
     with:
       candidate_version: ${{ inputs.candidate_version }}
-      source_group: ${{ inputs.stage_libpng && 'base-libpng' || 'base' }}
+      source_group: ${{ inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
       source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
       source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
       source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
@@ -85,7 +101,7 @@ jobs:
     uses: ./.github/workflows/fresh-ffbuild-zlib-component.yml
     with:
       candidate_version: ${{ inputs.candidate_version }}
-      source_group: ${{ inputs.stage_libpng && 'base-libpng' || 'base' }}
+      source_group: ${{ inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
       source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
       source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
       source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
@@ -119,6 +135,7 @@ jobs:
     uses: ./.github/workflows/fresh-ffbuild-iconv-component.yml
     with:
       capture_prefix: ${{ inputs.capture_iconv_prefix }}
+      source_group: ${{ inputs.stage_xz && 'base-xz' || 'base' }}
       candidate_version: ${{ inputs.candidate_version }}
       source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
       source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
@@ -182,6 +199,43 @@ jobs:
             printf 'Artifact name: rillframe-media-windows-libpng-candidate-%s-%s\nArtifact ID: %s\nArtifact ZIP SHA-256: %s\n' "$VERSION" "$GITHUB_SHA" "$ARTIFACT_ID" "$ARTIFACT_DIGEST"
             echo 'No runtime build, release, promotion, complete-source or full link-closure claim.'
           } >> "$GITHUB_STEP_SUMMARY"
+  xz-component:
+    if: inputs.build_xz
+    needs: [stage, consume, component, iconv-component]
+    uses: ./.github/workflows/fresh-ffbuild-xz-component.yml
+    with:
+      candidate_version: ${{ inputs.candidate_version }}
+      source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
+      source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
+      source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
+      source_manifest_sha256: ${{ needs.stage.outputs.stage_manifest_sha256 }}
+      zlib_artifact_id: ${{ needs.component.outputs.candidate_artifact_id }}
+      zlib_artifact_digest: ${{ needs.component.outputs.candidate_artifact_digest }}
+      iconv_artifact_id: ${{ needs.iconv-component.outputs.candidate_artifact_id }}
+      iconv_artifact_digest: ${{ needs.iconv-component.outputs.candidate_artifact_digest }}
+  xz-observe:
+    if: inputs.build_xz
+    needs: xz-component
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Record XZ dependent raw candidate artifact (not linked or released)
+        shell: bash
+        env:
+          VERSION: ${{ inputs.candidate_version }}
+          ARTIFACT_ID: ${{ needs.xz-component.outputs.candidate_artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.xz-component.outputs.candidate_artifact_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/feat/windows-link-evidence-20261226 ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]{0,17}$ && "$ARTIFACT_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})$ ]]
+          {
+            echo '### Same-run XZ raw development prefix candidate'
+            printf 'Artifact name: rillframe-media-windows-xz-candidate-%s-%s\nArtifact ID: %s\nArtifact ZIP SHA-256: %s\n' "$VERSION" "$GITHUB_SHA" "$ARTIFACT_ID" "$ARTIFACT_DIGEST"
+            echo 'Declared base+libiconv dependency authenticated. No target link, source/notice/relink closure, runtime or release acceptance.'
+          } >> "$GITHUB_STEP_SUMMARY"
   observe:
     name: Record source-stage and same-run intake validation (not runtime or release)
     needs: [stage, consume]
@@ -196,7 +250,7 @@ jobs:
           ARTIFACT_DIGEST: ${{ needs.stage.outputs.source_stage_artifact_digest }}
           MANIFEST_SHA: ${{ needs.stage.outputs.stage_manifest_sha256 }}
           ARTIFACT_NAME: ${{ needs.stage.outputs.source_stage_artifact_name }}
-          SOURCE_GROUP: ${{ inputs.stage_libpng && 'base-libpng' || 'base' }}
+          SOURCE_GROUP: ${{ inputs.stage_xz && 'base-xz' || inputs.stage_libpng && 'base-libpng' || 'base' }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/feat/windows-link-evidence-20261226 ]]

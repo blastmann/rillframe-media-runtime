@@ -62,7 +62,7 @@ def read(path,cap):
         return b
     finally:os.close(fd)
 
-def prefix_mount(raw,root,expected):
+def prefix_mount(raw,root,expected,*,base=False):
     need(type(raw) is str and len(raw)<=4*1024**2,"mount table cap")
     rows=[]
     for line in raw.splitlines():
@@ -73,7 +73,7 @@ def prefix_mount(raw,root,expected):
         elif f[4].startswith("/opt/ffbuild/"):raise ValueError("nested prefix mount")
     need(len(rows)==1,"exact dependency mount absent")
     witness=prefix.verify_materialized(root,expected)
-    need(expected["schema"]=="fresh-ffbuild-zlib-dependency-prefix-v1" and expected["components"]==["zlib"],"nonempty exact zlib dependency required")
+    need((expected["schema"],expected["components"])==(("fresh-ffbuild-merged-base-prefix-v1",["libiconv","zlib"]) if base else ("fresh-ffbuild-zlib-dependency-prefix-v1",["zlib"])),"nonempty exact component dependency required")
     return {"mount_id":rows[0],"mount_target":"/opt/ffbuild","guest_readonly_mount_observed":True,"prefix_witness":witness}
 
 def mount_observation(expected):
@@ -102,23 +102,25 @@ def dependency_identity(d,p,digest,stage_digest,stage_revision):
     need(type(d["zlib_artifact_id"]) is int and d["zlib_artifact_id"]>0,"dependency artifact identity")
     return i
 
-def selected_entries(m):
-    return [e for e in m["entries"] if e["path"] in ("sources","recipes","tools","sources/libpng","recipes/25-libpng.sh")
-            or e["path"].startswith(("sources/libpng/","tools/"))]
+def selected_entries(m,*,component="libpng"):
+    need(component in ("libpng","xz"),"fixed copied source component")
+    return [e for e in m["entries"] if e["path"] in ("sources","recipes","tools","sources/"+component,"recipes/25-"+component+".sh")
+            or e["path"].startswith(("sources/"+component+"/","tools/"))]
 
-def copied_source(staged,m,work):
+def copied_source(staged,m,work,*,component="libpng"):
+    need(component in ("libpng","xz"),"fixed copied source component")
     root=work/"copy-stage";root.mkdir()
     for role in ("sources","recipes","tools"):(root/role).mkdir()
-    shutil.copytree(staged/"sources/libpng",root/"sources/libpng",symlinks=True)
-    shutil.copy2(staged/"recipes/25-libpng.sh",root/"recipes/25-libpng.sh")
+    shutil.copytree(staged/("sources/"+component),root/("sources/"+component),symlinks=True)
+    shutil.copy2(staged/("recipes/25-"+component+".sh"),root/("recipes/25-"+component+".sh"))
     for n in (staged/"tools").iterdir():shutil.copy2(n,root/"tools"/n.name)
     observed=stage.manifest.capture(str(root),m["recipe_revision"])
-    expected=canonical(stage.manifest.manifest_from_entries(m["recipe_revision"],selected_entries(m)))
+    expected=canonical(stage.manifest.manifest_from_entries(m["recipe_revision"],selected_entries(m,component=component)))
     need(observed==expected,"complete copied libpng source/recipe/tool mismatch")
-    return root,{"sha256":sha(observed),"entries":len(selected_entries(m)),"complete_copy_verified":True}
+    return root,{"sha256":sha(observed),"entries":len(selected_entries(m,component=component)),"complete_copy_verified":True}
 
 def generator_version(raw,name):
-    need(name in TOOL_NAMES,"unknown generator tool")
+    need(name in TOOL_NAMES+("autopoint","gettext","msgfmt"),"unknown generator tool")
     error="generator version "+name
     need(type(raw) is bytes and 0<len(raw)<=64*1024,error)
     # Perl --version begins with a blank line. The already-proven iconv

@@ -58,11 +58,12 @@ def unzip(raw,ident,pin):
             out[r.filename]=b
     return out
 
-def compare_source_intakes(producer,current):
+def compare_source_intakes(producer,current,*,group=intake.stage.LIBPNG_GROUP):
+    need(group in (intake.stage.LIBPNG_GROUP,intake.stage.XZ_GROUP),"fixed expanded source group")
     """Independent source witnesses must match; local Git tool identities
     may differ between hosted jobs, but both actual records stay explicit."""
     def normalized(obj):
-        need(type(obj) is dict and obj.get("source_group")==intake.stage.LIBPNG_GROUP,"missing explicit extended source group witness")
+        need(type(obj) is dict and obj.get("source_group")==group,"missing explicit extended source group witness")
         result=dict(obj);index=dict(result.get("libiconv_index",{}))
         digest=index.pop("git_tool_sha256",None);version=index.pop("git_version",None)
         need(type(digest) is str and re.fullmatch("[0-9a-f]{64}",digest) and type(version) is str and
@@ -71,7 +72,8 @@ def compare_source_intakes(producer,current):
         return result
     need(canonical(normalized(producer))==canonical(normalized(current)),"different same-run source witnesses")
 
-def check_boundary(row,source_pin):
+def check_boundary(row,source_pin,*,component_profile="zlib_prefix"):
+    need(component_profile in ("zlib_prefix","libiconv_prefix_xz"),"fixed dependency boundary profile")
     need(type(row) is dict and type(row.get("container_id")) is str and re.fullmatch("[0-9a-f]{64}",row["container_id"]) and
          type(row.get("nonroot_user")) is str and re.fullmatch("[1-9][0-9]*:[1-9][0-9]*",row["nonroot_user"]),"zlib producer container identity")
     expected={"schema":"zlib-container-boundary-v2","container_id":row["container_id"],"image_config":zlib.CONFIG,
@@ -80,7 +82,7 @@ def check_boundary(row,source_pin):
               "nano_cpus":2_000_000_000,"pids_limit":128,"tmpfs":boundary.TMPFS,
               "bind_targets_readonly_rprivate":sorted(("/stage","/evidence","/runner","/opt/ffbuild")),
               "writable_host_bind_count":0,"expected_stage_manifest_sha256":source_pin["manifest_sha256"],
-              "component_profile":"zlib_prefix"}
+              "component_profile":component_profile}
     need(canonical(row)==canonical(expected),"zlib producer boundary witness mismatch")
 
 def read_runner_file(path,cap):
@@ -103,29 +105,30 @@ def runner_digests(cwd):
         result[n]={"bytes":len(b),"sha256":sha(b)}
     return result
 
-def verify(raw,ident,source_pin,zlib_pin,current_source,stage_witness,cwd):
+def verify(raw,ident,source_pin,zlib_pin,current_source,stage_witness,cwd,*,group=intake.stage.LIBPNG_GROUP):
+    need(group in (intake.stage.LIBPNG_GROUP,intake.stage.XZ_GROUP),"fixed zlib dependency source group")
     """Recompute exact accepted zlib candidate receipt from its actual files."""
     files=unzip(raw,ident,zlib_pin)
-    producer=intake.load(files["source-intake.json"]);compare_source_intakes(producer,current_source)
+    producer=intake.load(files["source-intake.json"]);compare_source_intakes(producer,current_source,group=group)
     need(files["stage-post-verify.json"]==files["stage-verification.json"]==stage_witness,"zlib source stage witness mismatch")
     boundary_row=intake.load(files["container-boundary.json"]);check_boundary(boundary_row,source_pin)
     zlib.check_oci(files["oci-manifest.json"])
     script=read_runner_file(cwd/"windows"/zlib.SCRIPT,64*1024)
     selected={n:files[n] for n in boundary.ZLIB_PREFIX_LIMITS}
     expected=zlib.build_receipt(ident,source_pin,producer,selected,files["oci-manifest.json"],
-             sha(script),boundary_row,profile="zlib_prefix",group=intake.stage.LIBPNG_GROUP)
+             sha(script),boundary_row,profile="zlib_prefix",group=group)
     expected["prefix_runner_files"]=runner_digests(cwd)
     need(canonical(expected)==files["receipt.json"],"zlib candidate receipt or material mismatch")
     value=prefix.parse(files["development-prefix.tar"],"zlib",zlib.prefix_identity(ident,source_pin),{"lib/libz.a":sha(files["libz.a"])})
     need(value[1]["lib/libz.a"]==files["libz.a"],"zlib accepted raw prefix bytes mismatch")
-    return value,{"schema":"fresh-libpng-zlib-dependency-intake-v1",
+    return value,{"schema":"fresh-libpng-zlib-dependency-intake-v1" if group==intake.stage.LIBPNG_GROUP else "fresh-xz-zlib-dependency-intake-v1",
                   "zlib_artifact_id":zlib_pin["id"],"zlib_artifact_sha256":zlib_pin["digest"],
                   "zlib_candidate_receipt_sha256":sha(files["receipt.json"]),
                   "zlib_development_prefix_sha256":sha(files["development-prefix.tar"]),
-                  "source_group":intake.stage.LIBPNG_GROUP,"source_artifact_id":source_pin["id"],
+                  "source_group":group,"source_artifact_id":source_pin["id"],
                   "source_artifact_sha256":source_pin["digest"],"stage_manifest_sha256":source_pin["manifest_sha256"],
                   "raw_zlib_archive_sha256":sha(files["libz.a"]),"same_run_dependency_intake_verified":True,
-                  "actual_libpng_mount_verified":False,"libpng_build_performed":False,"actual_link_closure_verified":False,
+                  **({"actual_libpng_mount_verified":False,"libpng_build_performed":False} if group==intake.stage.LIBPNG_GROUP else {"actual_xz_mount_verified":False,"xz_build_performed":False}),"actual_link_closure_verified":False,
                   "release_authorized":False}
 
 def prepare(raw,ident,source_pin,zlib_pin,current_source,stage_witness,cwd,dest):

@@ -220,4 +220,31 @@ class FullStageTests(unittest.TestCase):
             self.assertTrue(original.startswith("https://"));self.assertTrue(canonical.startswith("https://"))
             self.assertRegex(commit,r"^[0-9a-f]{40}$");self.assertRegex(tree,r"^[0-9a-f]{40}$")
         self.assertEqual(p.PROFILE[0][1],p.PROFILE[0][2])
+class WorkflowReceiptGate(unittest.TestCase):
+    def test_actual_workflow_poststage_heredoc_exact_fixed_group(self):
+        # Execute the actual inline validator, not a duplicate implementation.
+        # Only synthetic receipts and an owned temporary GITHUB_OUTPUT path.
+        import json,os,subprocess,sys,tempfile,textwrap
+        workflow=(Path(__file__).resolve().parent.parent/".github/workflows/fresh-ffbuild-source-stage.yml").read_text(encoding="utf8")
+        start=workflow.index("          python3 -B - <<'PY'\n")+len("          python3 -B - <<'PY'\n")
+        end=workflow.index("          PY\n",start);code=textwrap.dedent(workflow[start:end])
+        cases={"base":"INITIAL_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-libpng":"BASE_LIBPNG_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-xz":"BASE_XZ_SOURCE_GROUP_STAGED_NOT_CONSUMED"}
+        for group,status in cases.items():
+            with tempfile.TemporaryDirectory() as td:
+                root=Path(td);out=root/"fresh-ffbuild-source-stage-out";out.mkdir();receipt=out/"receipt.json"
+                result=root/"outputs";v="0.2.8";sha="a"*40
+                d={"status":status,"schema":"rillframe-windows-fresh-source-group-"+("v2" if group=="base" else "v3"),
+                   "release_authorized":False,"candidate_version":v,"producer_revision":sha,"producer_ref":"refs/heads/feat/windows-link-evidence-20261226",
+                   "run_id":42,"run_attempt":1,"source_stage_artifact_name":"rillframe-media-windows-source-stage-"+v+"-"+sha,"stage_manifest_sha256":"b"*64}
+                if group!="base":d["source_group"]=group
+                env={**os.environ,"RILLFRAME_SOURCE_GROUP":group,"RILLFRAME_CANDIDATE_VERSION":v,"GITHUB_SHA":sha,"GITHUB_REF":d["producer_ref"],"GITHUB_RUN_ID":"42","GITHUB_OUTPUT":str(result)}
+                def run(value,selected=group):
+                    receipt.write_text(json.dumps(value),encoding="ascii")
+                    return subprocess.run([sys.executable,"-B","-c",code],cwd=root,env={**env,"RILLFRAME_SOURCE_GROUP":selected},
+                                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=5).returncode
+                self.assertEqual(run(d),0);self.assertIn("manifest_sha="+"b"*64,result.read_text())
+                before=result.read_bytes()
+                for bad,selected in (({**d,"release_authorized":True},group),({**d,"status":"OTHER"},group),(d,"arbitrary"),({**d,"source_group":"other"},group)):
+                    self.assertNotEqual(run(bad,selected),0);self.assertEqual(result.read_bytes(),before)
+
 if __name__=="__main__":unittest.main()

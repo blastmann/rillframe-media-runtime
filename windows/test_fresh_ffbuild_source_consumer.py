@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -75,7 +76,8 @@ def synthetic_group(group=s.BASE_GROUP):
     evidence={n:{"bytes":len(b),"sha256":c.sha(b)} for n,b in files.items()}
     base=profiles[:len(s.PROFILE)]
     png=profiles[-1] if group==s.LIBPNG_GROUP else s.LIBPNG_SPEC
-    with patch.object(s,"PROFILE",tuple(base)),patch.object(s,"LIBPNG_SPEC",png):
+    xz=profiles[-1] if group==s.XZ_GROUP else s.XZ_SPEC
+    with patch.object(s,"PROFILE",tuple(base)),patch.object(s,"LIBPNG_SPEC",png),patch.object(s,"XZ_SPEC",xz):
         files["receipt.json"]=s.manifest.canonical_json(s.make_receipt(ident,pin["manifest_sha256"],tracked,evidence,metadata,group=group))
     raw=zip_bytes(files);pin["digest"]=c.sha(raw)
     return ident,pin,profiles,files,data,raw,cwd
@@ -126,6 +128,29 @@ class Consumer(unittest.TestCase):
         self.assertEqual(s.source_group_from_env({"RILLFRAME_SOURCE_GROUP":s.LIBPNG_GROUP}),s.LIBPNG_GROUP)
         for bad in ("", "other", "base-libpng,extra"):
             with self.assertRaises(ValueError):s.source_group_from_env({"RILLFRAME_SOURCE_GROUP":bad})
+    def test_explicit_xz_group_actual_pins_cross_profile_refusal(self):
+        self.assertEqual(s.source_group_from_env({"RILLFRAME_SOURCE_GROUP":"base-xz"}),s.XZ_GROUP)
+        self.assertEqual(s.source_profile(s.XZ_GROUP)[0][-1],s.XZ_SPEC)
+        self.assertEqual(s.XZ_SPEC[3:5],("59fe283691c0d18793e3aad43cdf45ea700a3972","da12aa5e66365d669f31b9b545895733a6ee626d"))
+        self.assertEqual(s.XZ_COMPONENT["recipe_sha256"],c.sha((Path(__file__).parent/"xz_ffbuild_recipe.sh").read_bytes()))
+        ident,pin,profiles,files,data,raw,cwd=synthetic_group(s.XZ_GROUP)
+        receipt=c.load(files["receipt.json"])
+        self.assertEqual(receipt["source_group"],s.XZ_GROUP)
+        self.assertEqual(receipt["status"],"BASE_XZ_SOURCE_GROUP_STAGED_NOT_CONSUMED")
+        self.assertEqual(receipt["source_repository_count"],4)
+        self.assertFalse(receipt["build_performed"])
+        self.assertFalse(receipt["release_authorized"])
+        with patch.object(s,"PROFILE",tuple(profiles[:3])),patch.object(s,"XZ_SPEC",profiles[3]),tempfile.TemporaryDirectory() as d:
+            c.verify_group(files,ident,pin,cwd,time.monotonic()+10,group=s.XZ_GROUP)
+            for wrong in (s.BASE_GROUP,s.LIBPNG_GROUP):
+                with self.assertRaises(ValueError):c.verify_group(files,ident,pin,cwd,time.monotonic()+10,group=wrong)
+            changed=dict(files);forged=dict(receipt);forged["source_group"]=s.LIBPNG_GROUP
+            changed["receipt.json"]=s.manifest.canonical_json(forged)
+            with self.assertRaises(ValueError):c.verify_group(changed,ident,pin,cwd,time.monotonic()+10,group=s.XZ_GROUP)
+            changed=dict(files);forged=dict(receipt);forged["build_performed"]=True
+            changed["receipt.json"]=s.manifest.canonical_json(forged)
+            with self.assertRaises(ValueError):c.verify_group(changed,ident,pin,cwd,time.monotonic()+10,group=s.XZ_GROUP)
+
     def test_explicit_libpng_group_cannot_cross_accept_base_profile(self):
         import time
         ident,pin,profiles,files,data,raw,cwd=synthetic_group(s.LIBPNG_GROUP)

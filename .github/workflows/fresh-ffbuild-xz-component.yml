@@ -1,0 +1,87 @@
+# Optional fixed same-run component proof; no release trigger.
+name: Fresh Windows FFBuild XZ candidate
+on:
+  workflow_call:
+    inputs:
+      candidate_version:
+        required: true
+        type: string
+      source_artifact_id:
+        required: true
+        type: string
+      source_artifact_digest:
+        required: true
+        type: string
+      source_artifact_name:
+        required: true
+        type: string
+      source_manifest_sha256:
+        required: true
+        type: string
+      zlib_artifact_id:
+        required: true
+        type: string
+      zlib_artifact_digest:
+        required: true
+        type: string
+      iconv_artifact_id:
+        required: true
+        type: string
+      iconv_artifact_digest:
+        required: true
+        type: string
+    outputs:
+      candidate_artifact_id:
+        value: ${{ jobs.xz.outputs.artifact_id }}
+      candidate_artifact_digest:
+        value: ${{ jobs.xz.outputs.artifact_digest }}
+permissions:
+  contents: read
+  actions: read
+jobs:
+  xz:
+    if: github.repository == 'blastmann/rillframe-media-runtime' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feat/windows-link-evidence-20261226'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Offline fixed XZ/base-prefix fixtures
+        run: |
+          python3 -B -m unittest discover -s windows -p 'test_fresh_ffbuild_xz*.py'
+          python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_source_consumer.py
+          python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_iconv_component.py
+          python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_zlib_component.py
+          python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_prefix_bundle.py
+      - name: Authenticate both exact same-run raw prefixes and run only original isolated XZ recipe
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+          RILLFRAME_SOURCE_GROUP: base-xz
+          SOURCE_ARTIFACT_ID: ${{ inputs.source_artifact_id }}
+          SOURCE_ARTIFACT_DIGEST: ${{ inputs.source_artifact_digest }}
+          SOURCE_ARTIFACT_NAME: ${{ inputs.source_artifact_name }}
+          SOURCE_MANIFEST_SHA256: ${{ inputs.source_manifest_sha256 }}
+          ZLIB_ARTIFACT_ID: ${{ inputs.zlib_artifact_id }}
+          ZLIB_ARTIFACT_DIGEST: ${{ inputs.zlib_artifact_digest }}
+          ICONV_ARTIFACT_ID: ${{ inputs.iconv_artifact_id }}
+          ICONV_ARTIFACT_DIGEST: ${{ inputs.iconv_artifact_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" && -z $(git status --porcelain) ]]
+          python3 -B windows/fresh_ffbuild_xz_component.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: upload
+        with:
+          name: rillframe-media-windows-xz-candidate-${{ inputs.candidate_version }}-${{ github.sha }}
+          path: fresh-ffbuild-xz-component-out/
+          retention-days: 14
+          overwrite: false
+          if-no-files-found: error
+          compression-level: 0
