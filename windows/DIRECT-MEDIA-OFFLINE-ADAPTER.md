@@ -14,6 +14,21 @@ the observed actual original inputs, forward patch SHA-256 is
 original Vulkan patch SHA-256 remains
 `7598698c9b69d364464671e78f98d0cfbfd7aaac20da084ec67d729088485726`.
 
+The producer recipe is now independently re-pinned to tracked revision
+`2016db5553d3d244ebc3bfba0b1732a8b2d154eb` (5,543 bytes, SHA-256
+`b4e20d2fbc7b4fd16657f96310d70439aefcaaaa545c01f66052df5f5e770987`).
+The original metadata observation at `b670371cb88516420d54138609befb6737e7ac8b`
+remains historical evidence for input source pins; it is not reattributed to
+the current producer. The old 5,343-byte producer is not accepted. The derived
+current producer (9,700 bytes, SHA-256
+`364be8336510cc28e1e6f9e6f52377f54a4fd15a2b31d357dd35f868eb1457b6`)
+retains the newer post-test actual link-material inventory and fresh candidate
+manifest in their original order before final checksums. The forward patch
+hash is unchanged because the producer change is outside its edited hunks.
+Exact current producer and pinned upstream small inputs were read and
+verified; the three derived shells passed syntax-only `bash -n`. This is not
+re-execution of the historical materialization proof or a target build.
+
 The derived producer verifies exact original local Git HEAD/tree and tracked
 cleanliness instead of fetching; authentic mpv metadata keeps its exact source
 epoch. It retains original configure/build/link/strip checks, LGPL/nonfree/Vulkan
@@ -49,6 +64,15 @@ validate actual vendor graph with locked offline Cargo before invoking the
 adapter. MuJS raw archives and preverified patch should remain in fixed local
 cache; additional upstream build-time/generated assets and LFS pointer usage
 must be inventoried from actual selected features, never fetched in the guest.
+
+The existing retained driver is still limited to its prior proof workflow,
+opaque pinned image, masked prefix and bounded materialization-only guest.
+Its optional Cargo metadata probe pins `/usr/local/rustup/...`, whereas the
+current producer's actual link-evidence check requires `/opt/rustup/toolchains`.
+The future whole-graph target wrapper must bind the actual fresh image and
+its tool identities, use a private writable freshly built prefix (without
+reusing or exposing host mutable source), and preserve these actual
+post-build receipts. Do not dispatch the old proof driver as that target.
 
 A fixed verified OCI image manifest and config, read-only adapter bind, no
 network, no writable host bind, bounded guest scratch/output, controlled

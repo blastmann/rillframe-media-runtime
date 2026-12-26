@@ -144,6 +144,14 @@ mkdir out
 git -C subrandr diff -- xtask/src/build.rs > "$root/out/build/subrandr-offline.patch"
 ''')
     raw=replace_one(raw,b'cp build.sh .github/workflows/windows.yml windows/link_evidence.py windows/archive_evidence.py windows/candidate_manifest.py out/build/\n',b'cp build.sh .github/workflows/windows.yml windows/link_evidence.py windows/archive_evidence.py windows/candidate_manifest.py out/build/\ncp /stage/adapter/producer/build-offline.sh /stage/adapter/forward-offline.patch /stage/adapter/adapter-receipt.json out/build/\n')
+    # Newer producer candidates must preserve the post-test actual input
+    # inventory and candidate generation; unlike the earlier build recipe,
+    # do not derive a script that silently omits the former.  Pin the exact
+    # adjacent sequence before returning any executable bytes.
+    candidate_tail = (b'    cp "$root/windows/link_material_preservation.py" "$root/out/build/"\n'
+                      b'    python3 -B "$root/windows/link_material_preservation.py" "$root/out" "$root/review-evidence" "$PWD/build" "$FFBUILD_PREFIX"\n'
+                      b'    python3 -B "$root/windows/candidate_manifest.py" "$root/out" "$root/review-evidence"\n')
+    need(raw.count(candidate_tail)==1,"post-test candidate material receipt seam differs")
     # The still-unconnected future wrapper is responsible for enforcing the
     # candidate/link evidence upload policy. This script never invokes upload.
     return raw
