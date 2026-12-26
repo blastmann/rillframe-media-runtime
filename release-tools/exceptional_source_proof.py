@@ -195,7 +195,9 @@ def git_acquire(r, row, raw):
            "-c", "http.followRedirects=false", "-c", "fetch.fsckObjects=true",
            "-c", "transfer.fsckObjects=true", "-c", "fetch.unpackLimit=1"]
     r.run(git + ["init", "--bare", "."], cwd=checkout)
+    print(f"{name}: git fetch", flush=True)
     r.run(git + ["fetch", "--no-tags", "--no-recurse-submodules", "--depth=1", url, commit], cwd=checkout)
+    print(f"{name}: verify commit/tree and fsck", flush=True)
     require(r.run(git + ["rev-parse", "FETCH_HEAD^{commit}"], cwd=checkout).decode().strip() == commit,
             "git commit mismatch")
     require(r.run(git + ["rev-parse", commit + "^{tree}"], cwd=checkout).decode().strip() == tree,
@@ -211,6 +213,7 @@ def git_acquire(r, row, raw):
         if mode == "160000":
             require(kind == "commit" and len(oid) == 40, "invalid gitlink")
             gitlinks.append({"path": str(safe_path(path.decode("utf8"))), "commit": oid})
+    print(f"{name}: git archive", flush=True)
     r.run(git + ["archive", "--format=tar", commit], cwd=checkout, target=raw)
     ref = {"kind": "git_export_projection", "url": url, "commit": commit, "tree": tree,
             "missing_gitlinks": gitlinks, "export_attributes_may_omit_or_transform_files": True}
@@ -253,10 +256,10 @@ def main():
     require(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_OS") == "Linux"
             and os.environ.get("GITHUB_REPOSITORY") == "blastmann/rillframe-media-runtime"
             and os.environ.get("GITHUB_EVENT_NAME") == "push"
-            and os.environ.get("GITHUB_REF") == "refs/heads/proof/windows-media-source-acquisition-20261226",
+            and os.environ.get("GITHUB_REF") == "refs/heads/proof/windows-media-source-acquisition-20261226-git-only",
             "only exact hosted public proof branch")
-    for tool in ("git", "svn", "tar"):
-        require(shutil.which(tool) is not None, "required stock hosted tool missing")
+    for tool in ("git",):
+        require(shutil.which(tool) is not None, f"required stock hosted tool missing: {tool}")
     output = Path.cwd() / "exceptional-source-proof-out"
     require(not output.exists(), "proof output already exists")
     output.mkdir()
@@ -264,10 +267,11 @@ def main():
         with tempfile.TemporaryDirectory(prefix="exceptional-source-") as scratch:
             r = Runner(Path(scratch), output)
             records = []
-            for row in (*GIT, ("lame",)):
+            for row in GIT:
                 name = row[0]
                 raw = r.scratch / "source.tar"
-                ref = git_acquire(r, row, raw) if len(row) == 4 else svn_acquire(r, raw)
+                print(f"Acquiring exact public Git source: {name}", flush=True)
+                ref = git_acquire(r, row, raw)
                 inv = inspect_tar(raw, lambda: require(time.monotonic() < r.deadline, "source proof total time limit"))
                 target = output / (name + ".tar.gz")
                 gzip_bounded(raw, target, r.check)
@@ -276,18 +280,27 @@ def main():
                                 "raw_tar_sha256": sha_file(raw), "inventory": inv})
                 raw.unlink()
                 # Remove only this runner's exact ephemeral checkout and export.
-                for suffix in ((name, "lame-export") if name == "lame" else (name,)):
-                    shutil.rmtree(r.scratch / suffix)
+                shutil.rmtree(r.scratch / name)
                 r.check()
                 require(scratch_size(output) <= ARTIFACT_CAP, "total artifact size cap")
-            proof = {"schema": "exceptional-public-source-proof-v1", "records": records,
+            require([row["name"] for row in records] == [row[0] for row in GIT],
+                    "incomplete Git-only source projection")
+            proof = {"schema": "exceptional-public-git-only-source-proof-v2", "records": records,
+                     "scope": "three_git_repositories_only",
+                     "exceptional_repository_target_count": 4,
+                     "exceptional_repository_not_run_count": 1,
+                     "all_exceptional_source_projections_acquired": False,
+                     "not_run": [{"name": "lame", "kind": "svn", "url": SVN,
+                                  "revision": int(REV), "repository_uuid": SVN_UUID,
+                                  "status": "NOT_RUN",
+                                  "reason": "stock_hosted_subversion_not_available_no_install_authorized"}],
                      "historical_binary_correspondence_verified": False,
                      "transitive_source_completeness_verified": False,
                      "notice_completeness_verified": False, "relink_verified": False,
                      "release_authorized": False, "build_performed": False,
                      "upstream_source_executed": False, "proof_not_full_source_distribution": True,
                      "scratch_aggregate_limit": "sampled; per-file RLIMIT_FSIZE",
-                     "acquired_source_projection_count": 4}
+                     "acquired_source_projection_count": 3}
             (output / "receipt.json").write_text(json.dumps(proof, indent=2) + "\n", encoding="utf8")
             require(scratch_size(output) <= ARTIFACT_CAP, "total artifact size cap")
             r.check()

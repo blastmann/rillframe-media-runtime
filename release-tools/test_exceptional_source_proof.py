@@ -1,5 +1,6 @@
 import gzip
 import io
+import json
 import os
 from pathlib import Path
 import tarfile
@@ -18,6 +19,52 @@ class SourceProofTests(unittest.TestCase):
             self.assertRegex(commit, r"^[a-f0-9]{40}$")
             self.assertRegex(tree, r"^[a-f0-9]{40}$")
         self.assertEqual(p.REV, "7175")
+
+    def test_git_only_receipt_and_no_svn_attempt(self):
+        context = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "Linux",
+                   "GITHUB_REPOSITORY": "blastmann/rillframe-media-runtime",
+                   "GITHUB_EVENT_NAME": "push",
+                   "GITHUB_REF": "refs/heads/proof/windows-media-source-acquisition-20261226-git-only"}
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            def synthetic_git(runner, row, raw):
+                (runner.scratch / row[0]).mkdir()
+                self.fixture(runner.scratch, [("LICENSE", b"synthetic", "file")])
+                return {"commit": row[2], "tree": row[3]}
+            def tool(name):
+                self.assertEqual(name, "git")
+                return "synthetic-git"
+            with mock.patch.dict(os.environ, context, clear=True), \
+                    mock.patch.object(Path, "cwd", return_value=root), \
+                    mock.patch.object(p.shutil, "which", side_effect=tool), \
+                    mock.patch.object(p, "git_acquire", side_effect=synthetic_git) as git, \
+                    mock.patch.object(p, "svn_acquire") as svn:
+                p.main()
+                self.assertEqual(git.call_count, 3)
+                svn.assert_not_called()
+            output = root / "exceptional-source-proof-out"
+            receipt = json.loads((output / "receipt.json").read_text())
+            self.assertEqual(receipt["acquired_source_projection_count"], 3)
+            self.assertEqual(receipt["exceptional_repository_target_count"], 4)
+            self.assertFalse(receipt["all_exceptional_source_projections_acquired"])
+            self.assertFalse(receipt["historical_binary_correspondence_verified"])
+            self.assertFalse(receipt["release_authorized"])
+            self.assertEqual(receipt["not_run"][0]["name"], "lame")
+            self.assertEqual(receipt["not_run"][0]["status"], "NOT_RUN")
+            self.assertEqual(sorted(x.name for x in output.iterdir()),
+                             ["highway.tar.gz", "openssl.tar.gz", "receipt.json", "vulkan-headers.tar.gz"])
+
+    def test_missing_git_named_before_io(self):
+        context = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "Linux",
+                   "GITHUB_REPOSITORY": "blastmann/rillframe-media-runtime",
+                   "GITHUB_EVENT_NAME": "push",
+                   "GITHUB_REF": "refs/heads/proof/windows-media-source-acquisition-20261226-git-only"}
+        with mock.patch.dict(os.environ, context, clear=True), \
+                mock.patch.object(p.shutil, "which", return_value=None), \
+                mock.patch.object(Path, "cwd") as cwd:
+            with self.assertRaisesRegex(RuntimeError, "missing: git"):
+                p.main()
+            cwd.assert_not_called()
 
     def test_wrong_context_rejected_before_io(self):
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(Path, "cwd") as cwd:
