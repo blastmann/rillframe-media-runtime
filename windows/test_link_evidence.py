@@ -228,6 +228,21 @@ LOAD /opt/ffbuild/lib/liba.a
         self.assertNotIn("  pull_request:", workflow)
         self.assertLess(workflow.index("path: review-evidence/"), workflow.index("path: out/"))
 
+    def test_vulkan_compatibility_patch_preserves_extension_and_provenance(self):
+        repo = Path(__file__).parent.parent
+        recipe = (repo / "build.sh").read_text()
+        patchname = "windows/ffmpeg-vulkan-portability-subset.patch"
+        patch = (repo / patchname).read_text()
+        self.assertIn("-    { VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME,", patch)
+        self.assertIn('+    { "VK_KHR_portability_subset",', patch)
+        self.assertEqual(patch.count("FF_VK_EXT_PORTABILITY_SUBSET"), 2)
+        self.assertIn("6821e70fc6c4ed591f2772de32eb5f3796fe7dd7", recipe)
+        self.assertLess(recipe.index(f'git -C ffmpeg apply --check "$root/{patchname}"'),
+                        recipe.index(f'git -C ffmpeg apply "$root/{patchname}"'))
+        self.assertLess(recipe.index(f'cp "$root/{patchname}" "$root/out/build/"'),
+                        recipe.index("./ci/build-mingw64-full.sh"))
+        self.assertIn("grep -q '^#define CONFIG_VULKAN 1$' ffmpeg/config.h", recipe)
+
     def test_unresolved_input_not_closure(self):
         result = e.capture_inputs([("/unavailable/lib.a", "obj.o")],
                                   ["/other/missing.o"], self.root, self.root, "not-called")
