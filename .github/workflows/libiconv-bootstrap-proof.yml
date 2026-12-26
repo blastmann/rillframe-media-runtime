@@ -1,0 +1,30 @@
+name: Windows libiconv original offline autogen only
+on:
+  push:
+    branches: [proof/windows-media-libiconv-bootstrap-20261226]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  bootstrap:
+    if: github.repository == 'blastmann/rillframe-media-runtime' && github.event_name == 'push' && github.ref == 'refs/heads/proof/windows-media-libiconv-bootstrap-20261226'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test original generator and output gates
+        run: python3 -B -m unittest discover -s windows -p test_libiconv_bootstrap_proof.py
+      - name: Original autogen only in isolated guest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash windows/libiconv_bootstrap_proof.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: success()
+        with:
+          name: libiconv-original-autogen-proof-${{ github.sha }}
+          path: libiconv-bootstrap-proof-out/
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 0
