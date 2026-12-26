@@ -1,6 +1,9 @@
 """Small synthetic input/recipe instrumentation tests. Never run Ninja or a compiler."""
 import importlib.util
 import json
+import os
+import subprocess
+import textwrap
 import sys
 from pathlib import Path
 import tempfile
@@ -366,9 +369,44 @@ LOAD /opt/ffbuild/lib/liba.a
                         recipe.index("sha256sum -c SHA256SUMS"))
         workflow = (repo / ".github/workflows/windows.yml").read_text()
         self.assertIn("on:\n  workflow_dispatch:\n", workflow)
+        self.assertIn("\n  workflow_call:\n", workflow)
         self.assertNotIn("  push:", workflow)
         self.assertNotIn("  pull_request:", workflow)
         self.assertLess(workflow.index("path: review-evidence/"), workflow.index("path: out/"))
+
+    def test_full_candidate_windows_caller_and_dispatch_guard(self):
+        repo = Path(__file__).parent.parent
+        workflow = (repo / ".github/workflows/windows.yml").read_text()
+        caller = (repo / ".github/workflows/build-runtime-candidate.yml").read_text()
+        self.assertIn("uses: ./.github/workflows/windows.yml", caller)
+        self.assertIn("candidate_version: ${{ inputs.candidate_version }}", caller)
+        self.assertEqual(caller.count("publish_release: false"), 2)
+        self.assertNotIn("contents: write", caller)
+        self.assertNotIn("secrets: inherit", caller)
+        bash = Path("/bin/bash") if os.name == "posix" else Path("C:/Program Files/Git/bin/bash.exe")
+        if not bash.is_file(): self.skipTest("No fixed Bash for synthetic dispatch guard")
+        shell = textwrap.dedent(workflow.split("id: candidate", 1)[1].split("run: |\n", 1)[1].split("\n      - uses:", 1)[0])
+        output = self.root / "github-output"
+        env = {**os.environ, "PUBLISH": "false", "VERSION": "0.2.0", "GITHUB_SHA": "a"*40,
+               "GITHUB_WORKFLOW_REF": "blastmann/rillframe-media-runtime/.github/workflows/build-runtime-candidate.yml@refs/heads/main",
+               "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ATTEMPT": "1",
+               "GITHUB_OUTPUT": output.as_posix()}
+        def run(overrides, expected):
+            output.write_text("")
+            result = subprocess.run([str(bash), "-c", shell], env={**env, **overrides}, capture_output=True, timeout=10)
+            if expected is None:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(output.read_text(), "")
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+                self.assertEqual(output.read_text(), "runtime_name=" + expected + "\n")
+        run({}, "rillframe-media-windows-x64-candidate-0.2.0-" + "a"*40)
+        for overrides in ({"VERSION": ""}, {"PUBLISH": "true"}, {"GITHUB_RUN_ATTEMPT": "2"},
+                          {"GITHUB_REF": "refs/heads/other"}, {"GITHUB_EVENT_NAME": "push"},
+                          {"GITHUB_WORKFLOW_REF": "blastmann/rillframe-media-runtime/.github/workflows/other.yml@refs/heads/main"}):
+            run(overrides, None)
+        run({"VERSION": "", "GITHUB_WORKFLOW_REF": "blastmann/rillframe-media-runtime/.github/workflows/windows.yml@refs/heads/legacy"},
+            "rillframe-media-windows-x64-" + "a"*40)
 
     def test_vulkan_compatibility_patch_preserves_extension_and_provenance(self):
         repo = Path(__file__).parent.parent
