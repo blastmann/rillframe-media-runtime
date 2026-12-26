@@ -282,3 +282,47 @@ and rejects existing tags rather than overwriting assets. Use a new version
 for a new build. If a publish attempt leaves a tag or incomplete release,
 inspect it manually before retrying. Pin both the release version and the
 expected archive SHA256 in consuming builds; do not use a latest-release URL.
+
+## Standalone LLVM dlltool micro-proof (not a production switch)
+
+The existing pinned FFbuild image recipe installs `clang llvm lld`, but that
+is not proof a working llvm-dlltool executable is present. The separate one-off proof
+workflow `windows-dlltool-probe.yml` checks existing tools and package identity
+before compiling; it never installs tools or builds the media runtime. It keeps
+llvm-dlltool's invocation path (possible multicall symlink), records resolved
+byte SHA-256 and package version, and requires exact configured/GCC-selected
+GNU ld identity. A fixture-only wrapper records bounded actual Rust dlltool
+argv and verified tool digest, then execs the original invocation name with
+unchanged arguments. No production wrapper or flags are changed. A missing tool/version, unexpected stderr, different import bytes,
+missing symbols or nonworking Wine is a failed/blocked probe, never a pass.
+
+Rust supports [`-C dlltool`](https://doc.rust-lang.org/rustc/codegen-options/#dlltool).
+Its [archive implementation](https://github.com/rust-lang/rust/blob/master/compiler/rustc_codegen_ssa/src/back/archive.rs)
+explicitly warns that prior LLVM-generated import libraries could link with
+Binutils but crash during imported calls. LLVM's [supported dlltool options](https://github.com/llvm/llvm-project/blob/main/llvm/lib/ToolDrivers/llvm-dlltool/Options.td)
+include Rust's `-f`, `--temp-prefix` compatibility flags and no-leading-underscore.
+The [COFF import generator](https://github.com/llvm/llvm-project/blob/main/llvm/lib/Object/COFFImportFile.cpp)
+uses the DLL basename for descriptor symbols; the probe still requires actual
+byte equality and runtime success because same-DLL import sets may collide.
+
+The fixture checks two absolute output paths with identical DEF bytes, one
+custom DLL imported through **two disjoint DEF sets**, and two independent Rust
+rlibs and an aggregate staticlib importing that same DLL via actual x64
+`windows-link 0.1.1` declaration forms (`raw-dylib`, `+verbatim`, `extern "C"`,
+optional link-name alias). That pinned crate's lock SHA-256 is
+`76840935b766e1b0a05c0066835fb9ec80071d4c09a16f6bd5f7e655e3c14c38`.
+Both GNU and LLVM tool variants then use GNU GCC to link, inspect the PE import
+table for **both** functions under `fixture.dll`, inspect actual archive-member
+candidate counts/duplicates, and execute in Wine with distinct positive
+markers after checking the two return values. No production Rust flags or
+upstream source version changes. Passing this micro-proof is only a narrow
+signal; it does not establish full libsubrandr/media compatibility or approval
+for redistribution or a production toolchain substitution.
+
+This workflow uploads metadata only, no fixture executable/archives or runtime
+ZIP, and has no release job. An always-run metadata bound gate must succeed
+and report a nonempty existing directory before upload; absence skips and
+invalid/over-bound metadata is not uploaded. It runs on a push to the exact one-off public
+branch `proof/llvm-dlltool-micro-20261226` only, guarded by repository, ref and
+event, without changing the default branch. Pushing that branch triggers the
+probe; the patch proposal itself does not push or run it.
