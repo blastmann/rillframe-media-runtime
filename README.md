@@ -323,6 +323,21 @@ This workflow uploads metadata only, no fixture executable/archives or runtime
 ZIP, and has no release job. An always-run metadata bound gate must succeed
 and report a nonempty existing directory before upload; absence skips and
 invalid/over-bound metadata is not uploaded. It runs on a push to the exact one-off public
-branch `proof/llvm-dlltool-micro-20261226` only, guarded by repository, ref and
+branch `proof/llvm-dlltool-micro-20261226-v4` only, guarded by repository, ref and
 event, without changing the default branch. Pushing that branch triggers the
 probe; the patch proposal itself does not push or run it.
+
+Micro-proof run 51897321810 stopped before compiling because the configured
+and GCC-selected ld paths were different, despite matching exact executable
+bytes and version. The retained 1,394-byte evidence ZIP (artifact 17891538346,
+SHA-256 `53a8cbb9cc1b8042425ca8daca23b7543e68d20eba834ed09b5674e70b9f3f38`)
+records configured `/opt/ct-ng/bin/x86_64-w64-mingw32-ld` and selected
+`/opt/ct-ng/x86_64-w64-mingw32/bin/ld`, both SHA-256
+`8a75f08c92a27cbc94e921bced10274698342060550ba8d66d691d2870cd40f7`
+and exact GNU ld 2.47.20260726 version output. The v4 probe permits **only**
+that exact pinned byte-equivalent pair and retains separate path records; it
+does not claim the paths are the same file or allow generic different linkers.
+The previous probe established llvm-dlltool, rustc and Wine exist, but did not
+yet compile or execute the fixture. The actual selected Rust 1.100.1 source
+[archive implementation](https://github.com/rust-lang/rust/blob/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/compiler/rustc_codegen_ssa/src/back/archive.rs)
+confirms the exact x64 argument shape and historic LLVM-import runtime warning.

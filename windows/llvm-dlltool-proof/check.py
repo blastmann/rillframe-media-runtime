@@ -100,6 +100,34 @@ def evidence_bounds(path):
     return count>0
 
 
+EXPECTED_LD_CONFIGURED = "/opt/ct-ng/bin/x86_64-w64-mingw32-ld"
+EXPECTED_LD_GCC_SELECTED = "/opt/ct-ng/x86_64-w64-mingw32/bin/ld"
+EXPECTED_LD_SHA256 = "8a75f08c92a27cbc94e921bced10274698342060550ba8d66d691d2870cd40f7"
+EXPECTED_LD_VERSION = "GNU ld (crosstool-NG 1.29.0.36_fbb6372) 2.47.20260726"
+
+
+def observed_ld(path):
+    resolved=Path(path).resolve(strict=True)
+    return {"invocation":str(path),"resolved_path":str(resolved),
+            "sha256":archive_evidence.exact_digest(resolved),
+            "version":link_evidence.bounded_command([str(path),"--version"],timeout=15,limit=64*1024).decode()}
+
+
+def verify_ld_byte_equivalence(configured, selected):
+    # Exact observed pinned pair only; two different paths are not the same
+    # file identity. Identical pinned executable bytes/version are the proof.
+    for record,expected in ((configured,EXPECTED_LD_CONFIGURED),(selected,EXPECTED_LD_GCC_SELECTED)):
+        if (set(record)!={"invocation","resolved_path","sha256","version"}
+                or record["resolved_path"]!=expected or record["sha256"]!=EXPECTED_LD_SHA256
+                or not isinstance(record["version"],str) or not record["version"].splitlines()
+                or record["version"].splitlines()[0]!=EXPECTED_LD_VERSION):
+            raise ValueError("LD is not the exact observed pinned path/hash/version")
+    if configured["version"]!=selected["version"]:
+        raise ValueError("Configured and GCC-selected LD version outputs differ")
+    return {"configured":configured,"gcc_selected":selected,"byte_equivalent":True,
+            "same_resolved_path":False,"release_authorized":False}
+
+
 def main(argv):
     if len(argv)==3 and argv[1]=="imports":
         fixture_imports(link_evidence.read_bounded(Path(argv[2]), 16 * 1024**2).decode())
@@ -110,6 +138,8 @@ def main(argv):
         verify_argv(Path(argv[2]),argv[3],argv[4],argv[5],Path(argv[6]).resolve())
     elif len(argv)==3 and argv[1]=="bounds":
         print("true" if evidence_bounds(Path(argv[2])) else "false")
+    elif len(argv)==4 and argv[1]=="ld":
+        print(json.dumps(verify_ld_byte_equivalence(observed_ld(argv[2]),observed_ld(argv[3])),sort_keys=True))
     else:
         raise ValueError("Unexpected fixture checker arguments")
     return 0

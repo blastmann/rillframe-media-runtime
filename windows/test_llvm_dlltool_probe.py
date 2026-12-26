@@ -56,10 +56,23 @@ class ProbeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"file count exceeds bound"):
                 probe.evidence_bounds(root)
 
+    def test_ld_exact_pinned_pair_only(self):
+        configured={"invocation":probe.EXPECTED_LD_CONFIGURED,"resolved_path":probe.EXPECTED_LD_CONFIGURED,
+                    "sha256":probe.EXPECTED_LD_SHA256,"version":probe.EXPECTED_LD_VERSION+"\n"}
+        selected={"invocation":"/opt/ct-ng/lib/gcc/x86_64-w64-mingw32/16.2.0/../../../../x86_64-w64-mingw32/bin/ld",
+                  "resolved_path":probe.EXPECTED_LD_GCC_SELECTED,"sha256":probe.EXPECTED_LD_SHA256,"version":probe.EXPECTED_LD_VERSION+"\n"}
+        receipt=probe.verify_ld_byte_equivalence(configured,selected)
+        self.assertTrue(receipt["byte_equivalent"]);self.assertFalse(receipt["same_resolved_path"])
+        self.assertNotEqual(receipt["configured"]["resolved_path"],receipt["gcc_selected"]["resolved_path"])
+        for key,value in (("resolved_path","/other/ld"),("sha256","a"*64),("version","GNU ld other\n"),("version",probe.EXPECTED_LD_VERSION+"\ndifferent")):
+            with self.subTest(key=key,value=value),self.assertRaises(ValueError):
+                probe.verify_ld_byte_equivalence(configured,{**selected,key:value})
+        with self.assertRaises(ValueError):probe.verify_ld_byte_equivalence(selected,configured)
+
     def test_workflow_has_no_production_build_or_release(self):
         repo=Path(__file__).parent.parent
         workflow=(repo/".github/workflows/windows-dlltool-probe.yml").read_text()
-        self.assertIn("branches: [proof/llvm-dlltool-micro-20261226]",workflow)
+        self.assertIn("branches: [proof/llvm-dlltool-micro-20261226-v4]",workflow)
         self.assertIn("github.repository == 'blastmann/rillframe-media-runtime'",workflow)
         self.assertIn("github.event_name == 'push'",workflow)
         self.assertNotIn("workflow_dispatch:",workflow)

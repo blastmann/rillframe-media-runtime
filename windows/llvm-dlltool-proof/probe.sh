@@ -43,7 +43,8 @@ resolved=$(readlink -f "$llvm")
     sha256sum "$(readlink -f "$ld_path")" "$(readlink -f "$selected_ld")"
     "$ld_path" --version
     "$selected_ld" --version
-    [[ $(readlink -f "$ld_path") == "$(readlink -f "$selected_ld")" ]] || block 'configured and GCC-selected ld identities differ'
+    python3 -B "$src/check.py" ld "$ld_path" "$selected_ld" > "$out/ld-equivalence.json" \
+        || block 'configured and selected ld not the exact pinned byte-equivalent pair'
 } > "$out/tools.txt"
 if command -v dpkg-query >/dev/null; then
     owner=$(dpkg-query -S "$resolved") || block 'LLVM executable version cannot be attributed'
