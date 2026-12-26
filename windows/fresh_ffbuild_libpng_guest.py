@@ -91,7 +91,7 @@ def dependency_identity(d,p,digest,stage_digest,stage_revision):
     need(type(d) is dict and set(d)==fields and d["actual_link_closure_verified"] is False,"exact dependency intake fields")
     i=p["identity"];prefix.identity(i)
     need(sha(canonical(p))==digest and i["stage_manifest_sha256"]==stage_digest and i["producer_revision"]==stage_revision,"dependency prefix identity")
-    need(d["schema"]=="fresh-libpng-zlib-dependency-intake-v1" and d["source_group"]==stage.LIBPNG_GROUP and
+    need(d["schema"]=="fresh-libpng-zlib-dependency-intake-v1" and d["source_group"] in (stage.LIBPNG_GROUP,stage.FOUNDATION_GROUP) and
          d["same_run_dependency_intake_verified"] is True and d["actual_libpng_mount_verified"] is False and
          d["libpng_build_performed"] is False and d["release_authorized"] is False and
          d["source_artifact_id"]==i["source_artifact_id"] and d["source_artifact_sha256"]==i["source_artifact_sha256"] and

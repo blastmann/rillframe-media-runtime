@@ -343,9 +343,9 @@ def log_record(r,path):
 def run():
     phase("guest_preflight")
     verify_boundary()
-    need(len(sys.argv) in (2,3) and re.fullmatch("[0-9a-f]{64}",sys.argv[1]) and (len(sys.argv)==2 or sys.argv[2] in ("capture-prefix","capture-prefix-base-xz")),"exact expected manifest digest required")
+    need(len(sys.argv) in (2,3) and re.fullmatch("[0-9a-f]{64}",sys.argv[1]) and (len(sys.argv)==2 or sys.argv[2] in ("capture-prefix","capture-prefix-base-xz","capture-prefix-foundation")),"exact expected manifest digest required")
     capture_prefix=len(sys.argv)==3
-    group=stage.XZ_GROUP if capture_prefix and sys.argv[2]=="capture-prefix-base-xz" else stage.BASE_GROUP
+    group={"capture-prefix-base-xz":stage.XZ_GROUP,"capture-prefix-foundation":stage.FOUNDATION_GROUP}.get(sys.argv[2],stage.BASE_GROUP) if capture_prefix else stage.BASE_GROUP
     manifest_sha=sys.argv[1];ev=Path("/evidence");st=Path("/stage");runner=Path("/runner")
     if capture_prefix:
         import fresh_ffbuild_prefix_bundle as prefix

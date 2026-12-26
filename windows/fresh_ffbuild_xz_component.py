@@ -62,6 +62,18 @@ def validate_guest(files,ident,source_pin,dep,pm,witness,m,runner):
     need(r["files"]=={n:material(b) for n,b in files.items() if n!="component-guest.json"},"XZ material set")
     return r,pm2
 
+def candidate_receipt(ident,source_pin,zpin,ipin,dep,tools,declared,pm2,r):
+    final={"schema":"fresh-ffbuild-xz-component-candidate-v1",**ident,"component":"xz","source_group":dep["source_group"],
+           "artifact_name":"rillframe-media-windows-xz-candidate-"+ident["candidate_version"]+"-"+ident["producer_revision"],
+           "status":"XZ_RAW_DEVELOPMENT_PREFIX_BUILT_NOT_TARGET_LINKED_OR_RELEASED",
+           "source_artifact_id":source_pin["id"],"source_artifact_sha256":source_pin["digest"],"stage_manifest_sha256":source_pin["manifest_sha256"],
+           "zlib_artifact_id":zpin["id"],"zlib_artifact_sha256":zpin["digest"],"iconv_artifact_id":ipin["id"],"iconv_artifact_sha256":ipin["digest"],
+           "image_manifest":host.IMAGE.split("@",1)[1],"image_config":host.CONFIG,"runner_files":tools,
+           "files":{n:material(b) for n,b in declared.items()},"development_prefix_manifest":pm2,"raw_archive":r["raw_archive"],
+           "source_zip_bytes_verified":True,"same_run_base_prefix_verified":True,"readonly_guest_mount_verified":True,"full_runtime_built":False,
+           **{k:True for k in guest.TRUE},**{k:False for k in guest.NEGATIVE}}
+    return final
+
 def build(work,cwd,ident,source_pin,zpin,ipin,source,dep,pm,witness):
     stage=work/"stage";manifest=work/"staged.json";prefix_root=work/"base-prefix"
     before=prefix.verify_materialized_base(prefix_root,pm);pd=sha(canonical(pm))
@@ -108,15 +120,7 @@ def build(work,cwd,ident,source_pin,zpin,ipin,source,dep,pm,witness):
     r,pm2=validate_guest(files,ident,source_pin,dep,pm,before,m,runner)
     declared={**files,"source-intake.json":canonical(source),"dependency-intake.json":canonical(dep),"prefix-manifest.json":canonical(pm),
               "container-boundary.json":canonical(container),"oci-manifest.json":oci,"stage-post-verify.json":after,"prefix-post-verify.json":canonical(before)}
-    final={"schema":"fresh-ffbuild-xz-component-candidate-v1",**ident,"component":"xz","source_group":dependency.GROUP,
-           "artifact_name":"rillframe-media-windows-xz-candidate-"+ident["candidate_version"]+"-"+ident["producer_revision"],
-           "status":"XZ_RAW_DEVELOPMENT_PREFIX_BUILT_NOT_TARGET_LINKED_OR_RELEASED",
-           "source_artifact_id":source_pin["id"],"source_artifact_sha256":source_pin["digest"],"stage_manifest_sha256":source_pin["manifest_sha256"],
-           "zlib_artifact_id":zpin["id"],"zlib_artifact_sha256":zpin["digest"],"iconv_artifact_id":ipin["id"],"iconv_artifact_sha256":ipin["digest"],
-           "image_manifest":host.IMAGE.split("@",1)[1],"image_config":host.CONFIG,"runner_files":tools,
-           "files":{n:material(b) for n,b in declared.items()},"development_prefix_manifest":pm2,"raw_archive":r["raw_archive"],
-           "source_zip_bytes_verified":True,"same_run_base_prefix_verified":True,"readonly_guest_mount_verified":True,"full_runtime_built":False,
-           **{k:True for k in guest.TRUE},**{k:False for k in guest.NEGATIVE}}
+    final=candidate_receipt(ident,source_pin,zpin,ipin,dep,tools,declared,pm2,r)
     declared["receipt.json"]=canonical(final);need(sum(map(len,declared.values()))<=35*1024**2,"XZ artifact bound")
     out=cwd/OUT;out.mkdir(exist_ok=False)
     for n,b in declared.items():
@@ -130,12 +134,13 @@ def main():
     tmp=Path(os.environ["RUNNER_TEMP"]);intake.stage.no_symlink_chain(tmp);need(shutil.disk_usage(tmp).free>=13*1024**3,"initial disk floor")
     with tempfile.TemporaryDirectory(prefix="fresh-xz-component-",dir=tmp) as d:
         work=Path(d);cwd=Path.cwd()
-        source=intake.prepare_group(raw,ident,sp,cwd,work,group=dependency.GROUP)
+        group=intake.stage.source_group_from_env(os.environ)
+        source=intake.prepare_group(raw,ident,sp,cwd,work,group=group)
         zipped=intake.unzip(raw,sp);del raw
         tr=zipped["full-git-trees.json"];metadata=intake.load(zipped["libiconv-commit-metadata.json"]);del zipped
         m=intake.stage.manifest.parse_manifest((work/"staged.json").read_bytes(),sp["manifest_sha256"])
         witness=canonical(intake.stage.manifest.verify(str(work/"stage"),str(work/"staged.json"),sp["manifest_sha256"]))
-        pm,dep=dependency.prepare(zraw,iraw,ident,sp,zp,ip,source,witness,m,tr,metadata,work/"stage",cwd,work/"base-prefix");del zraw,iraw
+        pm,dep=dependency.prepare(zraw,iraw,ident,sp,zp,ip,source,witness,m,tr,metadata,work/"stage",cwd,work/"base-prefix",group=group);del zraw,iraw
         final=build(work,cwd,ident,sp,zp,ip,source,dep,pm,witness)
         print(canonical({"artifact_name":final["artifact_name"],"status":final["status"],"release_authorized":False}).decode().strip())
 if __name__=="__main__":
