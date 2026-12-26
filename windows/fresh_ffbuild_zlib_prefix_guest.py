@@ -17,7 +17,7 @@ REASONS={"unexpected or missing exact prefix paths":"profile_paths_mismatch","un
          "prefix file mode/type/size":"install_file_mode_or_type","raw archive digest differs from accepted component observation":"raw_archive_mismatch",
          "unexpected pkg-config prefix":"pkgconfig_prefix","pkg-config path outside prefix":"pkgconfig_prefix",
          "unreviewed pkg-config compiler/link token":"pkgconfig_token","unknown or duplicate pkg-config variable":"pkgconfig_variable",
-         "unknown or duplicate pkg-config field":"pkgconfig_field","prefix mask changed during original recipe":"prefix_mask_changed",
+         "unknown or duplicate pkg-config field":"pkgconfig_field","pinned zlib pkg-config template mismatch":"pkgconfig_zlib_template","prefix mask changed during original recipe":"prefix_mask_changed",
          "readonly prefix mount required":"prefix_not_readonly","nonempty leaf prefix mask":"prefix_not_empty",
          "unexpected nested prefix mount":"prefix_nested_mount","exact prefix mount required":"prefix_mount_missing"}
 IO={getattr(errno,n):"io_"+n.lower() for n in ("ENOENT","ENOSPC","EACCES","EPERM","EIO","EROFS","EFBIG") if hasattr(errno,n)}
