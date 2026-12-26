@@ -54,6 +54,58 @@ BLOB_CAP = 60_000
 META_CAP = 8 * 1024**2
 HEX = re.compile(rb"[0-9a-f]{40}")
 
+# Fixed diagnostics only. No URLs, command output, paths or exception text
+# enter Actions logs. A network retry is a new request to the same pinned
+# endpoint, not an alternate source or a reuse of prior artifact data.
+PHASE="identity"
+SOURCE_ROLE=None
+RETRY_COUNT=0
+TRANSIENT_HTTP=(502,503,504)
+class TransientGitFetch(ValueError): pass
+class TransientHead(ValueError): pass
+
+def phase(value):
+    global PHASE
+    PHASE=value
+
+def diagnostic_reason(exc):
+    if isinstance(exc,TransientGitFetch):return "git_transient_exhausted"
+    if isinstance(exc,TransientHead):return "head_http_transient_exhausted"
+    if type(exc) is ValueError:
+        known={"original canonical relocation mismatch":"original_identity",
+               "canonical service mismatch":"canonical_identity",
+               "unapproved redirect":"redirect_refused",
+               "exact commit mismatch":"commit_mismatch","exact tree mismatch":"tree_mismatch",
+               "independent canonical root mismatch":"root_tree_mismatch",
+               "bounded command failed":"command_failed","command deadline":"command_deadline",
+               "command output cap":"command_output_cap","proof deadline":"proof_deadline",
+               "sampled scratch cap":"scratch_cap","exact recipe changed":"recipe_mismatch"}
+        return known.get(exc.args[0] if len(exc.args)==1 and type(exc.args[0]) is str else None,"validation_refused")
+    if isinstance(exc,(TimeoutError,ConnectionResetError)):return "network_timeout_or_reset"
+    if isinstance(exc,urllib.error.URLError):return "network_refused"
+    if isinstance(exc,OSError):return "io_refused"
+    return "other_refused"
+
+def git_transient(stderr, url):
+    # Single exact Git C-locale fatal message for this fixed direct HTTPS
+    # endpoint only. Do not retry mixed errors, fsck/pin failures, redirects,
+    # authentication, rate limits, TLS certificate failures or generic RPC.
+    if type(stderr) is not bytes or not 0<len(stderr)<=4096:return False
+    prefix=b"fatal: unable to access '"+url.encode("ascii")
+    for suffix in (b"': ",b"/': "):
+        if stderr.startswith(prefix+suffix):
+            rest=stderr[len(prefix+suffix):]
+            return rest in tuple(b"The requested URL returned error: "+str(x).encode()+b"\n" for x in TRANSIENT_HTTP) + (
+                b"Recv failure: Connection reset by peer\n",b"Connection timed out\n")
+    return False
+
+def retry_pause(check):
+    global RETRY_COUNT
+    check()
+    RETRY_COUNT+=1
+    time.sleep(2)
+    check()
+
 def need(ok, msg):
     if not ok:
         raise ValueError(msg)
@@ -87,7 +139,7 @@ class Runner:
     def check(self):
         need(time.monotonic()<self.deadline, "proof deadline")
         need(size(self.scratch)+size(self.output)<=SCRATCH_CAP, "sampled scratch cap")
-    def run(self, argv, cwd, *, stdin=None, target=None, cap=META_CAP):
+    def run(self, argv, cwd, *, stdin=None, target=None, cap=META_CAP, fetch_url=None):
         self.check()
         log=self.scratch/"cmd.stdout"; err=self.scratch/"cmd.stderr"; out=target or log
         if stdin is not None:
@@ -100,7 +152,11 @@ class Runner:
                     need(time.monotonic()<until,"command deadline")
                     need(out.stat().st_size<=cap and err.stat().st_size<=1024**2,"command output cap")
                     self.check();time.sleep(.25)
-                need(p.returncode==0 and out.stat().st_size<=cap and err.stat().st_size<=1024**2,"bounded command failed")
+                need(out.stat().st_size<=cap and err.stat().st_size<=1024**2,"command output cap")
+                if (p.returncode==128 and fetch_url is not None and err.stat().st_size<=4096
+                        and git_transient(err.read_bytes(),fetch_url)):
+                    raise TransientGitFetch("transient exact Git transport")
+                need(p.returncode==0,"bounded command failed")
                 self.check()
             finally:
                 try: os.killpg(p.pid,signal.SIGKILL)
@@ -121,11 +177,28 @@ def head(url):
     except urllib.error.HTTPError as e:
         with e: return e.code,e.headers
 
-def canonical_identity(original, canonical):
+def checked_head(url, check):
+    for attempt in range(2):
+        check()
+        try:
+            status,h=head(url)
+        except (TimeoutError,ConnectionResetError,urllib.error.URLError) as exc:
+            transient=isinstance(exc,(TimeoutError,ConnectionResetError)) or (
+                isinstance(exc,urllib.error.URLError) and isinstance(exc.reason,(TimeoutError,ConnectionResetError)))
+            if not transient or attempt:raise
+        else:
+            if status not in TRANSIENT_HTTP:return status,h
+            if attempt:raise TransientHead("transient exact HEAD status exhausted")
+        retry_pause(check)
+    raise AssertionError("unreachable HEAD retry")
+
+def canonical_identity(original, canonical, check=lambda:None):
     suffix="/info/refs?service=git-upload-pack"
-    status,h=head(original+suffix)
+    phase("canonical_original")
+    status,h=checked_head(original+suffix,check)
     need(status==302 and h.get("Location")==canonical+suffix,"original canonical relocation mismatch")
-    status,h=head(canonical+suffix)
+    phase("canonical_destination")
+    status,h=checked_head(canonical+suffix,check)
     need(status==200 and h.get("Content-Type")=="application/x-git-upload-pack-advertisement","canonical service mismatch")
     return {"original":original,"canonical":canonical,"original_head_status":302,"canonical_head_status":200,"redirects_followed":False}
 
@@ -279,19 +352,41 @@ GIT=["git","-c","credential.helper=","-c","core.hooksPath=/dev/null","-c","proto
      "-c","protocol.https.allow=always","-c","http.followRedirects=false","-c","fetch.fsckObjects=true",
      "-c","transfer.fsckObjects=true","-c","fetch.unpackLimit=1"]
 
+def fresh_fetch(r,name,canonical,commit):
+    for attempt in range(2):
+        # Never reuse a half-fetched repository. Both are owned by the same
+        # TemporaryDirectory and count against the existing scratch cap.
+        repo=r.scratch/(name if not attempt else name+"-retry")
+        phase("git_init")
+        repo.mkdir()
+        r.run(GIT+["init","--bare","."],repo)
+        phase("git_fetch")
+        try:
+            r.run(GIT+["fetch","--no-tags","--no-recurse-submodules","--depth=1",canonical,commit],repo,fetch_url=canonical)
+        except TransientGitFetch:
+            if attempt:raise
+            retry_pause(r.check)
+            continue
+        return repo
+    raise AssertionError("unreachable Git retry")
+
 def prepare(r, spec):
+    global SOURCE_ROLE
     name,original,canonical,commit,tree,dest=spec
+    SOURCE_ROLE=name
     if original==canonical:
         # Git will refuse redirects and authenticate the exact commit/tree.
         identity={"original":original,"canonical":canonical,"direct_https_fetch":True,"redirects_followed":False}
     else:
-        identity=canonical_identity(original,canonical)
-    repo=r.scratch/name;repo.mkdir()
-    r.run(GIT+["init","--bare","."],repo)
-    r.run(GIT+["fetch","--no-tags","--no-recurse-submodules","--depth=1",canonical,commit],repo)
+        identity=canonical_identity(original,canonical,r.check)
+    repo=fresh_fetch(r,name,canonical,commit)
+    phase("verify_commit")
     need(r.run(GIT+["rev-parse","FETCH_HEAD^{commit}"],repo).strip().decode()==commit,"exact commit mismatch")
+    phase("verify_tree")
     need(r.run(GIT+["rev-parse",commit+"^{tree}"],repo).strip().decode()==tree,"exact tree mismatch")
+    phase("git_fsck")
     r.run(GIT+["fsck","--strict","--no-reflogs",commit],repo)
+    phase("git_inventory")
     rows=parse_tree(r.run(GIT+["ls-tree","-rz","--full-tree",tree],repo),dest)
     need(tree_hash(rows)==tree,"independent canonical root mismatch")
     ids=list(dict.fromkeys(oid for _,_,oid in rows));query=r.scratch/"oids"
@@ -371,11 +466,14 @@ def verify_tar(stream,raw_manifest,manifest_sha,*,deadline=None,cap=RAW_CAP):
 
 def source_group(tmp,output,cwd,identity):
     import fresh_libiconv_index as iconv_index
+    global SOURCE_ROLE
+    phase("producer_identity")
     r=Runner(tmp,output);stage=r.scratch/"stage";stage.mkdir();stage.chmod(0o755)
     commit=identity["producer_revision"]
     need(r.run(GIT+["rev-parse","HEAD"],cwd).strip().decode()==commit,"producer revision mismatch")
     need(not r.run(GIT+["status","--porcelain","--untracked-files=no"],cwd),"tracked producer files changed")
     for role in ("sources","recipes","tools"):(stage/role).mkdir()
+    phase("recipe_pins")
     for component,local in zip(COMPONENTS,FIXED_COMPONENT_FILES,strict=True):
         recipe=cwd/"windows"/local
         need(recipe.is_file() and not recipe.is_symlink() and sha_file(recipe)==component["recipe_sha256"],"exact recipe changed")
@@ -383,6 +481,8 @@ def source_group(tmp,output,cwd,identity):
     for name in ("fresh_ffbuild_source_stage.py","staged_source_manifest.py","fresh_libiconv_index.py"):
         shutil.copyfile(cwd/"windows"/name,stage/"tools"/name)
     prep=[prepare(r,spec) for spec in PROFILE]
+    SOURCE_ROLE=None
+    phase("aggregate_preflight")
     nested_preflight(prep[1][2],"gnulib")
     need(sum(len(item[2]) for item in prep)<=BLOB_CAP,"aggregate rows")
     total=sum(sum(item[3][oid] for _,_,oid in item[2]) for item in prep)
@@ -390,6 +490,8 @@ def source_group(tmp,output,cwd,identity):
     receipts=[];commit_metadata=None
     for spec,(repo,reference,rows,sizes) in zip(PROFILE,prep,strict=True):
         name,original,canonical,ref,tree,dest=spec
+        SOURCE_ROLE=name
+        phase("materialize")
         query=r.scratch/"oids";query.write_bytes(("\n".join(oid for _,_,oid in rows)+"\n").encode())
         spool=r.scratch/"batch";payload=sum(sizes[oid] for _,_,oid in rows)
         cap=payload+128*len(rows);need(cap<=FILE_CAP,"batch spool bound")
@@ -406,6 +508,8 @@ def source_group(tmp,output,cwd,identity):
         shutil.rmtree(repo);r.check()
         receipts.append({"name":name,"reference":reference,"commit":ref,"tree":tree,"destination":dest,
                          "tracked_blob_count":len(rows),"tracked_bytes":payload,"files":files})
+    SOURCE_ROLE=None
+    phase("manifest_capture")
     raw=manifest.capture(str(stage),commit,deadline=r.deadline);need(len(raw)<=32*1024**2,"staged manifest bound")
     mf=output/"staged.json";mf.write_bytes(raw);digest=hashlib.sha256(raw).hexdigest()
     files=manifest.canonical_json({"schema":"fresh-ffbuild-full-git-trees-v1","repositories":receipts})
@@ -413,15 +517,18 @@ def source_group(tmp,output,cwd,identity):
     (output/"full-git-trees.json").write_bytes(files)
     # Only verified stage bytes; never include Git repos, mutable output,
     # arbitrary source archives, credentials or prebuilt toolchain files.
+    phase("archive_create")
     target=output/"staged-tree.tar.gz";raw_tar=r.scratch/"stage.tar"
     r.run(["tar","--format=ustar","-cf","-","-C",str(r.scratch),"stage"],r.scratch,target=raw_tar,cap=RAW_CAP)
     r.run(["gzip","-n","-c",str(raw_tar)],r.scratch,target=target,cap=ART_CAP);raw_tar.unlink()
     # Independently compare the compressed artifact actually produced against
     # the validated manifest. No extraction or hidden PAX/GNU entries.
+    phase("archive_verify")
     with target.open("rb") as archive:
         with gzip.GzipFile(fileobj=archive,mode="rb") as stream:
             tar_verification=verify_tar(stream,raw,digest,deadline=r.deadline)
     (output/"archive-verification.json").write_bytes(manifest.canonical_json(tar_verification))
+    phase("stage_reverify")
     verify=manifest.verify(str(stage),str(mf),digest)
     (output/"stage-verification.json").write_bytes(manifest.canonical_json(verify))
     evidence={f.name:{"sha256":sha_file(f),"bytes":f.stat().st_size} for f in sorted(output.iterdir())}
@@ -484,4 +591,10 @@ def main():
 
 if __name__=="__main__":
     try:main()
-    except Exception:raise SystemExit("fresh_source_stage_refused")
+    except Exception as exc:
+        import sys
+        print(json.dumps({"schema":"fresh-source-stage-failure-v1","status":"FAILED_NO_ACCEPTANCE",
+                          "phase":PHASE,"source_role":SOURCE_ROLE,"reason":diagnostic_reason(exc),
+                          "network_retry_count":RETRY_COUNT,"source_stage_accepted":False,
+                          "release_authorized":False},sort_keys=True),file=sys.stderr,flush=True)
+        raise SystemExit("fresh_source_stage_refused")

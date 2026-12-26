@@ -75,6 +75,41 @@ class FullStageTests(unittest.TestCase):
             (root/"alias").symlink_to(dest,target_is_directory=True)
             with self.assertRaises(ValueError):p.materialize_stream(stream(rows,data),rows,{oid(v):len(v) for v in data.values()},root/"alias"/"nested")
             self.assertFalse((dest/"nested").exists())
+    def test_network_retry_exact_allowlist(self):
+        url=p.PROFILE[1][2]
+        good=(f"fatal: unable to access '{url}/': The requested URL returned error: 503\n").encode()
+        self.assertTrue(p.git_transient(good,url))
+        for raw in (good+ b"error: fsck failed\n",good.replace(b"503",b"429"),good.replace(b"503",b"404"),
+                    good.replace(url.encode(),b"https://mirror.invalid"),b"fatal: object corrupt\n",good+b"x"):
+            self.assertFalse(p.git_transient(raw,url))
+        with mock.patch.object(p,"head",side_effect=[(503,{}),(200,{})]) as h, mock.patch.object(p,"retry_pause"):
+            self.assertEqual(p.checked_head(url,lambda:None),(200,{}))
+            self.assertEqual(h.call_count,2)
+        for code in (401,403,404,429,302):
+            with mock.patch.object(p,"head",return_value=(code,{})) as h, mock.patch.object(p,"retry_pause") as retry:
+                self.assertEqual(p.checked_head(url,lambda:None),(code,{}));self.assertEqual(h.call_count,1);retry.assert_not_called()
+        with mock.patch.object(p,"head",side_effect=[TimeoutError(),(200,{})]) as h, mock.patch.object(p,"retry_pause"):
+            self.assertEqual(p.checked_head(url,lambda:None),(200,{}));self.assertEqual(h.call_count,2)
+        with mock.patch.object(p,"head",return_value=(503,{})) as h, mock.patch.object(p,"retry_pause"):
+            with self.assertRaises(p.TransientHead):p.checked_head(url,lambda:None)
+            self.assertEqual(h.call_count,2)
+    def test_fresh_fetch_repo_on_transient_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            r=mock.Mock();r.scratch=Path(d)
+            r.run.side_effect=[None,p.TransientGitFetch(),None,None]
+            with mock.patch.object(p,"retry_pause"):
+                self.assertEqual(p.fresh_fetch(r,"zlib",p.PROFILE[0][2],p.PROFILE[0][3]),Path(d)/"zlib-retry")
+            self.assertTrue((Path(d)/"zlib").is_dir())
+            self.assertEqual(r.run.call_count,4)
+        with tempfile.TemporaryDirectory() as d:
+            r=mock.Mock();r.scratch=Path(d);r.run.side_effect=[None,ValueError("exact commit mismatch")]
+            with self.assertRaises(ValueError),mock.patch.object(p,"retry_pause") as delay:
+                p.fresh_fetch(r,"zlib",p.PROFILE[0][2],p.PROFILE[0][3])
+            delay.assert_not_called();self.assertEqual(r.run.call_count,2)
+    def test_diagnostic_reason_never_contains_error_text(self):
+        self.assertEqual(p.diagnostic_reason(ValueError("https://secret.invalid/token")),"validation_refused")
+        self.assertEqual(p.diagnostic_reason(ValueError("exact tree mismatch")),"tree_mismatch")
+
     def test_exact_branch_and_canonical_identity(self):
         with mock.patch.dict(os.environ,{"GITHUB_REF":"refs/heads/main"},clear=True),mock.patch.object(Path,"cwd") as cwd:
             with self.assertRaises(ValueError):p.main()
