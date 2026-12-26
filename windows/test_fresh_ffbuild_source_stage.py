@@ -220,6 +220,17 @@ class FullStageTests(unittest.TestCase):
             self.assertTrue(original.startswith("https://"));self.assertTrue(canonical.startswith("https://"))
             self.assertRegex(commit,r"^[0-9a-f]{40}$");self.assertRegex(tree,r"^[0-9a-f]{40}$")
         self.assertEqual(p.PROFILE[0][1],p.PROFILE[0][2])
+    def test_leaf_a_exact_pins_and_no_profile_overlap(self):
+        sources,components,recipes=p.source_profile(p.LEAF_A_GROUP)
+        self.assertEqual(sources[:3],p.PROFILE)
+        self.assertEqual(components[:2],p.COMPONENTS)
+        self.assertEqual(recipes[:2],p.FIXED_COMPONENT_FILES)
+        self.assertEqual([x[0] for x in sources[3:]],["brotli","zstd","fribidi","libunibreak"])
+        self.assertEqual([x["planned_output_names"] for x in components[2:]],[["libbrotlicommon.a","libbrotlidec.a","libbrotlienc.a"],["libzstd.a"],["libfribidi.a"],["libunibreak.a"]])
+        self.assertFalse(set(sources[3:]) & set(p.LEAF_B_SPECS))
+        for row,n in zip(components[2:],recipes[2:],strict=True):
+            self.assertEqual(p.sha_file(Path(__file__).resolve().parent/n),row["recipe_sha256"])
+
     def test_leaf_b_exact_pins_and_unchanged_legacy_profiles(self):
         sources,components,recipes=p.source_profile(p.LEAF_B_GROUP)
         self.assertEqual(sources[:3],p.PROFILE)
@@ -243,7 +254,7 @@ class WorkflowReceiptGate(unittest.TestCase):
         workflow=(Path(__file__).resolve().parent.parent/".github/workflows/fresh-ffbuild-source-stage.yml").read_text(encoding="utf8")
         start=workflow.index("          python3 -B - <<'PY'\n")+len("          python3 -B - <<'PY'\n")
         end=workflow.index("          PY\n",start);code=textwrap.dedent(workflow[start:end])
-        cases={"base":"INITIAL_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-libpng":"BASE_LIBPNG_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-xz":"BASE_XZ_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-leaf-b":"BASE_LEAF_B_SOURCE_GROUP_STAGED_NOT_CONSUMED","foundation-v1":"FOUNDATION_SOURCE_GROUP_STAGED_NOT_CONSUMED"}
+        cases={"base":"INITIAL_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-libpng":"BASE_LIBPNG_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-xz":"BASE_XZ_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-leaf-b":"BASE_LEAF_B_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-leaf-a":"BASE_LEAF_A_SOURCE_GROUP_STAGED_NOT_CONSUMED","foundation-v1":"FOUNDATION_SOURCE_GROUP_STAGED_NOT_CONSUMED"}
         for group,status in cases.items():
             with tempfile.TemporaryDirectory() as td:
                 root=Path(td);out=root/"fresh-ffbuild-source-stage-out";out.mkdir();receipt=out/"receipt.json"

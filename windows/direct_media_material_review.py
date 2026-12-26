@@ -20,6 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 
 import direct_media_profile as profile
 import fresh_ffbuild_source_stage as stage
@@ -101,7 +102,8 @@ def download(url, destination, cap, digest, check, *, exact_size=None):
         except urllib.error.HTTPError as e:
             with e:
                 target=e.headers.get("Location","")
-                need(hop==0 and e.code in (301,302,303,307,308) and allowed_redirect(url,target),"direct material HTTP refusal")
+                need(e.code in (301,302,303,307,308),"direct material HTTP status")
+                need(hop==0 and allowed_redirect(url,target),"direct material redirect refused")
                 endpoint=target
             continue
         break
@@ -109,7 +111,10 @@ def download(url, destination, cap, digest, check, *, exact_size=None):
     with response:
         need(response.status==200 and response.geturl()==endpoint and response.headers.get("Content-Encoding","identity")=="identity","direct material response")
         length=response.headers.get("Content-Length")
-        if length is not None:need(re.fullmatch(r"[0-9]{1,12}",length) and 0<int(length)<=cap and (exact_size is None or int(length)==exact_size),"direct material content length")
+        if length is not None:
+            need(re.fullmatch(r"[0-9]{1,12}",length) and int(length)>0,"direct material content length")
+            need(int(length)<=cap,"direct material content length cap")
+            need(exact_size is None or int(length)==exact_size,"direct material content length differs")
         h=hashlib.sha256();used=0
         stage.no_symlink_chain(destination.parent)
         with destination.open("xb") as f:
@@ -118,7 +123,8 @@ def download(url, destination, cap, digest, check, *, exact_size=None):
                 if not data:break
                 used+=len(data);need(used<=cap,"direct download byte cap")
                 f.write(data);h.update(data)
-        need(used>0 and (length is None or used==int(length)) and (exact_size is None or used==exact_size) and h.hexdigest()==digest,"direct material digest or size differs")
+        need(used>0 and (length is None or used==int(length)) and (exact_size is None or used==exact_size),"direct material received size differs")
+        need(h.hexdigest()==digest,"direct material digest differs")
     check();return used
 
 
@@ -158,7 +164,8 @@ def tar_inventory(path, prefix, raw_cap, check=lambda:None, *, expected_git_comm
         def read(n,exact=True):
             nonlocal used
             check();need(0<=n<=MIB,"tar read bound");b=stream.read(n);used+=len(b)
-            need(used<=raw_cap and (not exact or len(b)==n),"tar expanded bound or truncation")
+            need(used<=raw_cap,"tar expanded cap")
+            need(not exact or len(b)==n,"tar truncated")
             return b
         while True:
             header=read(512)
@@ -167,7 +174,8 @@ def tar_inventory(path, prefix, raw_cap, check=lambda:None, *, expected_git_comm
                 tail=read(MAX_TAR_PADDING+1,False);need(len(tail)<=MAX_TAR_PADDING and not any(tail) and read(1,False)==b"","tar trailing data")
                 break
             magic=header[257:265]
-            need(magic in (b"ustar\0"+b"00",b"ustar  \0") and header[156:157] in (b"0",b"\0",b"5",b"L",b"g"),"unsupported tar header or entry")
+            need(magic in (b"ustar\0"+b"00",b"ustar  \0"),"unsupported tar header")
+            need(header[156:157] in (b"0",b"\0",b"5",b"L",b"g"),"unsupported tar entry")
             # No hidden suffix after NUL in raw path fields. GNU prefix area
             # is not a path; TarInfo handles its established fixed header.
             fields=[header[:100]]+([header[345:500]] if magic==b"ustar\0"+b"00" else [])
@@ -189,7 +197,10 @@ def tar_inventory(path, prefix, raw_cap, check=lambda:None, *, expected_git_comm
                     need(expected_git_comment=="observe" or comment==expected_git_comment,"Git archive comment differs")
                 continue
             kind="directory" if i.isdir() else "file"
-            need((i.isdir() or i.isfile()) and not i.mode&0o7000 and type(i.size) is int and 0<=i.size<=raw_cap-used and (kind=="file" or i.size==0),"tar member size or mode")
+            need(i.isdir() or i.isfile(),"tar member type")
+            need(not i.mode&0o7000,"tar member mode")
+            need(type(i.size) is int and 0<=i.size and (kind=="file" or i.size==0),"tar member size")
+            need(i.size<=raw_cap-used,"tar member expanded cap")
             if pending is not None:
                 need(magic==b"ustar  \0" and header[:100]==pending[:100],"GNU long name header differs")
                 logical=pending.decode("utf-8","strict");pending=None
@@ -284,19 +295,131 @@ def wraps_partition(runner,cwd,revision):
     return {"partition":profile.ARCHIVE_PARTITION,"assets":rows,**rehash_stage(root,revision,runner)}
 
 
+VENDOR_PHASES=("partition_setup","checkout_preflight","checkout_postflight","scratch_cleanup","lock_plan","stage_setup","download","archive_inventory","aggregate_bounds","archive_rehash","stage_rehash")
+# Existing fixed refusal sites only; exception messages are never logged.
+VENDOR_REASONS={
+    "producer checkout differs":"checkout_identity",
+    "producer checkout changed":"checkout_identity",
+    "same-run lock unavailable":"lock_missing",
+    "download bounds":"download_budget",
+    "direct material HTTP status":"http_status_refused",
+    "direct material redirect refused":"redirect_refused",
+    "direct material redirect bound":"redirect_refused",
+    "direct material response":"http_response_refused",
+    "direct material content length":"http_length_invalid",
+    "direct material content length cap":"compressed_cap",
+    "direct material content length differs":"compressed_size_mismatch",
+    "direct download byte cap":"compressed_cap",
+    "direct material received size differs":"compressed_size_mismatch",
+    "direct material digest differs":"checksum_mismatch",
+    "archive path spelling":"archive_path",
+    "archive file trailing slash":"archive_path",
+    "archive root differs":"archive_root",
+    "archive path alias":"archive_alias",
+    "archive file ancestor":"archive_collision",
+    "archive duplicate member":"archive_collision",
+    "archive member has children":"archive_collision",
+    "archive entry count":"archive_entry_cap",
+    "Unsafe relative staged path":"archive_path",
+    "Unsafe relative path component or VCS metadata":"archive_path",
+    "Unknown role or path depth":"archive_path",
+    "tar read bound":"archive_read_bound",
+    "tar expanded cap":"expanded_cap",
+    "tar truncated":"archive_truncated",
+    "tar termination":"archive_termination",
+    "tar trailing data":"archive_trailing_data",
+    "unsupported tar header":"archive_header",
+    "unsupported tar entry":"archive_entry_type",
+    "invalid tar header":"archive_header",
+    "tar embedded alias":"archive_alias",
+    "tar link target unexpected":"archive_link",
+    "tar extension bound":"archive_extension_bound",
+    "tar extension padding":"archive_padding",
+    "invalid GNU long name":"archive_longname",
+    "GNU long name header differs":"archive_longname",
+    "unsupported PAX global metadata":"archive_pax",
+    "Git archive comment differs":"archive_git_comment",
+    "tar member type":"archive_entry_type",
+    "tar member mode":"archive_mode",
+    "tar member size":"archive_size",
+    "tar member expanded cap":"expanded_cap",
+    "tar member padding":"archive_padding",
+    "empty source archive":"archive_empty",
+    "ordinary bounded material":"physical_file_refused",
+    "material file identity":"physical_identity_mismatch",
+    "material changed":"physical_identity_mismatch",
+    "crate changed after inspection":"checksum_rehash_mismatch",
+    "direct material stage changed":"stage_identity_mismatch",
+    "vendor aggregate cap":"vendor_aggregate_cap",
+    "vendor archive count":"vendor_package_count",
+    "direct material deadline":"deadline",
+    "proof deadline":"deadline",
+    "sampled scratch cap":"scratch_cap",
+    "symlink or nondirectory ancestor":"physical_ancestor_refused",
+    "absolute owned path required":"physical_ancestor_refused",
+    "direct small material identity differs":"lock_or_recipe_identity",
+    "subrandr lock package count differs":"lock_package_count",
+    "subrandr lock schema differs":"lock_schema",
+    "subrandr package identity differs":"lock_package_identity",
+    "duplicate subrandr package identity":"lock_package_identity",
+    "workspace package checksum unexpected":"lock_checksum_shape",
+    "unapproved Cargo source or checksum":"lock_source_or_checksum",
+    "subrandr exact source counts differ":"lock_source_count",
+}
+
+
+def vendor_reason(exc):
+    if isinstance(exc,(TimeoutError,)):return "network_or_io_timeout"
+    if isinstance(exc,urllib.error.HTTPError):return "http_status_refused"
+    if isinstance(exc,(urllib.error.URLError,ConnectionError)):return "network_refused"
+    if isinstance(exc,(gzip.BadGzipFile,zlib.error)):return "archive_compression"
+    if isinstance(exc,EOFError):return "archive_truncated"
+    if isinstance(exc,UnicodeError):return "archive_text_encoding"
+    if isinstance(exc,ValueError) and len(exc.args)==1 and type(exc.args[0]) is str:
+        return VENDOR_REASONS.get(exc.args[0],"validation_refused")
+    if isinstance(exc,OSError):return "physical_io_refused"
+    return "other_refused"
+
+
+def vendor_failure_record(phase,ordinal,package,completed,compressed,expanded,entries,exc):
+    # Package identities originate only in the digest-verified Cargo.lock plan.
+    # Reject malformed diagnostic values rather than echo external data.
+    public=None
+    if type(ordinal) is int and 1<=ordinal<=255 and type(package) is dict:
+        name=package.get("name");version=package.get("version");digest=package.get("sha256")
+        if type(name) is str and profile.CRATE_NAME.fullmatch(name) and type(version) is str and profile.CRATE_VERSION.fullmatch(version) and len(version)<=128 and type(digest) is str and profile.SHA256.fullmatch(digest):
+            public={"ordinal":ordinal,"name":name,"version":version,"sha256":digest}
+    if phase not in VENDOR_PHASES:phase="unknown"
+    safe=lambda v:v if type(v) is int and 0<=v<2**63 else None
+    return {"schema":"direct-media-vendor-refusal-v1","partition":profile.VENDOR_PARTITION,"phase":phase,
+            "package":public,"reason":vendor_reason(exc),"completed_crates":safe(completed),
+            "compressed_bytes":safe(compressed),"expanded_bytes":safe(expanded),"entry_count":safe(entries)}
+
+
+class VendorRefused(ValueError):
+    def __init__(self,record):
+        super().__init__("direct material vendor refused")
+        self.record=record
+
+
 def vendor_partition(runner,cwd,revision,lock):
-    plan=profile.material_plan(lock);root=setup_stage(runner,cwd);write_new(root/"recipes"/"Cargo.lock",lock)
-    vendor=next(p for p in plan["partitions"] if p["name"]==profile.VENDOR_PARTITION);rows=[];compressed=expanded=entries=0
-    for p in vendor["crates"]:
-        name=p["name"]+"-"+p["version"];dest=root/"sources"/(name+".crate")
-        cap=min(profile.VENDOR_MEMBER_CAP,profile.VENDOR_COMPRESSED_CAP-compressed)
-        used=download(p["url"],dest,cap,p["sha256"],runner.check);compressed+=used
-        inv=tar_inventory(dest,name,profile.VENDOR_UNPACKED_CAP-expanded,lambda:deadline_check(runner));expanded+=inv["expanded_bytes"];entries+=inv["entry_count"]
-        need(compressed<=profile.VENDOR_COMPRESSED_CAP and expanded<=profile.VENDOR_UNPACKED_CAP and entries<=MAX_VENDOR_ENTRIES,"vendor aggregate cap")
-        need(sha(read_exact_owned(dest,cap))==p["sha256"],"crate changed after inspection")
-        rows.append({"name":p["name"],"version":p["version"],"sha256":p["sha256"],"bytes":used,**inv})
-    need(len(rows)==255,"vendor archive count")
-    return {"partition":profile.VENDOR_PARTITION,"crate_count":len(rows),"compressed_bytes":compressed,"expanded_bytes":expanded,"entry_count_observed":entries,"crate_inventory_sha256":sha(canonical(rows)),"archive_bytes_verified":True,"vendor_extracted_or_cargo_validated":False,**rehash_stage(root,revision,runner)}
+    phase="lock_plan";ordinal=None;p=None;rows=[];compressed=expanded=entries=0
+    try:
+        plan=profile.material_plan(lock)
+        phase="stage_setup";root=setup_stage(runner,cwd);write_new(root/"recipes"/"Cargo.lock",lock)
+        vendor=next(p for p in plan["partitions"] if p["name"]==profile.VENDOR_PARTITION)
+        for ordinal,p in enumerate(vendor["crates"],1):
+            phase="download";name=p["name"]+"-"+p["version"];dest=root/"sources"/(name+".crate")
+            cap=min(profile.VENDOR_MEMBER_CAP,profile.VENDOR_COMPRESSED_CAP-compressed)
+            used=download(p["url"],dest,cap,p["sha256"],runner.check);compressed+=used
+            phase="archive_inventory";inv=tar_inventory(dest,name,profile.VENDOR_UNPACKED_CAP-expanded,lambda:deadline_check(runner));expanded+=inv["expanded_bytes"];entries+=inv["entry_count"]
+            phase="aggregate_bounds";need(compressed<=profile.VENDOR_COMPRESSED_CAP and expanded<=profile.VENDOR_UNPACKED_CAP and entries<=MAX_VENDOR_ENTRIES,"vendor aggregate cap")
+            phase="archive_rehash";need(sha(read_exact_owned(dest,cap))==p["sha256"],"crate changed after inspection")
+            rows.append({"name":p["name"],"version":p["version"],"sha256":p["sha256"],"bytes":used,**inv})
+        phase="stage_rehash";ordinal=None;p=None;need(len(rows)==255,"vendor archive count")
+        return {"partition":profile.VENDOR_PARTITION,"crate_count":len(rows),"compressed_bytes":compressed,"expanded_bytes":expanded,"entry_count_observed":entries,"crate_inventory_sha256":sha(canonical(rows)),"archive_bytes_verified":True,"vendor_extracted_or_cargo_validated":False,**rehash_stage(root,revision,runner)}
+    except Exception as exc:
+        raise VendorRefused(vendor_failure_record(phase,ordinal,p,len(rows),compressed,expanded,entries,exc)) from None
 
 
 def run_review(cwd,temp,ident):
@@ -304,17 +427,30 @@ def run_review(cwd,temp,ident):
     output=temp/"rillframe-direct-media-material-review";need(not output.exists() and not output.is_symlink(),"review output already exists");output.mkdir()
     results=[];lock=None
     for name in profile.PARTITIONS:
-        with tempfile.TemporaryDirectory(prefix="rillframe-direct-material-",dir=temp) as d:
-            runner=stage.Runner(Path(d),output)
-            need(runner.run(stage.GIT+["rev-parse","HEAD"],cwd).strip().decode()==ident["revision"] and not runner.run(stage.GIT+["status","--porcelain","--untracked-files=no"],cwd),"producer checkout differs")
-            if name in tuple(x[0] for x in profile.GIT_PARTITIONS):
-                result,candidate_lock=git_partition(name,runner,cwd,ident["revision"])
-                if candidate_lock is not None:need(lock is None,"duplicate lock");lock=candidate_lock
-            elif name==profile.ARCHIVE_PARTITION:result=wraps_partition(runner,cwd,ident["revision"])
-            else:
-                need(lock is not None,"same-run lock unavailable");result=vendor_partition(runner,cwd,ident["revision"],lock)
-            need(runner.run(stage.GIT+["rev-parse","HEAD"],cwd).strip().decode()==ident["revision"] and not runner.run(stage.GIT+["status","--porcelain","--untracked-files=no"],cwd),"producer checkout changed")
-            results.append(result)
+        vendor_phase="partition_setup";result=None
+        try:
+            with tempfile.TemporaryDirectory(prefix="rillframe-direct-material-",dir=temp) as d:
+                runner=stage.Runner(Path(d),output)
+                vendor_phase="checkout_preflight"
+                need(runner.run(stage.GIT+["rev-parse","HEAD"],cwd).strip().decode()==ident["revision"] and not runner.run(stage.GIT+["status","--porcelain","--untracked-files=no"],cwd),"producer checkout differs")
+                if name in tuple(x[0] for x in profile.GIT_PARTITIONS):
+                    result,candidate_lock=git_partition(name,runner,cwd,ident["revision"])
+                    if candidate_lock is not None:need(lock is None,"duplicate lock");lock=candidate_lock
+                elif name==profile.ARCHIVE_PARTITION:result=wraps_partition(runner,cwd,ident["revision"])
+                else:
+                    vendor_phase="lock_plan"
+                    need(lock is not None,"same-run lock unavailable");result=vendor_partition(runner,cwd,ident["revision"],lock)
+                vendor_phase="checkout_postflight"
+                need(runner.run(stage.GIT+["rev-parse","HEAD"],cwd).strip().decode()==ident["revision"] and not runner.run(stage.GIT+["status","--porcelain","--untracked-files=no"],cwd),"producer checkout changed")
+                results.append(result)
+                vendor_phase="scratch_cleanup"
+        except VendorRefused:
+            raise
+        except Exception as exc:
+            if name==profile.VENDOR_PARTITION:
+                progress=result if type(result) is dict else {}
+                raise VendorRefused(vendor_failure_record(vendor_phase,None,None,progress.get("crate_count",0),progress.get("compressed_bytes",0),progress.get("expanded_bytes",0),progress.get("entry_count_observed",0),exc)) from None
+            raise
         print("direct material partition verified: "+name,flush=True)
     need(tuple(x["partition"] for x in results)==profile.PARTITIONS and lock is not None,"direct partition set")
     receipt={"schema":"direct-media-material-review-v1",**ident,"profile":profile.PROFILE,"plan_sha256":sha(profile.canonical_plan(lock)),"partitions":results,
@@ -330,4 +466,7 @@ def main():
 
 if __name__=="__main__":
     try:main()
+    except VendorRefused as exc:
+        print(canonical(exc.record).decode("ascii").strip(),flush=True)
+        raise SystemExit("direct_material_review_refused")
     except Exception:raise SystemExit("direct_material_review_refused")

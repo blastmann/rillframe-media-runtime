@@ -32,6 +32,12 @@ PROFILES={
     "ogg":({"include/ogg/ogg.h","include/ogg/os_types.h","include/ogg/config_types.h","lib/libogg.a","lib/pkgconfig/ogg.pc"},set(),{"lib/libogg.a"}),
     "gmp":({"include/gmp.h","lib/libgmp.a","lib/pkgconfig/gmp.pc"},set(),{"lib/libgmp.a"}),
     "libsamplerate":({"include/samplerate.h","lib/libsamplerate.a","lib/pkgconfig/samplerate.pc"},set(),{"lib/libsamplerate.a"}),
+    # Exact original pinned install declarations, not observed target builds.
+    "brotli":({"include/brotli/"+n+".h" for n in ("decode","encode","port","shared_dictionary","types")}|{"lib/libbrotli"+n+".a" for n in ("common","dec","enc")}|{"lib/pkgconfig/libbrotli"+n+".pc" for n in ("common","dec","enc")},set(),{"lib/libbrotli"+n+".a" for n in ("common","dec","enc")}),
+    "zstd":({"include/"+n+".h" for n in ("zstd","zdict","zstd_errors")}|{"lib/libzstd.a","lib/pkgconfig/libzstd.pc"},set(),{"lib/libzstd.a"}),
+    "fribidi":({"include/fribidi/fribidi"+n+".h" for n in ("","-arabic","-begindecls","-bidi","-bidi-types","-bidi-types-list","-char-sets","-char-sets-list","-common","-deprecated","-enddecls","-flags","-joining","-joining-types","-joining-types-list","-mirroring","-brackets","-shape","-types","-unicode","-config","-unicode-version")}|{"lib/libfribidi.a","lib/pkgconfig/fribidi.pc"},set(),{"lib/libfribidi.a"}),
+    "libunibreak":({"include/"+n+".h" for n in ("unibreakbase","unibreakdef","linebreak","graphemebreak","wordbreak")}|{"lib/libunibreak.a","lib/pkgconfig/libunibreak.pc"},set(),{"lib/libunibreak.a"}),
+
 }
 MAX_FILES=256
 MAX_FILE=8*1024**2
@@ -81,7 +87,7 @@ ZLIB_PC_FIELDS={"Name":"zlib","Description":"zlib compression library","Version"
 ZLIB_PC_RESOLVED={"prefix":"/opt/ffbuild","exec_prefix":"/opt/ffbuild","libdir":"/opt/ffbuild/lib",
                   "sharedlibdir":"/opt/ffbuild/lib","includedir":"/opt/ffbuild/include"}
 
-def pc_metadata(raw,*,component=None):
+def pc_metadata(raw,*,component=None,pc_path=None):
     """Metadata-only strict prefix profile. No shell, tool or link execution."""
     need(0<len(raw)<=64*1024 and bytes([0]) not in raw,"pkg-config bound")
     text=raw.decode("utf-8","strict")
@@ -90,6 +96,7 @@ def pc_metadata(raw,*,component=None):
     variables={};fields={};valid_vars={"prefix","exec_prefix","libdir","sharedlibdir","includedir"}
     valid_fields={"Name","Description","Version","URL","Requires","Requires.private","Conflicts","Libs","Libs.private","Cflags"}
     if component=="zlib":valid_fields=set(ZLIB_PC_FIELDS)
+    if component=="zstd":valid_fields.add("License")
     if component=="xz":valid_fields={"Name","Description","License","URL","Version","Cflags","Cflags.private","Libs","Libs.private"}
     for line in text.splitlines():
         line=line.strip()
@@ -149,6 +156,43 @@ def pc_metadata(raw,*,component=None):
         else:
             need(fields==expected,"pinned leaf pkg-config template mismatch")
         need(resolved=={"prefix":"/opt/ffbuild","exec_prefix":"/opt/ffbuild","libdir":"/opt/ffbuild/lib","includedir":"/opt/ffbuild/include"},"leaf prefix variables")
+    if component in ("brotli","zstd","fribidi","libunibreak"):
+        # Pinned source metadata: Brotli templates b4861c23/419a608c/effa6ce7,
+        # version.h 0d6fcc50; zstd template 2220a579 and lib/zstd.h 786b7e73;
+        # FriBidi meson.build 022e9b07 and lib/meson.build 7f15e4dc;
+        # libunibreak template 0681532b, configure.ac 99f1c3ce.
+        base={"prefix":"/opt/ffbuild","libdir":"/opt/ffbuild/lib","includedir":"/opt/ffbuild/include"}
+        need(resolved==base or resolved=={**base,"exec_prefix":"/opt/ffbuild"},"leaf A prefix variables")
+        if component=="brotli":
+            n=fields.get("Name")
+            desc={"libbrotlicommon":"Brotli common dictionary library","libbrotlidec":"Brotli decoder library","libbrotlienc":"Brotli encoder library"}
+            need(n in desc and (pc_path is None or pc_path=="lib/pkgconfig/"+n+".pc"),"pinned Brotli metadata identity")
+            expected={"Name":n,"URL":"https://github.com/google/brotli","Description":desc[n],"Version":"1.2.0","Cflags":"-I"+chr(36)+"{includedir}"}
+            libs="-L"+chr(36)+"{libdir} -l"+n.removeprefix("lib")
+            if n=="libbrotlicommon":
+                need(fields.get("Libs") in (libs,libs+" -lm"),"pinned Brotli common libraries")
+                expected["Libs"]=fields["Libs"]
+            else:
+                expected.update({"Libs":libs,"Requires.private":"libbrotlicommon >= 1.2.0"})
+            need(fields==expected and "exec_prefix" in resolved,"pinned Brotli metadata")
+        elif component=="zstd":
+            expected={"Name":"zstd","Description":"fast lossless compression algorithm library","URL":"https://facebook.github.io/zstd/","Version":"1.6.0","License":"BSD-3-Clause OR GPL-2.0-only"}
+            libs="-L"+chr(36)+"{libdir} -lzstd";cflags="-I"+chr(36)+"{includedir}"
+            # CMake template emits selected threading substitution, never unknown flags.
+            need(fields.get("Libs")==libs and fields.get("Cflags")==cflags,"pinned zstd public flags")
+            private=fields.get("Libs.private");need(private in ("","-pthread","-lpthread","-lwinpthread"),"unreviewed zstd private flags")
+            expected.update({"Libs":fields["Libs"],"Cflags":fields["Cflags"],"Libs.private":private})
+            need(fields==expected and "exec_prefix" in resolved,"pinned zstd metadata")
+        elif component=="fribidi":
+            expected={"Name":"GNU FriBidi","Description":"Unicode Bidirectional Algorithm Library","Version":"1.0.18","Libs":"-L"+chr(36)+"{libdir} -lfribidi"}
+            # Original recipe inserts the first static define; Meson may already
+            # have emitted the identical define in its static target metadata.
+            inc="-I"+chr(36)+"{includedir}/fribidi";flag="-DFRIBIDI_LIB_STATIC"
+            need(fields.get("Cflags") in (flag+" "+inc,flag+" "+inc+" "+flag,flag+" "+flag+" "+inc),"pinned FriBidi static flags")
+            expected["Cflags"]=fields["Cflags"];need(fields==expected,"pinned FriBidi metadata")
+        else:
+            expected={"Name":"libunibreak","Description":"Library to implement Unicode algorithms for line and word breaking","Version":"8.0.1","Libs":"-L"+chr(36)+"{libdir} -lunibreak","Cflags":"-I"+chr(36)+"{includedir}"}
+            need(fields==expected and "exec_prefix" in resolved,"pinned libunibreak metadata")
     for k in ("Libs","Libs.private","Cflags","Cflags.private"):
         for token in fields.get(k,"").split():
             if token.startswith(("-I","-L")):expand(token[2:])
@@ -167,7 +211,7 @@ def manifest(component,ident,files,raw_archive_digests,excluded):
         if n in archives:
             need(raw_archive_digests[n]==sha(b),"raw archive digest differs from accepted component observation")
             archive_compare.parse_archive(b,raw_archive_digests[n])
-        elif n.endswith(".pc"):pc_metadata(b,component=component)
+        elif n.endswith(".pc"):pc_metadata(b,component=component,pc_path=n)
         else:need(n.endswith(".h") and bytes([0]) not in b,"prefix header payload")
         total+=len(b);need(total<=MAX_PAYLOAD,"prefix payload cap");rows[n]=record(b)
     return {"schema":"fresh-ffbuild-development-prefix-v1","component":component,"identity":ident,"archive_role":"raw_install",
@@ -257,6 +301,11 @@ def capture(prefix,component):
             q=base/n;need(stat.S_ISDIR(q.lstat().st_mode) and not q.is_symlink(),"install directory link")
         for n in files:
             p=base/n;rel=path_name(p.relative_to(prefix).as_posix());s=p.lstat()
+            # Exact legacy install-exec-hook alias from pinned src/Makefile.am
+            # ec403beb. Validate but never follow/copy it or any other link.
+            if component=="libunibreak" and rel=="lib/liblinebreak.a":
+                need(stat.S_ISLNK(s.st_mode) and os.readlink(p)=="libunibreak.a","unreviewed libunibreak alias")
+                excluded+=1;continue
             need(stat.S_ISREG(s.st_mode) and s.st_nlink==1,"unexpected linked/special install object")
             if rel in required|optional:
                 b=read_regular(p);data[rel]=b;total+=len(b);need(total<=MAX_PAYLOAD,"prefix capture payload cap")

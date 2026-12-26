@@ -1,0 +1,102 @@
+# Disconnected optional grouped proof. No direct dispatch, release, or publish.
+name: Fresh Windows FFBuild leaf-A candidates
+on:
+  workflow_call:
+    inputs:
+      enabled:
+        type: boolean
+        default: false
+      candidate_version:
+        type: string
+        required: true
+      source_artifact_id:
+        type: string
+        required: true
+      source_artifact_digest:
+        type: string
+        required: true
+      source_artifact_name:
+        type: string
+        required: true
+      source_manifest_sha256:
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  leaf:
+    if: inputs.enabled && github.repository == 'blastmann/rillframe-media-runtime' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feat/windows-link-evidence-20261226' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        component: [brotli, zstd, fribidi, libunibreak]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fixed leaf-A synthetic boundary fixtures (no build)
+        run: |
+          python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_leaf_a.py
+          python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_source_consumer.py
+          python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_prefix_bundle.py
+          python3 -B -m unittest discover -s windows -p test_fresh_ffbuild_iconv_component.py
+      - name: Build one exact isolated leaf candidate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+          RILLFRAME_SOURCE_GROUP: base-leaf-a
+          SOURCE_ARTIFACT_ID: ${{ inputs.source_artifact_id }}
+          SOURCE_ARTIFACT_DIGEST: ${{ inputs.source_artifact_digest }}
+          SOURCE_ARTIFACT_NAME: ${{ inputs.source_artifact_name }}
+          SOURCE_MANIFEST_SHA256: ${{ inputs.source_manifest_sha256 }}
+          LEAF_COMPONENT: ${{ matrix.component }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" && -z $(git status --porcelain) ]]
+          python3 -B windows/fresh_ffbuild_leaf_a_component.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rillframe-media-windows-leaf-a-${{ matrix.component }}-candidate-${{ inputs.candidate_version }}-${{ github.sha }}
+          path: fresh-ffbuild-leaf-a-component-out/
+          retention-days: 14
+          overwrite: false
+          if-no-files-found: error
+          compression-level: 0
+  aggregate:
+    needs: leaf
+    if: inputs.enabled && github.repository == 'blastmann/rillframe-media-runtime' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feat/windows-link-evidence-20261226' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify exactly four distinct same-run candidates
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+          RILLFRAME_SOURCE_GROUP: base-leaf-a
+          SOURCE_ARTIFACT_ID: ${{ inputs.source_artifact_id }}
+          SOURCE_ARTIFACT_DIGEST: ${{ inputs.source_artifact_digest }}
+          SOURCE_ARTIFACT_NAME: ${{ inputs.source_artifact_name }}
+          SOURCE_MANIFEST_SHA256: ${{ inputs.source_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" && -z $(git status --porcelain) ]]
+          python3 -B windows/fresh_ffbuild_leaf_a_aggregate.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rillframe-media-windows-leaf-a-aggregate-${{ inputs.candidate_version }}-${{ github.sha }}
+          path: fresh-ffbuild-leaf-a-aggregate-out/
+          retention-days: 14
+          overwrite: false
+          if-no-files-found: error
+          compression-level: 0
