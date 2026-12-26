@@ -136,8 +136,17 @@ def log_record(r,path):
 def run():
     phase("guest_preflight")
     verify_boundary()
-    need(len(sys.argv)==2 and re.fullmatch("[0-9a-f]{64}",sys.argv[1]),"exact expected manifest digest required")
+    need(len(sys.argv) in (2,3) and re.fullmatch("[0-9a-f]{64}",sys.argv[1]) and (len(sys.argv)==2 or sys.argv[2]=="capture-prefix"),"exact expected manifest digest required")
+    capture_prefix=len(sys.argv)==3
     manifest_sha=sys.argv[1];ev=Path("/evidence");st=Path("/stage");runner=Path("/runner")
+    if capture_prefix:
+        import fresh_ffbuild_prefix_bundle as prefix
+        import fresh_ffbuild_zlib_prefix_guest as mask
+        ident=mask.load_identity(read(ev/"prefix-identity.json",64*1024),manifest_sha)
+        def observe_mask():
+            with Path("/proc/self/mountinfo").open("r",encoding="utf-8") as f:mounts=f.read(4*1024**2+1)
+            return prefix.canonical(mask.mount_witness(mounts,ident,Path("/opt/ffbuild"),component="libiconv"))
+        before_mask=observe_mask()
     phase("manifest_parse")
     mr=read(ev/"staged.json",stage.META_CAP)
     m=stage.manifest.parse_manifest(mr,manifest_sha)
@@ -157,6 +166,7 @@ def run():
     need(stage.manifest.canonical_json(metadata)==read(ev/"libiconv-commit-metadata.json",64*1024),"same-fetch commit metadata mismatch")
     work=Path("/work");out=Path("/out");scratch=work/"scratch";scratch.mkdir()
     r=GuestRunner(scratch,out)
+    if capture_prefix:r.env.update(PKG_CONFIG_LIBDIR="/opt/ffbuild/lib/pkgconfig",PKG_CONFIG_PATH="")
     phase("copy_source")
     source=work/"iconv";shutil.copytree(st/"sources/iconv",source,symlinks=True)
     def check():need(time.monotonic()<r.deadline,"guest copy/snapshot deadline")
@@ -212,6 +222,15 @@ def run():
     for n in recipe.ARCHIVES:
         p=install/"opt/ffbuild/lib"/n;archives[n]={"raw":recipe.archive_metadata(r,p,source)}
         shutil.copyfile(p,out/("raw-"+n))
+    if capture_prefix:
+        # Capture before any exact FFBuild strip/ranlib postprocess. Bind both
+        # archive observations to the raw output, never use postprocess bytes.
+        raw_files,excluded=prefix.capture(install/"opt/ffbuild","libiconv")
+        raw_digests={"lib/"+n:archives[n]["raw"]["sha256"] for n in recipe.ARCHIVES}
+        for n in recipe.ARCHIVES:
+            need(raw_files["lib/"+n]==read(out/("raw-"+n),8*1024**2),"prefix raw archive observation mismatch")
+        payload=prefix.pack("libiconv",ident,raw_files,raw_digests,excluded)
+        (out/"development-prefix.tar").write_bytes(payload)
     phase("postprocess")
     block=recipe.postprocess_projection(upstream);script=scratch/"postprocess.sh";script.write_bytes(recipe.observed_projection(upstream))
     postlog=scratch/"postprocess.log";r.run(["/bin/bash","-ex",str(script)],source,target=postlog,cap=1024*1024)
@@ -227,6 +246,14 @@ def run():
     observed=recipe.postprocess_observations(trace,archives)
     phase("stage_reverify")
     need(verify()==receipt,"immutable guest stage changed")
+    if capture_prefix:
+        need(observe_mask()==before_mask,"iconv empty prefix mask changed")
+        for n in recipe.ARCHIVES:
+            need(read(out/("raw-"+n),8*1024**2)==raw_files["lib/"+n],"exported raw archive changed")
+        for name,data in raw_files.items():
+            if name.endswith(".h"):
+                need(prefix.read_regular(install/"opt/ffbuild"/name)==data,"development header changed after raw capture")
+        (out/"prefix-mask.json").write_bytes(before_mask)
     result={"schema":"fresh-libiconv-component-guest-v1","stage_manifest_sha256":manifest_sha,
       "source_tree_receipt_sha256":sha(tr),"commit_metadata":metadata,"complete_copied_source":copied,
       "index":idx,"generator_tools":generator,"additional_generator_tool":extra,"target_context":context,
@@ -241,6 +268,7 @@ def run():
     phase("finalize")
     files=sorted(out.iterdir())
     names={"generated-diff.json","bootstrap-log.json",*("raw-"+n for n in recipe.ARCHIVES),*("post-"+n for n in recipe.ARCHIVES)}
+    if capture_prefix:names|={"development-prefix.tar","prefix-mask.json"}
     need({x.name for x in files}==names,"unexpected output file")
     result["files"]={p.name:{"bytes":p.stat().st_size,"sha256":stage.sha_file(p)} for p in files}
     (out/"component-guest.json").write_bytes(stage.manifest.canonical_json(result))

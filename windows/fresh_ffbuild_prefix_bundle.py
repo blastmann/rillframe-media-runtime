@@ -16,8 +16,11 @@ import fresh_ffbuild_source_stage as stage
 # install inventory. Extra development paths or absent required paths fail.
 PROFILES={
     "zlib":({"include/zlib.h","include/zconf.h","lib/libz.a","lib/pkgconfig/zlib.pc"},set(),{"lib/libz.a"}),
-    "libiconv":({"include/iconv.h","lib/libiconv.a","lib/libcharset.a"},
-                {"include/libcharset.h","include/localcharset.h","lib/pkgconfig/libiconv.pc","lib/pkgconfig/libcharset.pc"},
+    # Pinned upstream Makefile.in/charset Makefile.in install these three
+    # headers. No pkg-config template or installation target exists in the
+    # exact libiconv 1.19.1 / libcharset 1.5 tree; do not synthesize .pc.
+    "libiconv":({"include/iconv.h","include/libcharset.h","include/localcharset.h","lib/libiconv.a","lib/libcharset.a"},
+                set(),
                 {"lib/libiconv.a","lib/libcharset.a"}),
 }
 MAX_FILES=256

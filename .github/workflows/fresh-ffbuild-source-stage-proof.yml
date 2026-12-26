@@ -15,6 +15,10 @@ on:
         type: boolean
         default: false
         required: true
+      capture_iconv_prefix:
+        description: Capture raw iconv development prefix (requires build_iconv; candidate only)
+        type: boolean
+        default: false
       build_iconv:
         description: Also build fresh libiconv/libcharset components (candidate only)
         type: boolean
@@ -46,8 +50,10 @@ jobs:
           BUILD_ZLIB: ${{ inputs.build_zlib }}
           BUILD_ICONV: ${{ inputs.build_iconv }}
           BUILD_LIBPNG: ${{ inputs.build_libpng }}
+          CAPTURE_ICONV_PREFIX: ${{ inputs.capture_iconv_prefix }}
         run: |
           set -euo pipefail
+          [[ "$CAPTURE_ICONV_PREFIX" == false || ( "$CAPTURE_ICONV_PREFIX" == true && "$BUILD_ICONV" == true ) ]]
           [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/feat/windows-link-evidence-20261226 ]]
           [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,17}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]]
@@ -112,6 +118,7 @@ jobs:
     needs: stage
     uses: ./.github/workflows/fresh-ffbuild-iconv-component.yml
     with:
+      capture_prefix: ${{ inputs.capture_iconv_prefix }}
       candidate_version: ${{ inputs.candidate_version }}
       source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
       source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
