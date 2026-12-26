@@ -28,6 +28,10 @@ PROFILES={
                 {"lib/libiconv.a","lib/libcharset.a"}),
     "libpng":({"include/libpng18/png.h","include/libpng18/pngconf.h","include/libpng18/pnglibconf.h","lib/libpng18.a","lib/pkgconfig/libpng18.pc"},set(),{"lib/libpng18.a"}),
     "xz":(XZ_DEVELOPMENT,set(),{"lib/liblzma.a"}),
+    # Proposed exact leaf-B development contract; unknown paths refuse.
+    "ogg":({"include/ogg/ogg.h","include/ogg/os_types.h","include/ogg/config_types.h","lib/libogg.a","lib/pkgconfig/ogg.pc"},set(),{"lib/libogg.a"}),
+    "gmp":({"include/gmp.h","lib/libgmp.a","lib/pkgconfig/gmp.pc"},set(),{"lib/libgmp.a"}),
+    "libsamplerate":({"include/samplerate.h","lib/libsamplerate.a","lib/pkgconfig/samplerate.pc"},set(),{"lib/libsamplerate.a"}),
 }
 MAX_FILES=256
 MAX_FILE=8*1024**2
@@ -119,6 +123,32 @@ def pc_metadata(raw,*,component=None):
         # substitution refuses; never silently promote or widen this profile.
         flags=fields["Libs.private"].split()
         need(len(flags)<=4 and len(set(flags))==len(flags) and set(flags)<={"-pthread","-lpthread","-lwinpthread","-liconv","-lintl"},"unreviewed xz private flags")
+    if component in ("ogg","gmp","libsamplerate"):
+        # Independent exact upstream template pins and version definitions:
+        # Ogg ogg.pc.in 9e84375d9f6565e96a20a581dab2faa10fb73605
+        # SHA256 17045c2e6b9cb04d011b15147495f5672fdcc33f9a440f2fa479f54766391159,
+        # configure.ac AC_INIT([libogg],[1.3.6]).
+        # GMP gmp.pc.in bf1c799adc4b71be9f276db64af3b3211cf83803
+        # SHA256 c4e20fe79bee1aa3c70e22213249da1140006388ab305a84b44a6e9b24edb497,
+        # configure.ac package GNU MP; pinned gmp-h.in __GNU_MP_VERSION 6/3/0.
+        # libsamplerate samplerate.pc.in 8748daef2c9157363fbf1eb87709cfb9f83dc0b9
+        # SHA256 05ec5da75de1971ac36518b0612db9578926406d762333fd00623e7b10fb78d4,
+        # CMakeLists.txt project version 0.2.2.
+        common={"Cflags":"-I"+chr(36)+"{includedir}"}
+        expected={
+            "ogg":{**common,"Name":"ogg","Description":"ogg is a library for manipulating ogg bitstreams",
+                   "Version":"1.3.6","Requires":"","Conflicts":"","Libs":"-L"+chr(36)+"{libdir} -logg"},
+            "gmp":{**common,"Name":"GNU MP","Description":"GNU Multiple Precision Arithmetic Library",
+                   "URL":"https://gmplib.org","Version":"6.3.0","Libs":"-L"+chr(36)+"{libdir} -lgmp"},
+            "libsamplerate":{**common,"Name":"samplerate","Description":"An audio Sample Rate Conversion library",
+                             "Requires":"","Version":"0.2.2","Libs":"-L"+chr(36)+"{libdir} -lsamplerate"},
+        }[component]
+        if component=="libsamplerate":
+            need(set(fields)==set(expected)|{"Libs.private"} and all(fields[k]==v for k,v in expected.items()),"pinned leaf pkg-config template mismatch")
+            need(fields["Libs.private"] in ("","-lm"),"unreviewed leaf private flags")
+        else:
+            need(fields==expected,"pinned leaf pkg-config template mismatch")
+        need(resolved=={"prefix":"/opt/ffbuild","exec_prefix":"/opt/ffbuild","libdir":"/opt/ffbuild/lib","includedir":"/opt/ffbuild/include"},"leaf prefix variables")
     for k in ("Libs","Libs.private","Cflags","Cflags.private"):
         for token in fields.get(k,"").split():
             if token.startswith(("-I","-L")):expand(token[2:])

@@ -75,9 +75,10 @@ def synthetic_group(group=s.BASE_GROUP):
            "libiconv.commit-body":commit_body,"libiconv.shallow":shallow,"libiconv-commit-metadata.json":s.manifest.canonical_json(metadata)}
     evidence={n:{"bytes":len(b),"sha256":c.sha(b)} for n,b in files.items()}
     base=profiles[:len(s.PROFILE)]
-    png=profiles[-1] if group==s.LIBPNG_GROUP else s.LIBPNG_SPEC
-    xz=profiles[-1] if group==s.XZ_GROUP else s.XZ_SPEC
-    with patch.object(s,"PROFILE",tuple(base)),patch.object(s,"LIBPNG_SPEC",png),patch.object(s,"XZ_SPEC",xz):
+    png=profiles[3] if group in (s.LIBPNG_GROUP,s.FOUNDATION_GROUP) else s.LIBPNG_SPEC
+    xz=profiles[-1] if group in (s.XZ_GROUP,s.FOUNDATION_GROUP) else s.XZ_SPEC
+    leaf_b=tuple(profiles[len(s.PROFILE):]) if group==s.LEAF_B_GROUP else s.LEAF_B_SPECS
+    with patch.object(s,"PROFILE",tuple(base)),patch.object(s,"LIBPNG_SPEC",png),patch.object(s,"XZ_SPEC",xz),patch.object(s,"LEAF_B_SPECS",leaf_b):
         files["receipt.json"]=s.manifest.canonical_json(s.make_receipt(ident,pin["manifest_sha256"],tracked,evidence,metadata,group=group))
     raw=zip_bytes(files);pin["digest"]=c.sha(raw)
     return ident,pin,profiles,files,data,raw,cwd
@@ -150,6 +151,40 @@ class Consumer(unittest.TestCase):
             changed=dict(files);forged=dict(receipt);forged["build_performed"]=True
             changed["receipt.json"]=s.manifest.canonical_json(forged)
             with self.assertRaises(ValueError):c.verify_group(changed,ident,pin,cwd,time.monotonic()+10,group=s.XZ_GROUP)
+
+    def test_foundation_group_preserved_and_refuses_leaf_cross_profile(self):
+        ident,pin,profiles,files,data,raw,cwd=synthetic_group(s.FOUNDATION_GROUP)
+        receipt=c.load(files["receipt.json"])
+        self.assertEqual(receipt["source_group"],s.FOUNDATION_GROUP)
+        self.assertEqual(receipt["status"],"FOUNDATION_SOURCE_GROUP_STAGED_NOT_CONSUMED")
+        self.assertEqual([r["component"] for r in receipt["components"]],["zlib","libiconv","libpng","xz"])
+        with patch.object(s,"PROFILE",tuple(profiles[:3])),patch.object(s,"LIBPNG_SPEC",profiles[3]),patch.object(s,"XZ_SPEC",profiles[4]):
+            c.verify_group(files,ident,pin,cwd,time.monotonic()+10,group=s.FOUNDATION_GROUP)
+            with self.assertRaises(ValueError):c.verify_group(files,ident,pin,cwd,time.monotonic()+10,group=s.LEAF_B_GROUP)
+
+    def test_explicit_leaf_b_group_cannot_cross_accept_other_profiles(self):
+        ident,pin,profiles,files,data,raw,cwd=synthetic_group(s.LEAF_B_GROUP)
+        receipt=c.load(files["receipt.json"])
+        self.assertEqual(receipt["source_group"],s.LEAF_B_GROUP)
+        self.assertEqual(receipt["status"],"BASE_LEAF_B_SOURCE_GROUP_STAGED_NOT_CONSUMED")
+        self.assertEqual(receipt["source_repository_count"],6)
+        self.assertFalse(receipt["build_performed"])
+        self.assertFalse(receipt["release_authorized"])
+        with patch.object(s,"PROFILE",tuple(profiles[:3])),patch.object(s,"LEAF_B_SPECS",tuple(profiles[3:])),tempfile.TemporaryDirectory() as d:
+            self.assertEqual(c.unzip(raw,pin),files)
+            m,blobs,_,_=c.verify_group(files,ident,pin,cwd,time.monotonic()+10,group=s.LEAF_B_GROUP)
+            dest=Path(d)/"stage";c.materialize(files["staged-tree.tar.gz"],m,blobs,dest,time.monotonic()+10)
+            for name in ("ogg","gmp","libsamplerate"):
+                self.assertEqual((dest/("sources/"+name+"/a")).read_bytes(),data["sources/"+name+"/a"])
+            for other in (s.BASE_GROUP,s.LIBPNG_GROUP,s.XZ_GROUP,s.FOUNDATION_GROUP):
+                with self.assertRaises(ValueError):c.verify_group(files,ident,pin,cwd,time.monotonic()+10,group=other)
+            for key,value in (("source_group",s.XZ_GROUP),("build_performed",True),("release_authorized",True)):
+                changed={**files,"receipt.json":s.manifest.canonical_json({**receipt,key:value})}
+                with self.assertRaises(ValueError):c.verify_group(changed,ident,pin,cwd,time.monotonic()+10,group=s.LEAF_B_GROUP)
+            for name in ("ogg","gmp","libsamplerate"):
+                doc=c.load(files["full-git-trees.json"]);next(x for x in doc["repositories"] if x["name"]==name)["commit"]="0"*40
+                changed={**files,"full-git-trees.json":s.manifest.canonical_json(doc)}
+                with self.assertRaises(ValueError):c.verify_group(changed,ident,pin,cwd,time.monotonic()+10,group=s.LEAF_B_GROUP)
 
     def test_explicit_libpng_group_cannot_cross_accept_base_profile(self):
         import time
