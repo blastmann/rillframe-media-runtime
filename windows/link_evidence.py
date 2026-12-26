@@ -36,6 +36,9 @@ CAPTURE_STRIP = ('"$RILLFRAME_PROOF_STRIP" ' + " ".join(STRIP_ARGUMENTS)
 MAX_TEXT = 128 * 1024 * 1024
 MAX_RESPONSE = 16 * 1024 * 1024
 MAX_INPUTS = 32000
+SOURCE_DATE_EPOCH = 1796309951
+EXPECTED_MPV_BUILD_DATE = b"Dec  3 2026 14:59:11"
+EXPECTED_PE_COFF_DATE = b"Thu Dec  3 14:59:11 2026"
 SHA = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 BASE_MATERIALS = {
@@ -407,6 +410,12 @@ def linker_identity(command, response_tokens):
             or os.environ.get("GITHUB_REPOSITORY") != "blastmann/rillframe-media-runtime"
             or not os.environ.get("CONTAINER_ID")):
         return {"verified_pinned_ld": False, "reason": "producer_identity_unverified"}
+    diagnostics = {}
+    def known_tool(path):
+        resolved = tool_path(path)
+        if not Path(resolved).is_relative_to(Path("/opt/ct-ng")):
+            return {"status": "outside_pinned_toolchain"}
+        return tool_record(resolved)
     try:
         tokens = shlex.split(command) + response_tokens
         compiler = tool_path(os.environ["CXX"])
@@ -414,16 +423,58 @@ def linker_identity(command, response_tokens):
                 x.startswith(("-B", "-fuse-ld", "--ld-path", "-specs", "--specs", "-wrapper", "--wrapper")) for x in tokens)):
             return {"verified_pinned_ld": False, "reason": "linker_override_or_compiler_mismatch"}
         selected = bounded_command([compiler, "-print-prog-name=ld"], timeout=15, limit=8192).decode().strip()
-        configured = tool_path(os.environ["LD"])
-        actual = tool_path(selected)
-        record = tool_record(configured)
-        if actual != configured or record["version"].splitlines()[0] != archive_evidence.LD_VERSION:
-            return {"verified_pinned_ld": False, "reason": "linker_path_or_version_mismatch"}
+        configured = known_tool(os.environ["LD"])
+        diagnostics["observed_configured_ld"] = configured
+        actual = known_tool(selected)
+        diagnostics["observed_gcc_selected_ld"] = actual
+        if (not configured.get("path") or not actual.get("path") or actual != configured
+                or configured["version"].splitlines()[0] != archive_evidence.LD_VERSION):
+            return {"verified_pinned_ld": False, "reason": "linker_path_or_version_mismatch", **diagnostics}
         return {"verified_pinned_ld": True, "container_image": archive_evidence.IMAGE,
-                "gcc_selected_ld": actual, "configured_ld": configured, "tool": record,
+                "gcc_selected_ld": actual["path"], "configured_ld": configured["path"], "tool": configured,
                 "no_linker_override": True, "proof_actions_identity": True}
     except (ValueError, OSError, KeyError, IndexError, subprocess.SubprocessError):
-        return {"verified_pinned_ld": False, "reason": "linker_identity_probe_failed"}
+        return {"verified_pinned_ld": False, "reason": "linker_identity_probe_failed", **diagnostics}
+
+
+def source_date_evidence(build_date_object, pe_headers):
+    if os.environ.get("SOURCE_DATE_EPOCH") != str(SOURCE_DATE_EPOCH) or os.environ.get("TZ") != "UTC" or os.environ.get("LC_ALL") != "C":
+        raise ValueError("Producer source-date environment is not pinned")
+    # The pinned MPV source sets builddate to __DATE__ + __TIME__; preserve
+    # that enabled feature and verify the actual compiled C object contains it.
+    if EXPECTED_MPV_BUILD_DATE + b"\0" not in read_bounded(build_date_object, MAX_RESPONSE):
+        raise ValueError("Compiled MPV source date differs from pinned epoch")
+    coff = re.findall(rb"^Time/Date\t+[ \t]*([^\r\n]+)$", pe_headers, re.M)
+    exports = re.findall(rb"^Time/Date stamp\s+([0-9a-fA-F]+)\s*$", pe_headers, re.M)
+    if coff != [EXPECTED_PE_COFF_DATE] or len(exports) != 1 or int(exports[0],16) != SOURCE_DATE_EPOCH:
+        raise ValueError("PE COFF/export timestamps differ from pinned source epoch")
+    return {"source_date_epoch": SOURCE_DATE_EPOCH, "tz": "UTC", "locale": "C",
+            "mpv_build_date": EXPECTED_MPV_BUILD_DATE.decode(),
+            "pe_coff_date": EXPECTED_PE_COFF_DATE.decode(), "pe_export_timestamp": SOURCE_DATE_EPOCH,
+            "mpv_version_object_sha256": digest(build_date_object)}
+
+
+def rust_toolchain_evidence(source):
+    # rustc/cargo PATH entries may be rustup proxies; bind the selected real
+    # executable selected in the subrandr directory after the build, not the
+    # proxy's version. Cargo overrides/wrappers mean this is not invocation proof.
+    subrandr = source / "subrandr"
+    rustup = tool_path("rustup")
+    tools = {}
+    for name in ("cargo", "rustc"):
+        selected = bounded_command([rustup, "which", name], cwd=subrandr, timeout=15, limit=8192).decode().strip()
+        path = tool_path(selected)
+        if not Path(path).is_relative_to(Path("/opt/rustup/toolchains")):
+            raise ValueError("Selected Rust tool outside pinned toolchain")
+        tools[name] = tool_record(path)
+    tools["rustc"]["verbose_version"] = bounded_command([tools["rustc"]["path"], "-vV"], cwd=subrandr, timeout=15, limit=64*1024).decode()
+    lock_sha = digest(subrandr / "Cargo.lock")
+    if lock_sha != os.environ.get("SUBRANDR_LOCK_SHA"):
+        raise ValueError("Subrandr Cargo.lock changed during build")
+    return {"post_build_rustup_selected_tools": tools,
+            "cargo_lock_sha256": lock_sha, "cargo_lock_sha256_before_after_match": True,
+            "actual_rustc_cargo_invocations_verified": False,
+            "raw_dylib_temp_symbol_reproducibility_verified": False}
 
 
 def collect(source, packaged, log, output, recipe, ar, strip, objdump, ffbuild_prefix):
@@ -491,6 +542,8 @@ def collect(source, packaged, log, output, recipe, ar, strip, objdump, ffbuild_p
     if not pe:
         raise ValueError("Invalid PE header evidence bound")
     (output / "libmpv-pe-headers.txt").write_bytes(pe)
+    date_evidence = source_date_evidence(build / "libmpv-2.dll.p/common_version.c.obj", pe)
+    rust_evidence = rust_toolchain_evidence(source)
     configs = {
         "meson-buildoptions.json": build / "meson-info/intro-buildoptions.json",
         "meson-targets.json": build / "meson-info/intro-targets.json",
@@ -506,6 +559,8 @@ def collect(source, packaged, log, output, recipe, ar, strip, objdump, ffbuild_p
     write_json(output / "toolchain-intake.json", {
         "container_image": "ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-lgpl@sha256:dab52ef55a953011d2b476462d16ca5948f982fad4f9c4cca2662b441ee6bedf",
         "strip_arguments": list(STRIP_ARGUMENTS),
+        "source_date_evidence": date_evidence,
+        "rust_toolchain_evidence": rust_evidence,
         "tools": {"strip": strip_record, **{name: tool_record(value) for name, value in {
             "ar": ar, "objdump": objdump, "cc": os.environ["CC"],
             "cxx": os.environ["CXX"], "ninja": "ninja", "meson": "meson",

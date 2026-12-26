@@ -20,6 +20,11 @@ fetch_source() {
 }
 fetch_source mpv https://github.com/mpv-player/mpv.git 97f1d50712d2f1256a6a99a5031a91ba9804e65b
 cd mpv
+# Reproducible source date, not the time of the current CI invocation.
+# Keep MPV build-date enabled; GCC and GNU Binutils honour SOURCE_DATE_EPOCH.
+SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
+[[ "$SOURCE_DATE_EPOCH" == 1796309951 ]]
+export SOURCE_DATE_EPOCH TZ=UTC LC_ALL=C
 fetch_source ffmpeg https://github.com/FFmpeg/FFmpeg.git 6821e70fc6c4ed591f2772de32eb5f3796fe7dd7
 # FFmpeg upstream fix 8538c652: Vulkan-Headers 1.4.370 removed the macro.
 # Keep the exact FFmpeg revision and original source archive, and retain the patch.
@@ -31,6 +36,9 @@ fetch_source libsixel https://github.com/saitoha/libsixel.git c6df738c808e73d60e
 fetch_source libarchive https://github.com/libarchive/libarchive.git d8f47bcb67378c00ec2000e5f2fd092dcd52351d
 fetch_source uchardet https://gitlab.freedesktop.org/uchardet/uchardet.git ae6302a016088ad07177f86d417b20010053632b
 fetch_source subrandr https://github.com/afishhh/subrandr.git d73d44a65e318580e60f153fa84be5a90dde72df
+SUBRANDR_LOCK_SHA=$(sha256sum subrandr/Cargo.lock)
+SUBRANDR_LOCK_SHA=${SUBRANDR_LOCK_SHA%% *}
+export SUBRANDR_LOCK_SHA
 # The pinned upstream script clones these projects from moving branches.
 # Replace only the clone steps, retaining the upstream configure and build logic.
 sed -i '/^\$gitclone /d' ci/build-mingw64-full.sh
@@ -44,6 +52,7 @@ RILLFRAME_PROOF_STRIP_SHA=${RILLFRAME_PROOF_STRIP_SHA%% *}
 export RILLFRAME_PROOF_STRIP RILLFRAME_PROOF_STRIP_SHA
 python3 -B "$root/windows/link_evidence.py" prepare .
 LC_ALL=C ./ci/build-mingw64-full.sh 2>&1 | tee "$root/work/producer-verbose.log"
+echo "$SUBRANDR_LOCK_SHA  subrandr/Cargo.lock" | sha256sum --strict -c -
 echo "$RILLFRAME_PROOF_STRIP_SHA  $RILLFRAME_PROOF_STRIP" | sha256sum --strict -c -
 [[ $(git -C windows-rs rev-parse HEAD) == 65c0c07b5b88ac031cf56acddd9f892efee1634a ]]
 grep -q '^#define CONFIG_GPL 0$' ffmpeg/config.h

@@ -76,6 +76,62 @@ class ProducerTests(unittest.TestCase):
                     self.assertFalse(result["verified_pinned_ld"])
                     self.assertEqual(result["reason"],"linker_override_or_compiler_mismatch")
 
+    def test_source_date_environment_and_actual_timestamp_receipt(self):
+        obj = self.root / "common_version.c.obj"
+        obj.write_bytes(b"header" + e.EXPECTED_MPV_BUILD_DATE + b"\0other")
+        pe = (b"Time/Date\t\t" + e.EXPECTED_PE_COFF_DATE + b"\nTime/Date stamp \t\t"
+              + f"{e.SOURCE_DATE_EPOCH:x}".encode() + b"\n")
+        with mock.patch.dict(e.os.environ,{"SOURCE_DATE_EPOCH":"1796309951","TZ":"UTC","LC_ALL":"C"}):
+            receipt=e.source_date_evidence(obj,pe)
+            self.assertEqual(receipt["source_date_epoch"],1796309951)
+            self.assertEqual(receipt["mpv_version_object_sha256"],e.digest(obj))
+            with self.assertRaisesRegex(ValueError,"PE COFF/export"):
+                e.source_date_evidence(obj,pe.replace(e.EXPECTED_PE_COFF_DATE,b"Sat Dec 26 03:51:06 2026"))
+            with self.assertRaisesRegex(ValueError,"PE COFF/export"):
+                e.source_date_evidence(obj,pe.replace(f"{e.SOURCE_DATE_EPOCH:x}".encode(),b"6b2f39a8"))
+            obj.write_bytes(b"Dec 26 2026 03:51:06\0")
+            with self.assertRaisesRegex(ValueError,"Compiled MPV source date"):
+                e.source_date_evidence(obj,pe)
+        with mock.patch.dict(e.os.environ,{"SOURCE_DATE_EPOCH":"0","TZ":"UTC","LC_ALL":"C"}):
+            with self.assertRaisesRegex(ValueError,"environment"):
+                e.source_date_evidence(obj,pe)
+
+    def test_linker_mismatch_records_both_public_pinned_tools(self):
+        env={"GITHUB_ACTIONS":"true","GITHUB_REPOSITORY":"blastmann/rillframe-media-runtime",
+             "CONTAINER_ID":"public","CXX":"g++","LD":"ld"}
+        def resolve(name):
+            return {"g++":"/opt/ct-ng/bin/g++","ld":"/opt/ct-ng/bin/ld","selected":"/opt/ct-ng/libexec/ld"}.get(name,name)
+        def record(path):
+            return {"path":path,"sha256":"a"*64,"version":e.archive_evidence.LD_VERSION+"\n"}
+        with mock.patch.dict(e.os.environ,env),mock.patch.object(e,"tool_path",side_effect=resolve), \
+             mock.patch.object(e,"bounded_command",return_value=b"selected\n"),mock.patch.object(e,"tool_record",side_effect=record):
+            result=e.linker_identity("g++ @rsp",[])
+        self.assertFalse(result["verified_pinned_ld"])
+        self.assertEqual(result["observed_configured_ld"]["path"],"/opt/ct-ng/bin/ld")
+        self.assertEqual(result["observed_gcc_selected_ld"]["path"],"/opt/ct-ng/libexec/ld")
+        self.assertEqual(result["reason"],"linker_path_or_version_mismatch")
+
+    def test_rust_toolchain_reports_real_selected_executables_and_lock(self):
+        source=self.root; sub=source/"subrandr";sub.mkdir();lock=sub/"Cargo.lock";lock.write_bytes(b"lock")
+        def query(argv,**kwargs):
+            if argv[-1]=="cargo": return b"/opt/rustup/toolchains/stable/bin/cargo\n"
+            if argv[-1]=="rustc": return b"/opt/rustup/toolchains/stable/bin/rustc\n"
+            self.assertEqual(argv[-1],"-vV");return b"rustc test verbose\n"
+        def record(path):return {"path":path,"sha256":"b"*64,"version":"actual tool\n"}
+        with mock.patch.dict(e.os.environ,{"SUBRANDR_LOCK_SHA":e.digest(lock)}), \
+             mock.patch.object(e,"tool_path",side_effect=lambda x:x),mock.patch.object(e,"tool_record",side_effect=record), \
+             mock.patch.object(e,"bounded_command",side_effect=query):
+            result=e.rust_toolchain_evidence(source)
+            self.assertEqual(result["post_build_rustup_selected_tools"]["cargo"]["path"],"/opt/rustup/toolchains/stable/bin/cargo")
+            self.assertEqual(result["post_build_rustup_selected_tools"]["rustc"]["verbose_version"],"rustc test verbose\n")
+            self.assertFalse(result["actual_rustc_cargo_invocations_verified"])
+            self.assertTrue(result["cargo_lock_sha256_before_after_match"])
+            self.assertEqual(result["cargo_lock_sha256"],e.digest(lock))
+            self.assertFalse(result["raw_dylib_temp_symbol_reproducibility_verified"])
+            lock.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError,"Cargo.lock changed"):
+                e.rust_toolchain_evidence(source)
+
     def test_extract_actual_link_and_log(self):
         target = "cc -o libmpv-2.dll @link.rsp"
         command = e.link_command("cc -o some.exe obj.o\n" + target + "\n")
