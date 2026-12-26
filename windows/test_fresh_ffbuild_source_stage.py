@@ -110,6 +110,50 @@ class FullStageTests(unittest.TestCase):
         self.assertEqual(p.diagnostic_reason(ValueError("https://secret.invalid/token")),"validation_refused")
         self.assertEqual(p.diagnostic_reason(ValueError("exact tree mismatch")),"tree_mismatch")
 
+    def test_git_init_io_refusal_phase_no_retry(self):
+        import errno,json
+        role,_,url,commit,*_=p.LEAF_A_SPECS[2]
+        self.assertEqual(role,"fribidi")
+        with tempfile.TemporaryDirectory() as d:
+            r=mock.Mock();r.scratch=Path(d);(r.scratch/role).mkdir()
+            with self.assertRaises(FileExistsError) as failure,mock.patch.object(p,"retry_pause") as delay:
+                p.fresh_fetch(r,role,url,commit)
+            delay.assert_not_called();r.run.assert_not_called()
+            record=p.failure_record(failure.exception);self.assertEqual(record["phase"],"git_init_directory");self.assertEqual(record["reason"],"io_path_exists");self.assertIsNone(record["command_step"]);self.assertNotIn(d,json.dumps(record))
+        with tempfile.TemporaryDirectory() as d:
+            r=mock.Mock();r.scratch=Path(d);r.run.side_effect=OSError(errno.ENOSPC,"private diagnostic text",d)
+            with self.assertRaises(OSError) as failure,mock.patch.object(p,"retry_pause") as delay:
+                p.fresh_fetch(r,role,url,commit)
+            delay.assert_not_called();self.assertEqual(r.run.call_count,1)
+            record=p.failure_record(failure.exception);self.assertEqual(record["phase"],"git_init_command");self.assertEqual(record["reason"],"io_no_space");self.assertNotIn("private",json.dumps(record))
+
+    def test_runner_io_substep_and_reap_preserves_original_failure(self):
+        import errno,json
+        with tempfile.TemporaryDirectory() as d:
+            scratch=Path(d)/"scratch";scratch.mkdir();output=Path(d)/"out";output.mkdir();runner=p.Runner(scratch,output)
+            p.phase("git_init_command")
+            with mock.patch.object(p.subprocess,"Popen",side_effect=OSError(errno.EAGAIN,"secret process launch")):
+                with self.assertRaises(OSError) as failure:runner.run(["fixture"],scratch)
+            record=p.failure_record(failure.exception);self.assertEqual(record["command_step"],"spawn");self.assertEqual(record["reason"],"io_resource_limit");self.assertNotIn("secret",json.dumps(record))
+            proc=mock.Mock();proc.poll.side_effect=OSError(errno.EIO,"secret monitor failure");proc.pid=123
+            with mock.patch.object(p.subprocess,"Popen",return_value=proc),mock.patch.object(p.os,"killpg",create=True) as kill,mock.patch.object(p.signal,"SIGKILL",9,create=True):
+                with self.assertRaises(OSError) as failure:runner.run(["fixture"],scratch)
+            kill.assert_called_once_with(123,9);proc.wait.assert_called_once()
+            record=p.failure_record(failure.exception);self.assertEqual(record["command_step"],"monitor");self.assertEqual(record["reason"],"io_device");self.assertNotIn("secret",json.dumps(record))
+            with mock.patch.object(runner,"check",side_effect=FileNotFoundError(errno.ENOENT,"secret scratch race")):
+                with self.assertRaises(OSError) as failure:runner.run(["fixture"],scratch)
+            record=p.failure_record(failure.exception);self.assertEqual(record["command_step"],"preflight");self.assertEqual(record["reason"],"io_path_missing")
+            p.phase("verify_tree");self.assertIsNone(p.COMMAND_STEP)
+
+    def test_fixed_errno_categories_and_schema_do_not_leak(self):
+        import errno,json
+        for name,category in (("ENOSPC","io_no_space"),("EEXIST","io_path_exists"),("ENOENT","io_path_missing"),("EACCES","io_permission"),("EMFILE","io_descriptor_limit"),("EAGAIN","io_resource_limit"),("EROFS","io_readonly"),("EDQUOT","io_quota")):
+            if hasattr(errno,name):
+                secret=OSError(getattr(errno,name),"secret token","/private/path")
+                self.assertEqual(p.diagnostic_reason(secret),category)
+                record=p.failure_record(secret);raw=json.dumps(record);self.assertEqual(record["schema"],"fresh-source-stage-failure-v2");self.assertFalse(record["release_authorized"]);self.assertNotIn("secret",raw);self.assertNotIn("/private",raw)
+        self.assertEqual(p.diagnostic_reason(OSError(9999,"unrecognized secret")),"io_refused")
+
     def test_exact_branch_and_canonical_identity(self):
         with mock.patch.dict(os.environ,{"GITHUB_REF":"refs/heads/main"},clear=True),mock.patch.object(Path,"cwd") as cwd:
             with self.assertRaises(ValueError):p.main()
