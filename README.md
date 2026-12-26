@@ -261,6 +261,71 @@ sets producer_receipt_shape_complete, actual_link_closure_verified and
 release_authorized to false. It does not claim that any new candidate has
 been built, legally reviewed or released.
 
+## Explicit staged input manifest (offline-build prerequisite only)
+
+`windows/staged_source_manifest.py` records and verifies exact content of a
+caller-provided, isolated Linux staging directory with only these three
+nonempty roles:
+
+- `sources/`: materialized source inputs and source-side generated inputs
+  explicitly chosen by the staging workflow;
+- `recipes/`: actual recipe, patches, configuration and assembly instructions
+  explicitly staged for that build;
+- `tools/`: materialized toolchain/runtime inputs explicitly staged for that
+  build (not merely tool names or a container label).
+
+For an already prepared local staging tree (no acquisition or build happens
+here), capture a canonical manifest **outside** it:
+
+```sh
+python3 -B windows/staged_source_manifest.py capture /absolute/stage \
+  --recipe-revision <exact-40-hex-label> > /absolute/review/staged-input.json
+```
+
+The review must pin the manifest SHA-256 independently. A later build lane
+can then verify the same explicit tree against that trusted digest:
+
+```sh
+python3 -B windows/staged_source_manifest.py verify /absolute/stage \
+  --manifest /absolute/review/staged-input.json \
+  --sha256 <independently-reviewed-64-hex-digest>
+```
+
+Verification requires the exact canonical manifest and all staged relative
+paths, directory/file modes, file lengths and SHA-256, plus the exact text
+and SHA-256 of internal relative symlinks. Missing/extra paths, unknown roles,
+changed executable bits/bytes/link targets, dangling/cyclic/escaping links,
+VCS metadata directories, hardlinks, special files and nested mounts are
+refused. The staging root and every named component are traversed through
+Linux descriptor-relative no-follow opens, with opened/named identity and
+metadata comparisons during reads and a second metadata pass. Each absolute
+ancestor mount is preflighted against known mount records and independently checked before further traversal. The namespace is not atomically locked. Linux O_PATH anchors
+are classified before reopening the exact held inode through /proc/self/fd;
+no device or special object is opened for payload I/O. A fixed local
+mount allowlist excludes unknown/network filesystems. Bounds: 2 GiB/file,
+16 GiB total regular files, 200,000 nodes, 64 MiB manifest, 64 levels,
+bounded symlink names/hops/resolution and 15-minute cooperative operation
+budget checked between syscalls (not a hard-blocking kernel I/O timeout).
+No file is executed or extracted by the tool, and output is stdout only.
+
+A verified manifest means **these staged paths matched these reviewed bytes
+at observation time**. No automatic source fetching, tool selection, package
+installation, compiler or linker invocation occurs. The recipe revision is
+an explicit label, not verified against Git by this primitive; a later
+isolated offline runner must prove the recipe identity, mount/retain the
+verified inputs immutably through actual execution, bind the manifest digest
+to the observed link/strip receipt and prove actual tool invocations and
+relinkable outputs. Separate provenance/licenses/component coverage review
+must establish that the staged tree includes everything required. Capture or
+verify is not an atomic filesystem snapshot, and no read-only build interval
+is claimed. Do not infer complete corresponding source, actual binary
+correspondence, assembly, relink, or release authorization from this receipt;
+all those flags remain explicitly false.
+
+The existing online `build.sh` path and release workflows are unchanged.
+This is a prerequisite for a future offline producer lane, not an option
+that silently trusts or substitutes prebuilt materials for those actual
+inputs.
 ## Versioned evaluation archives
 
 Both workflows retain their existing 14-day Actions artifacts. To additionally
