@@ -54,11 +54,12 @@ jobs:
           from pathlib import Path
           d=json.loads(Path("fresh-ffbuild-source-stage-out/receipt.json").read_bytes())
           group=os.environ["RILLFRAME_SOURCE_GROUP"]
-          assert group in ("base","base-libpng") and d["release_authorized"] is False
+          statuses={"base":"INITIAL_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-libpng":"BASE_LIBPNG_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-xz":"BASE_XZ_SOURCE_GROUP_STAGED_NOT_CONSUMED"}
+          assert group in statuses and d["release_authorized"] is False and d["status"]==statuses[group]
           if group=="base":
-              assert d["status"]=="INITIAL_SOURCE_GROUP_STAGED_NOT_CONSUMED" and d["schema"]=="rillframe-windows-fresh-source-group-v2" and "source_group" not in d
+              assert d["schema"]=="rillframe-windows-fresh-source-group-v2" and "source_group" not in d
           else:
-              assert d["status"]=="BASE_LIBPNG_SOURCE_GROUP_STAGED_NOT_CONSUMED" and d["schema"]=="rillframe-windows-fresh-source-group-v3" and d["source_group"]==group
+              assert d["schema"]=="rillframe-windows-fresh-source-group-v3" and d["source_group"]==group
           assert d["candidate_version"]==os.environ["RILLFRAME_CANDIDATE_VERSION"]
           assert d["producer_revision"]==os.environ["GITHUB_SHA"] and d["producer_ref"]==os.environ["GITHUB_REF"] and d["run_id"]==int(os.environ["GITHUB_RUN_ID"]) and d["run_attempt"]==1
           assert d["source_stage_artifact_name"]=="rillframe-media-windows-source-stage-"+d["candidate_version"]+"-"+d["producer_revision"]

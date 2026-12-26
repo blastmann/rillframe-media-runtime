@@ -177,12 +177,13 @@ def validate_guest(files,source_receipt,m,tree_receipt,metadata,stage_dir,runner
     need(rec["postprocess_observations"]==recipe.postprocess_observations(rec["postprocess_tool_trace"],rec["archives"]),"raw/post tool observation mismatch")
     return rec
 
-def verify_prefix_receipt(ident,pin,files,container):
+def verify_prefix_receipt(ident,pin,files,container,*,group=intake.stage.BASE_GROUP):
+    need(group in (intake.stage.BASE_GROUP,intake.stage.XZ_GROUP),"fixed iconv prefix source group")
     import fresh_ffbuild_prefix_bundle as prefix
     import fresh_ffbuild_zlib_prefix_guest as mask
     expected={**ident,"source_artifact_id":pin["id"],"source_artifact_sha256":pin["digest"],"stage_manifest_sha256":pin["manifest_sha256"]}
     prefix.identity(expected)
-    need(container.get("component_profile")=="libiconv_prefix" and
+    need(container.get("component_profile")==("libiconv_prefix_xz" if group==intake.stage.XZ_GROUP else "libiconv_prefix") and
          container.get("bind_targets_readonly_rprivate")==sorted(("/stage","/evidence","/runner","/opt/ffbuild")) and
          type(container.get("writable_host_bind_count")) is int and container["writable_host_bind_count"]==0,"missing exact iconv prefix mask")
     witness=mask.validate_mask(files["prefix-mask.json"],expected,component="libiconv")
@@ -196,9 +197,29 @@ def verify_prefix_receipt(ident,pin,files,container):
             "development_prefix_observed":True,"downstream_link_proof_verified":False,
             "postprocess_promotion_authorized":False}
 
-def build(work,cwd,ident,pin,raw,source,*,capture_prefix=False):
+def build_receipt(ident,pin,source,files,published,rec,container,tool,*,capture_prefix=False,group=intake.stage.BASE_GROUP):
+    need(group==intake.stage.BASE_GROUP or (group==intake.stage.XZ_GROUP and capture_prefix),"fixed iconv source group and scope")
+    need(source.get("source_group")==group if group!=intake.stage.BASE_GROUP else source.get("source_group") is None,"iconv source group mismatch")
+    name="rillframe-media-windows-iconv-candidate-"+ident["candidate_version"]+"-"+ident["producer_revision"]
+    final={"schema":"fresh-ffbuild-libiconv-component-candidate-v1",**ident,"component":"libiconv+libcharset","artifact_name":name,
+           "status":"LIBICONV_COMPONENTS_BUILT_NOT_LINKED_OR_RELEASED","source_artifact_id":pin["id"],
+           "source_artifact_sha256":pin["digest"],"stage_manifest_sha256":pin["manifest_sha256"],
+           "source_intake_sha256":sha(canonical(source)),"image_manifest":host.IMAGE.split("@",1)[1],"image_config":host.CONFIG,
+           "runner_files":tool,"files":{n:record(b) for n,b in published.items()},"archives":rec["archives"],"postprocess_observations":rec["postprocess_observations"],
+           "source_zip_bytes_verified":True,"same_run_build_consumed":True,"readonly_guest_mount_verified":True,
+           "host_stage_unchanged":True,"guest_stage_verified_and_unchanged":True,"full_runtime_built":False,**{k:False for k in NEGATIVE}}
+    if capture_prefix:
+        final.update(schema="fresh-ffbuild-libiconv-component-candidate-v2",status="LIBICONV_RAW_DEVELOPMENT_PREFIX_BUILT_NOT_LINKED_OR_RELEASED",
+                     **verify_prefix_receipt(ident,pin,files,container,group=group))
+    if group!=intake.stage.BASE_GROUP:final["source_group"]=group
+    return final
+
+
+def build(work,cwd,ident,pin,raw,source,*,capture_prefix=False,group=intake.stage.BASE_GROUP):
     need(type(capture_prefix) is bool,"exact iconv prefix profile")
-    profile="libiconv_prefix" if capture_prefix else "libiconv"
+    need(group==intake.stage.BASE_GROUP or (group==intake.stage.XZ_GROUP and capture_prefix),"fixed iconv source group and scope")
+    need(source.get("source_group")==group if group!=intake.stage.BASE_GROUP else source.get("source_group") is None,"iconv source group mismatch")
+    profile="libiconv_prefix_xz" if group==intake.stage.XZ_GROUP else ("libiconv_prefix" if capture_prefix else "libiconv")
     global last_docker,guest_observation,cleanup_failed,failed_docker_rc
     phase("prepare_evidence")
     need(source["status"]=="SOURCE_STAGE_AND_LOCAL_INDEX_VERIFIED_NOT_BUILT" and
@@ -241,7 +262,7 @@ def build(work,cwd,ident,pin,raw,source,*,capture_prefix=False):
     for src,dst in ((stage,"/stage"),(evidence,"/evidence"),(runner,"/runner")):args+=["--mount",host.bind(src,dst)]
     if capture_prefix:args+=["--mount",host.bind(mask_root,"/opt/ffbuild")]
     args+=["--entrypoint","/usr/bin/python3",host.IMAGE,"-B","/runner/windows/fresh_ffbuild_iconv_guest.py",pin["manifest_sha256"]]
-    if capture_prefix:args.append("capture-prefix")
+    if capture_prefix:args.append("capture-prefix-base-xz" if group==intake.stage.XZ_GROUP else "capture-prefix")
     phase("container_create")
     cid=d.run(args,30).decode().strip();need(re.fullmatch("[0-9a-f]{64}",cid),"exact container ID")
     try:
@@ -292,18 +313,8 @@ def build(work,cwd,ident,pin,raw,source,*,capture_prefix=False):
     rec=validate_guest(files,source,m,materials["full-git-trees.json"],load(materials["libiconv-commit-metadata.json"]),stage,runner)
     published={**files,"source-intake.json":canonical(source),"container-boundary.json":canonical(container),
                "oci-manifest.json":oci,"stage-post-verify.json":after}
-    name="rillframe-media-windows-iconv-candidate-"+ident["candidate_version"]+"-"+ident["producer_revision"]
-    final={"schema":"fresh-ffbuild-libiconv-component-candidate-v1",**ident,"component":"libiconv+libcharset","artifact_name":name,
-           "status":"LIBICONV_COMPONENTS_BUILT_NOT_LINKED_OR_RELEASED","source_artifact_id":pin["id"],
-           "source_artifact_sha256":pin["digest"],"stage_manifest_sha256":pin["manifest_sha256"],
-           "source_intake_sha256":sha(canonical(source)),"image_manifest":host.IMAGE.split("@",1)[1],"image_config":host.CONFIG,
-           "runner_files":tool,"files":{n:record(b) for n,b in published.items()},"archives":rec["archives"],"postprocess_observations":rec["postprocess_observations"],
-           "source_zip_bytes_verified":True,"same_run_build_consumed":True,"readonly_guest_mount_verified":True,
-           "host_stage_unchanged":True,"guest_stage_verified_and_unchanged":True,"full_runtime_built":False,**{k:False for k in NEGATIVE}}
-    if capture_prefix:
-        need(mask_root.is_dir() and not mask_root.is_symlink() and not any(mask_root.iterdir()),"host empty prefix mask changed")
-        final.update(schema="fresh-ffbuild-libiconv-component-candidate-v2",status="LIBICONV_RAW_DEVELOPMENT_PREFIX_BUILT_NOT_LINKED_OR_RELEASED",
-                     **verify_prefix_receipt(ident,pin,files,container))
+    if capture_prefix:need(mask_root.is_dir() and not mask_root.is_symlink() and not any(mask_root.iterdir()),"host empty prefix mask changed")
+    final=build_receipt(ident,pin,source,files,published,rec,container,tool,capture_prefix=capture_prefix,group=group)
     published["receipt.json"]=canonical(final)
     need(sum(map(len,published.values()))<=36*1024**2,"component artifact bound")
     phase("result_move")
@@ -317,6 +328,8 @@ def main():
     need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_OS")=="Linux","hosted proof only")
     ident,pin=intake.request_identity(os.environ)
     selection=os.environ.get("CAPTURE_ICONV_PREFIX","false");need(selection in ("true","false"),"exact iconv prefix profile")
+    group=intake.stage.source_group_from_env(os.environ)
+    need(group==intake.stage.BASE_GROUP or (group==intake.stage.XZ_GROUP and selection=="true"),"fixed iconv source group and scope")
     phase("artifact_download")
     token=os.environ.pop("GH_TOKEN","");raw=intake.download(ident,pin,token);del token
     tmp=Path(os.environ["RUNNER_TEMP"]);intake.stage.no_symlink_chain(tmp)
@@ -324,8 +337,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="fresh-iconv-component-",dir=tmp) as d:
         cwd=Path.cwd();work=Path(d)
         phase("prepare_group")
-        source=intake.prepare_group(raw,ident,pin,cwd,work)
-        result=build(work,cwd,ident,pin,raw,source,capture_prefix=selection=="true")
+        source=intake.prepare_group(raw,ident,pin,cwd,work,group=group)
+        result=build(work,cwd,ident,pin,raw,source,capture_prefix=selection=="true",group=group)
         print(canonical({"artifact_name":result["artifact_name"],"status":result["status"],"release_authorized":False}).decode().strip())
 if __name__=="__main__":
     try:main()

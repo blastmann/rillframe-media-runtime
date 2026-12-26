@@ -47,6 +47,7 @@ COMPONENTS=(
 FIXED_COMPONENT_FILES=("zlib_ffbuild_recipe.sh","libiconv_ffbuild_recipe.sh")
 BASE_GROUP="base"
 LIBPNG_GROUP="base-libpng"
+XZ_GROUP="base-xz"
 # Verified original official GitHub exact commit/tree (nontruncated metadata,
 # no gitlinks/symlinks; this is a fresh fetch pin, not a historical byte claim).
 LIBPNG_SPEC=("libpng","https://github.com/glennrp/libpng.git","https://github.com/glennrp/libpng.git",
@@ -56,12 +57,23 @@ LIBPNG_COMPONENT={"component":"libpng","recipe":"scripts.d/25-libpng.sh","staged
                   "sources":["libpng"],"planned_output_names":["libpng18.a"],
                   "declared_source_version":"1.8.0.git","required_development_prefix":["zlib"]}
 
+# Original fixed upstream commit and independently observed Git tree;
+# exact 575 entries, no Gitlinks/symlinks. No historic source-byte claim.
+XZ_SPEC=("xz","https://github.com/tukaani-project/xz.git","https://github.com/tukaani-project/xz.git",
+         "59fe283691c0d18793e3aad43cdf45ea700a3972","da12aa5e66365d669f31b9b545895733a6ee626d","sources/xz")
+XZ_COMPONENT={"component":"xz","recipe":"scripts.d/25-xz.sh","staged_recipe":"recipes/25-xz.sh",
+              "recipe_sha256":"cefeb5a7d9525b4eec59a9648cc96939fe6bfa4648135b3ab53cb85b2c685245",
+              "sources":["xz"],"planned_output_names":["liblzma.a"],
+              "declared_source_version":"5.8.5","required_development_prefix":["libiconv","zlib"]}
+
+
 def source_profile(group=BASE_GROUP):
     # Fixed internal profile only: no caller-injected repository/recipe or
     # artifact-driven selection. Existing three-source group stays default.
-    need(type(group) is str and group in (BASE_GROUP,LIBPNG_GROUP),"Unknown fixed source group")
+    need(type(group) is str and group in (BASE_GROUP,LIBPNG_GROUP,XZ_GROUP),"Unknown fixed source group")
     if group==BASE_GROUP:return PROFILE,COMPONENTS,FIXED_COMPONENT_FILES
-    return PROFILE+(LIBPNG_SPEC,),COMPONENTS+(LIBPNG_COMPONENT,),FIXED_COMPONENT_FILES+("libpng_ffbuild_recipe.sh",)
+    if group==LIBPNG_GROUP:return PROFILE+(LIBPNG_SPEC,),COMPONENTS+(LIBPNG_COMPONENT,),FIXED_COMPONENT_FILES+("libpng_ffbuild_recipe.sh",)
+    return PROFILE+(XZ_SPEC,),COMPONENTS+(XZ_COMPONENT,),FIXED_COMPONENT_FILES+("xz_ffbuild_recipe.sh",)
 
 def source_group_from_env(env):
     group=env.get("RILLFRAME_SOURCE_GROUP",BASE_GROUP)
@@ -598,6 +610,7 @@ def make_receipt(identity,stage_digest,tracked_bytes,evidence,commit_metadata,*,
             "notice_completeness_verified":False,"relink_verified":False,
             "historical_binary_correspondence_verified":False,"release_authorized":False}
     if group==LIBPNG_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_LIBPNG_SOURCE_GROUP_STAGED_NOT_CONSUMED")
+    elif group==XZ_GROUP:result.update(schema="rillframe-windows-fresh-source-group-v3",source_group=group,status="BASE_XZ_SOURCE_GROUP_STAGED_NOT_CONSUMED")
     return result
 
 
