@@ -1,0 +1,335 @@
+"""Disconnected, exact whole-graph stage observation wiring.
+
+Prepare a private BuildKit context for one existing pinned graph, instrument
+only its recognized stage invocations, and collect stage receipt bytes from
+that same final image. No build, workflow dispatch, transfer or release here.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import sys
+
+import fresh_whole_prefix as whole
+import whole_stage_provenance as provenance
+from whole_candidate_handoff import file_identity, members, ordinary
+
+SCHEMA = "windows-whole-stage-observer-context-v1"
+CONTEXT = ".rillframe-stage-observer"
+MODULE_MOUNT = "/rillframe-stage-observer"
+DESCRIPTOR_MOUNT = "/rillframe-stage-descriptor.json"
+ACQUISITION_MOUNT = "/rillframe-stage-acquisition.json"
+RECEIPT_ROOT = "/rillframe-stage-receipts"
+START_ROOT = "/rillframe-stage-before"
+DESTPREFIX = "/opt/ffdest/opt/ffbuild"
+MAX_CONTEXT_BYTES = 64*1024**2
+MODULES = ("archive_evidence.py", "candidate_manifest.py", "direct_media_profile.py", "fresh_whole_prefix.py",
+           "link_evidence.py", "link_material_preservation.py", "whole_candidate_handoff.py",
+           "whole_stage_observer.py", "whole_stage_provenance.py")
+PATCH_STAGES = {"scripts.d/50-aom.sh": "patches/aom", "scripts.d/50-libaribb24.sh": "patches/aribb24"}
+STAGE_LINE = re.compile(r"RUN --mount=src=(scripts\.d/[A-Za-z0-9_.+/-]+\.sh),dst=/stage\.sh"
+                        r"(?: --mount=src=(\.cache/downloads/[A-Za-z0-9_.+-]+_[0-9a-f]{64}\.tar\.xz),dst=/cache\.tar\.xz)?"
+                        r"(?: --mount=src=(patches/(?:aom|aribb24)),dst=/patches)?"
+                        r" run_stage /stage\.sh\Z")
+
+
+def need(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def ordinal_name(desc):
+    ordinal = desc["ordinal"]
+    need(type(ordinal) is int and 0 <= ordinal < provenance.MAX_STAGES, "invalid observer ordinal")
+    return f"{ordinal:03d}"
+
+
+def alias_name(desc):
+    alias = desc["stage_alias"]
+    need(type(alias) is str and re.fullmatch(r"[A-Za-z0-9_.+-]+", alias) and alias not in (".", ".."), "invalid observer alias")
+    return alias
+
+
+def receipt_name(desc):
+    return f"{alias_name(desc)}/{ordinal_name(desc)}.json"
+
+
+def instrument(original, pinned_generated, plan, module_index_sha):
+    """Transform only exact stage RUN lines and append disjoint final COPYs.
+
+    Do not accept caller text as an arbitrary Docker command. Every original
+    stage invocation must be recognized exactly; unsupported graph shapes
+    refuse before any run/build. Original graph network/mount policy checked
+    by whole.graph; this transformation adds only fixed default-RO binds.
+    """
+    generated, _, recipes = whole.graph(original)
+    need(pinned_generated == generated and pinned_generated.endswith("\n") and "\r" not in pinned_generated
+         and whole.SHA.fullmatch(module_index_sha), "pinned graph/module identity")
+    need(type(plan) is list and 0 < len(plan) <= provenance.MAX_STAGES and
+         {d["recipe"] for d in plan} == set(recipes) and len(plan) == len(recipes), "observer stage coverage")
+    need(not any(token in pinned_generated for token in (CONTEXT, MODULE_MOUNT, DESCRIPTOR_MOUNT, ACQUISITION_MOUNT,
+                                                        RECEIPT_ROOT, START_ROOT, "RILLFRAME_STAGE_BEFORE")),
+         "observer names collide with original graph")
+    lines = pinned_generated.splitlines(); out = []; seen = 0; alias = None; final_from = 0
+    original_graph_sha = whole.sha(original.encode("utf-8"))
+    for line in lines:
+        if line.startswith("FROM "):
+            match = re.fullmatch(r"FROM [A-Za-z0-9_./:+@-]+(?: AS ([A-Za-z0-9_.+-]+))?", line)
+            need(match is not None and final_from == 0, "invalid final graph phase")
+            alias = match[1]
+            final_from += alias is None
+        if "/stage.sh" not in line and "/cache.tar.xz" not in line:
+            out.append(line)
+            continue
+        match = STAGE_LINE.fullmatch(line)
+        need(match is not None and seen < len(plan) and alias is not None, "unsupported original stage invocation")
+        recipe, cache, patch = match.groups(); desc = plan[seen]
+        need(desc["ordinal"] == seen and desc["stage_alias"] == alias and desc["recipe"] == recipe
+             and desc["original_graph_sha256"] == original_graph_sha, "unexpected stage order/identity")
+        source = desc["source"]
+        need((cache is None and source is None) or (source is not None and cache == ".cache/downloads/"+source["archive"]),
+             "unexpected source mount association")
+        patch_tree = desc["observed_patch_tree"]
+        need(patch == PATCH_STAGES.get(recipe) and ((patch_tree is None and patch is None)
+             or (patch_tree is not None and patch_tree["path"] == patch)), "unexpected stage patch mount")
+        name = ordinal_name(desc); args = f"{provenance.canonical_sha(desc)} {module_index_sha}"
+        binds = (f" --mount=src={CONTEXT}/modules,dst={MODULE_MOUNT}"
+                 f" --mount=src={CONTEXT}/stages/{name}.json,dst={DESCRIPTOR_MOUNT}")
+        if source is not None:
+            binds += f" --mount=src={CONTEXT}/stages/{name}-acquisition.json,dst={ACQUISITION_MOUNT}"
+        prefix = line.removesuffix(" run_stage /stage.sh")
+        guest = f"python3 -B -E -s {MODULE_MOUNT}/whole_stage_observer.py"
+        out.append(prefix+binds+f' RILLFRAME_STAGE_BEFORE="$({guest} before {args})" && run_stage /stage.sh'
+                   +f' && {guest} after {args} "$RILLFRAME_STAGE_BEFORE"')
+        seen += 1
+    need(seen == len(plan) and final_from == 1, "incomplete observer graph")
+    # Each alias owns a distinct directory and graph has no existing observer
+    # paths. Carry only the exact receipts, after original final COPYs/ENV.
+    for name in sorted({alias_name(d) for d in plan}):
+        out.append(f"COPY --link --from={name} {RECEIPT_ROOT}/{name}/ {RECEIPT_ROOT}/{name}/")
+    result = "\n".join(out)+"\n"
+    need(len(result.encode("utf-8")) <= 4*1024**2, "instrumented graph bound")
+    return result
+
+
+def tracked_modules(producer, revision):
+    """Read precisely the fixed producer module allowlist from verified HEAD."""
+    ordinary(producer, True)
+    need(whole.HEX.fullmatch(revision) and whole.cmd(["git", "-C", str(producer), "rev-parse", "HEAD"], capture=True).decode().strip() == revision,
+         "observer producer checkout identity")
+    data = {}; rows = {}
+    for name in MODULES:
+        path = producer/"windows"/name
+        raw = whole.read(ordinary(path), cap=2*1024**2)
+        actual = file_identity(path, cap=2*1024**2)
+        tracked = whole.cmd(["git", "-C", str(producer), "show", revision+":windows/"+name], capture=True)
+        need(raw == tracked and actual == {"bytes": len(raw), "sha256": whole.sha(raw)}, "observer module differs from producer commit")
+        data[name] = raw; rows[name] = actual
+    return data, rows
+
+
+def tracked_patch_tree(upstream, path):
+    """Bind the two actual extra stage patch mounts to the pinned Git tree."""
+    need(path in PATCH_STAGES.values(), "unknown stage patch tree")
+    root = upstream.joinpath(*PurePosixPath(path).parts); ordinary(root, True)
+    listing = whole.cmd(["git", "-C", str(upstream), "ls-tree", "-r", "-z", whole.COMMIT+":"+path], capture=True)
+    need(listing.endswith(b"\0") and len(listing) <= 64*1024, "invalid patch listing")
+    rows = {}; total = 0
+    for line in listing[:-1].split(b"\0"):
+        m = re.fullmatch(rb"(100644|100755) blob ([0-9a-f]{40})\t([A-Za-z0-9_.+/-]+)", line)
+        need(m is not None, "unsupported patch member")
+        mode, oid, rel = (v.decode("ascii") for v in m.groups()); p = provenance.canonical_rel(rel)
+        need(rel not in rows and len(rows) < 64, "patch member bound")
+        member = root.joinpath(*p.parts); raw = whole.read(ordinary(member), cap=2*1024**2)
+        row = file_identity(member, cap=2*1024**2)
+        need(whole.git_blob(raw) == oid and row == {"bytes": len(raw), "sha256": whole.sha(raw)}, "stage patch differs from Git")
+        if os.name == "posix":
+            need(bool(member.stat().st_mode & stat.S_IXUSR) == (mode == "100755"), "stage patch executable mode differs")
+        total += row["bytes"]; need(total <= 8*1024**2, "patch aggregate bound")
+        rows[rel] = {**row, "git_blob": oid, "git_mode": mode}
+    need(rows and members(root) == set(rows), "stage patch tree membership")
+    return {"path": path, "git_tree_listing_sha256": whole.sha(listing), "members": rows}
+
+
+def verify_patch_mount(desc, root):
+    expected = desc["observed_patch_tree"]
+    if expected is None:
+        need(root is None, "unexpected patch mount")
+        return
+    need(root is not None and expected["path"] == PATCH_STAGES.get(desc["recipe"]) and
+         whole.SHA.fullmatch(expected["git_tree_listing_sha256"]), "patch mount identity")
+    rows = expected["members"]
+    need(type(rows) is dict and 0 < len(rows) <= 64 and members(root) == set(rows), "patch mount membership")
+    total = 0
+    for rel, row in rows.items():
+        need(set(row) == {"bytes", "sha256", "git_blob", "git_mode"} and whole.HEX.fullmatch(row["git_blob"])
+             and row["git_mode"] in ("100644", "100755"), "patch mount member identity")
+        member = root.joinpath(*provenance.canonical_rel(rel).parts)
+        actual = file_identity(member, cap=2*1024**2)
+        need(actual == {k:row[k] for k in ("bytes", "sha256")}, "mounted stage patch changed")
+        if os.name == "posix":
+            need(bool(member.stat().st_mode & stat.S_IXUSR) == (row["git_mode"] == "100755"), "mounted patch executable mode differs")
+        total += actual["bytes"]; need(total <= 8*1024**2, "mounted patch aggregate bound")
+
+
+def write_exact(root, name, raw):
+    rel = provenance.canonical_rel(name)
+    need(type(raw) is bytes and 0 < len(raw) <= whole.MAX_META, "observer context member bound")
+    path = root.joinpath(*rel.parts); path.parent.mkdir(parents=True, exist_ok=True); ordinary(path.parent, True)
+    with path.open("xb") as f:
+        f.write(raw)
+    row = file_identity(path, cap=whole.MAX_META)
+    need(row == {"bytes": len(raw), "sha256": whole.sha(raw)}, "observer context copied bytes differ")
+    return row
+
+
+def prepare_context(upstream, producer, original, pinned_generated, recipes, sources, run):
+    """Create bounded observer context inside the exact owned upstream tree.
+
+    The caller supplied same-run source/cache receipts verified by whole
+    acquisition. Only their small canonical JSONs are copied; original source
+    archive mounts stay unchanged. Returns instrumented Dockerfile text, plan
+    and receipt; caller owns actual graph write/build after review.
+    """
+    ordinary(upstream, True)
+    need(whole.cmd(["git", "-C", str(upstream), "rev-parse", "HEAD"], capture=True).decode().strip() == whole.COMMIT,
+         "observer upstream checkout identity")
+    plan = provenance.stage_plan(original, recipes, sources, run)
+    for desc in plan:
+        patch = PATCH_STAGES.get(desc["recipe"])
+        desc["observed_patch_tree"] = tracked_patch_tree(upstream, patch) if patch else None
+    data, module_rows = tracked_modules(producer, run["recipe_revision"])
+    module_index = whole.canonical({"schema": SCHEMA, "producer_revision": run["recipe_revision"], "modules": module_rows})
+    module_sha = whole.sha(module_index); instrumented = instrument(original, pinned_generated, plan, module_sha)
+    root = upstream/CONTEXT; root.mkdir(); ordinary(root, True)
+    rows = {}; total = 0
+    def add(name, raw):
+        nonlocal total
+        need(name not in rows and 0 < len(raw) <= whole.MAX_META and total + len(raw) <= MAX_CONTEXT_BYTES,
+             "observer context aggregate cap")
+        rows[name] = write_exact(root, name, raw)
+        total += rows[name]["bytes"]
+    for name, raw in data.items():
+        add("modules/"+name, raw)
+    add("modules/index.json", module_index)
+    for desc in plan:
+        name = f"stages/{ordinal_name(desc)}"
+        add(name+".json", whole.canonical(desc))
+        source = desc["source"]
+        if source is not None:
+            archive = source["archive"]
+            need(whole.CACHE.fullmatch(".cache/downloads/"+archive) is not None, "invalid source receipt path")
+            path = upstream/".cache/downloads"/("rillframe-meta-"+archive.removesuffix(".tar.xz")+".json")
+            raw = whole.read(ordinary(path))
+            need(whole.sha(raw) == source["acquisition_receipt_sha256"], "actual acquisition receipt changed")
+            add(name+"-acquisition.json", raw)
+    fact = {"schema": SCHEMA, **run, "upstream_recipe_commit": whole.COMMIT,
+            "original_graph_sha256": whole.sha(original.encode("utf-8")),
+            "pinned_generated_graph_sha256": whole.sha(pinned_generated.encode("utf-8")),
+            "instrumented_graph_sha256": whole.sha(instrumented.encode("utf-8")),
+            "stage_plan_sha256": provenance.canonical_sha(plan), "module_index_sha256": module_sha,
+            "members": rows, "stage_count": len(plan), **provenance.NEGATIVE}
+    verify_context(upstream, fact)
+    return instrumented, plan, fact
+
+
+def verify_context(upstream, receipt):
+    root = upstream/CONTEXT; ordinary(root, True)
+    need(receipt["schema"] == SCHEMA and all(receipt[k] is False for k in provenance.NEGATIVE), "observer context receipt")
+    rows = receipt["members"]
+    need(type(rows) is dict and 0 < len(rows) <= 2*provenance.MAX_STAGES+len(MODULES)+1
+         and members(root) == set(rows), "observer context membership differs")
+    total = 0
+    for key, expected in rows.items():
+        rel = provenance.canonical_rel(key); path = root.joinpath(*rel.parts)
+        need(file_identity(path, cap=whole.MAX_META) == expected, "observer context member changed")
+        total += expected["bytes"]; need(total <= MAX_CONTEXT_BYTES, "observer context aggregate cap")
+
+
+def verify_module_mount(module_root, module_sha, revision):
+    raw = whole.read(ordinary(module_root/"index.json"))
+    need(whole.sha(raw) == module_sha, "observer module index changed")
+    data = provenance.load(module_root/"index.json")
+    need(provenance.canonical_sha(data) == module_sha and set(data) == {"schema", "producer_revision", "modules"} and data["schema"] == SCHEMA
+         and data["producer_revision"] == revision and set(data["modules"]) == set(MODULES)
+         and members(module_root) == set(MODULES)|{"index.json"}, "observer module membership")
+    for name in MODULES:
+        need(file_identity(module_root/name, cap=2*1024**2) == data["modules"][name], "observer module changed")
+
+
+def guest_phase(phase, desc, descriptor_sha, module_sha, prefix, recipe, cache, acquisition,
+                module_root, before_root, receipt_root, env, before_sha=None, patch_root=None):
+    """One observed stage boundary. CLI fixes guest paths and requires POSIX."""
+    need(provenance.canonical_sha(desc) == descriptor_sha and whole.SHA.fullmatch(module_sha)
+         and desc.get("schema") == provenance.SCHEMA and desc["upstream_recipe_commit"] == whole.COMMIT,
+         "observer descriptor identity")
+    need(env.get("TARGET") == "win64" and env.get("VARIANT") == "lgpl" and env.get("FFBUILD_TOOLCHAIN") == "x86_64-w64-mingw32"
+         and env.get("FFBUILD_PREFIX") == "/opt/ffbuild" and env.get("FFBUILD_DESTDIR") == "/opt/ffdest"
+         and env.get("FFBUILD_DESTPREFIX") == DESTPREFIX and env.get("SELF") == desc["recipe"]
+         and env.get("STAGENAME") == PurePosixPath(desc["recipe"]).stem, "unexpected observer stage environment")
+    verify_module_mount(module_root, module_sha, desc["recipe_revision"])
+    verify_patch_mount(desc, patch_root)
+    # Alias-specific outputs live outside DESTPREFIX. Only our exact receipt
+    # path is removed/created; shell retains before SHA across run_stage.
+    rel = PurePosixPath(receipt_name(desc)); start = before_root.joinpath(*rel.parts); result = receipt_root.joinpath(*rel.parts)
+    if phase == "before":
+        need(before_sha is None, "unexpected before receipt digest")
+        start.parent.mkdir(parents=True, exist_ok=True); ordinary(start.parent, True)
+        before = provenance.before_stage(desc, prefix, recipe, cache, acquisition)
+        whole.write(start, before)
+        return file_identity(start, cap=whole.MAX_META)["sha256"]
+    need(phase == "after" and type(before_sha) is str and whole.SHA.fullmatch(before_sha), "observer stage phase")
+    need(file_identity(start, cap=whole.MAX_META)["sha256"] == before_sha, "before receipt changed during stage")
+    before = provenance.load(start)
+    need(provenance.canonical_sha(before) == before_sha, "before receipt changed during read")
+    after = provenance.after_stage(desc, prefix, recipe, before, cache, acquisition)
+    result.parent.mkdir(parents=True, exist_ok=True); ordinary(result.parent, True)
+    whole.write(result, after)
+    start.unlink()
+    return None
+
+
+def collect_receipts(root, plan, context_receipt):
+    """Validate exact final-image receipt directory copied to owned scratch."""
+    ordinary(root, True)
+    need(context_receipt["schema"] == SCHEMA and all(context_receipt[k] is False for k in provenance.NEGATIVE)
+         and type(plan) is list and plan and provenance.canonical_sha(plan) == context_receipt["stage_plan_sha256"]
+         and len(plan) == context_receipt["stage_count"] and all(context_receipt[k] == plan[0][k]
+             for k in ("recipe_revision", "run_id", "run_attempt", "candidate_version")), "final observer plan differs")
+    expected = {receipt_name(desc) for desc in plan}
+    need(len(expected) == len(plan) and members(root) == expected, "final observer receipt membership differs")
+    receipts = []; rows = {}; total = 0
+    for desc in plan:
+        name = receipt_name(desc); path = root.joinpath(*PurePosixPath(name).parts)
+        row = file_identity(path, cap=whole.MAX_META); total += row["bytes"]
+        need(total <= provenance.MAX_RECEIPT_METADATA, "final observer receipts cap")
+        value = provenance.load(path)
+        need(provenance.canonical_sha(value) == row["sha256"], "final observer receipt changed")
+        receipts.append(value); rows[name] = row
+    provenance.validate_receipts(plan, receipts)
+    return receipts, {"schema": SCHEMA, "stage_plan_sha256": provenance.canonical_sha(plan),
+                      "context_sha256": provenance.canonical_sha(context_receipt), "stage_receipt_members": rows,
+                      "stage_receipt_member_bytes": total, **provenance.NEGATIVE}
+
+
+def main(argv):
+    # Explicit fixed POSIX stage-side entry points only. No build command,
+    # host upload or workflow activation. Args are only literal SHA values.
+    need(os.name == "posix" and len(argv) in (3,4) and argv[0] in ("before", "after")
+         and (argv[0] == "before") == (len(argv) == 3), "unsupported stage observer operation")
+    phase, desc_sha, module_sha = argv[:3]
+    need(whole.SHA.fullmatch(desc_sha) and whole.SHA.fullmatch(module_sha), "observer SHA arguments")
+    desc = provenance.load(Path(DESCRIPTOR_MOUNT)); before_sha = argv[3] if len(argv) == 4 else None
+    cache = Path("/cache.tar.xz") if desc["source"] is not None else None
+    acquisition = Path(ACQUISITION_MOUNT) if cache is not None else None
+    patch = Path("/patches") if desc["observed_patch_tree"] is not None else None
+    result = guest_phase(phase, desc, desc_sha, module_sha, Path(DESTPREFIX), Path("/stage.sh"), cache, acquisition,
+                         Path(MODULE_MOUNT), Path(START_ROOT), Path(RECEIPT_ROOT), os.environ, before_sha, patch)
+    if result is not None:
+        print(result, flush=True)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
