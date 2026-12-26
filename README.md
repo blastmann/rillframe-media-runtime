@@ -4,7 +4,9 @@ Build native playback libraries independently of the Rillframe client. The repos
 
 ## Versioned dependency releases
 
-1. Dispatch **Windows media runtime** or **Android media runtime** on `main`. Use a fresh successful run, not a retry of another run. Wait until it produces the platform artifact.
+Windows fresh candidate builds are described below and cannot be promoted yet. The existing Android promotion lane remains unchanged.
+
+1. Dispatch **Android media runtime** on `main`. Use a fresh successful run, not a retry of another run. Wait until it produces the platform artifact.
 2. Invoke **Promote versioned media runtime** from `main` with the platform, the run ID and a new `MAJOR.MINOR.PATCH`. Keep **publish** unchecked to validate without writing a tag or release.
 3. After reviewing the binary/source/license evidence, redispatch the same validated inputs with **publish** checked. The intentionally separate job checks the original Actions artifact and its embedded checksums again. It first creates and checks a new tag pointing to the verified build commit. Only then does it create a new draft, verify asset names and hashes on GitHub, and publish that draft. It does not rebuild or update an existing release. If verification fails after creating a draft, leave it unpublished for manual inspection; this workflow does not edit existing drafts or move tags.
 
@@ -33,11 +35,17 @@ The Android recipe enables FFmpeg GPL and version3 options. Review all upstream 
 
 Build the Windows x64 libmpv DLL and its statically linked FFmpeg in the pinned LGPL variant of the FFmpeg-Builds container. No client code, credentials or Jellyfin server are required.
 
-Run **Windows media runtime** manually in Actions. The workflow checks out exact source revisions, applies the build-only changes in `build.sh`, runs upstream tests and records the dependency versions, link inputs, license texts and source snapshots. Download the artifact from the run and verify it with `sha256sum -c SHA256SUMS` in its root.
+Run **Windows media runtime** manually in Actions with a new `candidate_version` (MAJOR.MINOR.PATCH). Keep the deprecated `publish_release` unchecked; Windows promotion is deliberately blocked until corresponding source, notice, link closure and relink evidence are reviewed. Blank candidate version retains the existing proof-only artifact naming.
+
+A successful fresh dispatch uploads `rillframe-media-windows-x64-candidate-<version>-<revision>` and the separate existing link-evidence artifact. The runtime installs no private client code and includes `build/fresh-candidate.json` in its embedded checksums. The manifest binds the exact CI run/attempt/recipe, packaged and linked DLL hashes, pointer and producer intake digest. The output is a build candidate only; the current source snapshots are partial. It does not establish source assembly, full corresponding source, notices, actual link closure, relink, historical binary correspondence or release authorization. Actual artifact ID and ZIP digest are obtained after upload and must be verified in a separate review. No release or tag is created, and reruns of a versioned candidate are rejected. Use a fresh dispatch for replacement candidate evidence.
+
+Next stage: stage and build the remaining actual FFbuild/link dependencies from pinned sources, retain toolchain/runtime and required relink inputs, map every map/LOAD/member and notice to that same-run material, verify independent rebuild/relink and review distribution obligations before implementing a new Windows promoter. The historical archive workflow and Android workflow are unchanged.
+
+The Windows workflow The workflow checks out exact source revisions, applies the build-only changes in `build.sh`, runs upstream tests and records the dependency versions, link inputs, license texts and source snapshots. Download the artifact from the run and verify it with `sha256sum -c SHA256SUMS` in its root.
 
 For a local build on Linux, run the same image listed in the workflow with a clean checkout mounted at /src, working directory /src and command `bash build.sh`. Build output goes into out/. Use a new checkout for each build.
 
-Build artifacts are for evaluation. Before redistribution review the entire linked dependency set including prebuilt libraries in the container, corresponding sources and relinking requirements. The workflow can optionally publish an evaluation pre-release; it does not sign binaries.
+Build artifacts are for evaluation. Before redistribution review the entire linked dependency set including prebuilt libraries in the container, corresponding sources and relinking requirements. The Windows workflow produces review artifacts only; it does not sign or publish binaries.
 
 ### Proof-only replacement of unavailable container digest
 
@@ -230,9 +238,8 @@ silently add link maps, object files or other large review material to the
 runtime ZIP. Retain the actual evidence independently of Actions' 14-day
 retention. The workflow remains manual workflow_dispatch only: push and PR
 cannot trigger it. For a proof-only run leave `publish_release` false;
-review branches cannot publish, and uploading Actions artifacts is not publishing
-a release. Existing explicitly requested main-branch evaluation releases and the
-separate promotion workflow remain distinct.
+Windows branches cannot publish, and uploading Actions artifacts is not publishing
+a release. Existing historical releases and Android promotion remain distinct.
 A local build has no authenticated Actions run identity; its
 intake records null for run ID and attempt.
 
@@ -322,7 +329,7 @@ is claimed. Do not infer complete corresponding source, actual binary
 correspondence, assembly, relink, or release authorization from this receipt;
 all those flags remain explicitly false.
 
-The existing online `build.sh` path and release workflows are unchanged.
+This prerequisite does not replace the existing online `build.sh` path.
 This is a prerequisite for a future offline producer lane, not an option
 that silently trusts or substitutes prebuilt materials for those actual
 inputs.
@@ -372,11 +379,7 @@ No workflow trigger, download, producer build or release is added.
 
 ## Versioned evaluation archives
 
-Both workflows retain their existing 14-day Actions artifacts. To additionally
-archive a successful build in GitHub Releases, manually dispatch the platform
-workflow with `publish_release=true` and `release_version=0.1.0` (replace with
-an unused numeric major.minor.patch version). The tags are independent:
-`windows-v0.1.0` and `android-v0.1.0`.
+Both workflows retain 14-day Actions artifacts. Windows builds cannot publish; the existing `windows-v0.1.0` archive remains historical and unchanged. To archive a successful Android build in GitHub Releases, manually dispatch its workflow with `publish_release=true` and `release_version=0.1.0` (replace with an unused numeric major.minor.patch version).
 
 The release contains `rillframe-media-windows-x64-0.1.0.zip` or
 `rillframe-media-android-0.1.0.zip` and an outer `SHA256SUMS`. The ZIP contains
