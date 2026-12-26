@@ -624,10 +624,8 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False):
     # no workflow input, environment flag or publish path is provided here.
     need(local_handoff_review is None or callable(local_handoff_review),"invalid local review hook")
     # No public input or env flag enables the separately reviewed direct path.
-    # It currently copies only the bounded quarantine materials. The local
-    # raw-byte review hook still needs direct-stage retention integration.
-    need(type(direct_offline_runtime) is bool and not (direct_offline_runtime and local_handoff_review is not None),
-         "direct runtime/local byte handoff combination not implemented")
+    # Local byte retention is reachable only through the explicit Python hook.
+    need(type(direct_offline_runtime) is bool,"direct runtime option must be explicit Boolean")
     e=os.environ;work,temp=hosted(e);clean=clean_env(e)
     need(shutil.which("docker") and shutil.which("git"),"hosted producer tooling")
     need(shutil.disk_usage(temp).free>=30*GIB,"whole-prefix scratch capacity insufficient")
@@ -703,9 +701,10 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False):
         need(cmd(["docker","image","inspect","--format","{{.Id}}",image],capture=True).decode().strip()==image,"fresh image identity")
         need(shutil.disk_usage(temp).free>=5*GIB,"insufficient scratch before final runtime")
         runtime_work=work;direct_runtime_receipt=None
+        handoff_root=top/"local-handoff"
         if direct_offline_runtime:
             from whole_direct_runtime import run as run_direct
-            runtime_work,direct_runtime_receipt=run_direct(work,temp,top,image)
+            runtime_work,direct_runtime_receipt=run_direct(work,temp,top,image,handoff_root=handoff_root if local_handoff_review is not None else None)
         else:
             renv={k:e[k] for k in ("GITHUB_ACTIONS","GITHUB_REPOSITORY","GITHUB_REF","GITHUB_EVENT_NAME","GITHUB_RUN_ID",
                                    "GITHUB_RUN_ATTEMPT","GITHUB_SHA","RILLFRAME_CANDIDATE_VERSION","GITHUB_WORKFLOW_REF")}
@@ -714,7 +713,6 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False):
             script="python3 -B windows/fresh_whole_prefix.py observe-prefix /opt/ffbuild prefix-before.json && bash build.sh && python3 -B windows/fresh_whole_prefix.py observe-prefix /opt/ffbuild prefix-after.json"
             mounts=["--mount",f"type=bind,src={work},dst=/workspace/producer"]
             expected_mounts={"/workspace/producer":str(work)}
-            handoff_root=top/"local-handoff"
             if local_handoff_review is not None:
                 # No bytes leave this job or private runner-owned scratch here.
                 need(shutil.disk_usage(temp).free>=25*GIB,"insufficient local handoff scratch capacity")
@@ -762,14 +760,15 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False):
             cmd(["git","-C",str(work),"archive","--format=tar","--prefix=producer-recipe/",
                 "--output="+str(producer_recipe_archive),e["GITHUB_SHA"]],timeout=180)
             local_stage=graph_stage(handoff_root,up,sources,recipe_records,base_evidence/"base-prefix.json",
-                work,original,sha(generated.encode()),sha(acquisition.encode()),
+                runtime_work,original,sha(generated.encode()),sha(acquisition.encode()),
                 {"base-prefix.json":sha(base_raw),"prefix-before.json":sha(before_raw),"prefix-after.json":sha(after_raw)},
                 e,image,{"runtime_binary_sha256":binary["sha256"],"producer_output_checksums_sha256":producer_checksums_sha,
                     "candidate_manifest_sha256":candidate_manifest_sha,
                     "link_material_receipt_sha256":sha(material_raw),
                     "producer_link_intake_sha256":candidate["producer_link_intake_sha256"]},
-                {"direct_build":Path("/workspace/producer/work/mpv/build"),"opaque_ffbuild_prefix":Path("/opt/ffbuild"),
-                    "cross_toolchain":Path("/opt/ct-ng")},original_recipe_archive,tree,producer_recipe_archive,producer_tree)
+                {"direct_build":Path("/work/producer/work/mpv/build" if direct_offline_runtime else "/workspace/producer/work/mpv/build"),
+                    "opaque_ffbuild_prefix":Path("/opt/ffbuild"),"cross_toolchain":Path("/opt/ct-ng")},
+                original_recipe_archive,tree,producer_recipe_archive,producer_tree,direct_runtime_receipt=direct_runtime_receipt)
             # The hook receives the local byte tree before scratch cleanup.
             # No hook is currently supplied; adding one requires a separate
             # reviewed policy and workflow. This module does not transfer bytes.

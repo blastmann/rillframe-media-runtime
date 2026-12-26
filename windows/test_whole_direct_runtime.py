@@ -80,8 +80,15 @@ class WholeDirect(unittest.TestCase):
         self.assertIn("direct_offline_runtime=False",script)
         self.assertNotIn("direct_offline_runtime",workflow)
         self.assertNotIn("whole_direct_runtime",workflow)
+        # Explicit protected Python call may now reach the hosted gate with
+        # both options; public CLI can still supply neither. Invalid types
+        # refuse before any work, and this fixture executes no producer.
+        with patch.object(whole,"hosted",side_effect=ValueError("hosted gate")) as hosted:
+            with self.assertRaisesRegex(ValueError,"hosted gate"):
+                whole.run(direct_offline_runtime=True,local_handoff_review=lambda *_:None)
+            hosted.assert_called_once()
         with patch.object(whole,"hosted") as hosted:
-            with self.assertRaises(ValueError):whole.run(direct_offline_runtime=True,local_handoff_review=lambda *_:None)
+            with self.assertRaises(ValueError):whole.run(direct_offline_runtime="true")
             hosted.assert_not_called()
 
 
