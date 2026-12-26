@@ -1,0 +1,162 @@
+from pathlib import Path, PurePosixPath
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import fresh_whole_prefix as whole
+import whole_stage_observer as observer
+import whole_stage_provenance as p
+from test_whole_stage_provenance import graph_fixture, RUN, SOURCE, SCRIPT, ident
+
+
+class ObserverTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.root = Path(self.tmp.name).resolve()
+        self.original, self.recipes, self.sources = graph_fixture()
+        self.generated = whole.graph(self.original)[0]
+        self.producer = self.root/"producer"; self.producer.mkdir(); (self.producer/"windows").mkdir()
+        self.upstream = self.root/"upstream"; self.upstream.mkdir()
+        for target in (self.producer, self.upstream):
+            self.git(target, "init", "-q"); self.git(target, "config", "core.autocrlf", "false")
+            self.git(target, "config", "user.name", "Fixture"); self.git(target, "config", "user.email", "fixture@example.invalid")
+            self.git(target, "config", "commit.gpgsign", "false")
+        for module in observer.MODULES:
+            (self.producer/"windows"/module).write_bytes(("# fixture "+module+"\n").encode("ascii"))
+        (self.upstream/"source.txt").write_bytes(b"upstream fixture\n")
+        for path in observer.PATCH_STAGES.values():
+            root = self.upstream/path; root.mkdir(parents=True); (root/"fixture.patch").write_bytes(b"patch content\n")
+        for target in (self.producer, self.upstream):
+            self.git(target, "add", "."); self.git(target, "commit", "-qm", "fixture")
+        self.revision = self.git(self.producer, "rev-parse", "HEAD").decode().strip()
+        self.upstream_revision = self.git(self.upstream, "rev-parse", "HEAD").decode().strip()
+        self.run = {**RUN, "recipe_revision": self.revision}
+        self.pin_patch = patch.object(whole, "COMMIT", self.upstream_revision); self.pin_patch.start()
+        self.addCleanup(self.pin_patch.stop)
+        cache = self.upstream/".cache/downloads"; cache.mkdir(parents=True)
+        for row in self.sources:
+            (cache/row["cache_archive"]).write_bytes(SOURCE)
+            receipt = {k:v for k,v in row.items() if k not in ("cache_archive", "bytes", "sha256")}
+            (cache/("rillframe-meta-"+row["cache_archive"].removesuffix(".tar.xz")+".json")).write_bytes(whole.canonical(receipt))
+        self.recipe = self.root/"stage.sh"; self.recipe.write_bytes(SCRIPT)
+        self.before = self.root/"before"; self.receipts = self.root/"receipts"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def git(self, root, *args):
+        return whole.cmd(["git", "-c", "core.hooksPath="+str(self.root/"not-a-hook-dir"), "-C", str(root), *args], capture=True)
+
+    def prepare(self):
+        return observer.prepare_context(self.upstream, self.producer, self.original, self.generated,
+                                        self.recipes, self.sources, self.run)
+
+    def env(self, desc):
+        return {"TARGET": "win64", "VARIANT": "lgpl", "FFBUILD_TOOLCHAIN": "x86_64-w64-mingw32",
+                "FFBUILD_PREFIX": "/opt/ffbuild", "FFBUILD_DESTDIR": "/opt/ffdest", "FFBUILD_DESTPREFIX": observer.DESTPREFIX,
+                "SELF": desc["recipe"], "STAGENAME": PurePosixPath(desc["recipe"]).stem}
+
+    def phase(self, phase, desc, fact, before_sha=None):
+        context = self.upstream/observer.CONTEXT
+        s = desc["source"]; cache = self.upstream/".cache/downloads"/s["archive"] if s else None
+        acquisition = context/"stages"/(observer.ordinal_name(desc)+"-acquisition.json") if s else None
+        prefix = self.root/"observed-prefix"/desc["stage_alias"]
+        return observer.guest_phase(phase, desc, p.canonical_sha(desc), fact["module_index_sha256"], prefix, self.recipe,
+                                    cache, acquisition, context/"modules", self.before, self.receipts, self.env(desc), before_sha,
+                                    self.upstream/desc["observed_patch_tree"]["path"] if desc["observed_patch_tree"] else None)
+
+    def test_exact_graph_transformation_and_frozen_context(self):
+        graph, plan, fact = self.prepare()
+        self.assertEqual(graph.count(" run_stage /stage.sh"), self.generated.count(" run_stage /stage.sh"))
+        self.assertEqual(graph.count("RILLFRAME_STAGE_BEFORE=\"$("), len(plan))
+        self.assertEqual(graph.count('"$RILLFRAME_STAGE_BEFORE"'), len(plan))
+        self.assertEqual(graph.count("dst="+observer.ACQUISITION_MOUNT), len(self.sources))
+        self.assertEqual(graph.count("dst="+observer.DESCRIPTOR_MOUNT), len(plan))
+        for line in self.generated.splitlines():
+            if "dst=/stage.sh" not in line:
+                self.assertIn(line, graph.splitlines())
+        for alias in {desc["stage_alias"] for desc in plan}:
+            self.assertEqual(graph.count(f"COPY --link --from={alias} {observer.RECEIPT_ROOT}/{alias}/ {observer.RECEIPT_ROOT}/{alias}/"), 1)
+        self.assertEqual(fact["instrumented_graph_sha256"], whole.sha(graph.encode()))
+        self.assertEqual(fact["stage_plan_sha256"], p.canonical_sha(plan))
+        self.assertTrue(all(fact[k] is False for k in p.NEGATIVE))
+        observer.verify_context(self.upstream, fact)
+        ctx = self.upstream/observer.CONTEXT
+        (ctx/"stages/000.json").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "context member changed"):
+            observer.verify_context(self.upstream, fact)
+
+    def test_unsupported_invocation_refuses_before_writing_context(self):
+        original = self.original.replace(" run_stage /stage.sh", " run_stage /stage.sh arbitrary-extra", 1)
+        generated = whole.graph(original)[0]
+        with self.assertRaisesRegex(ValueError, "unsupported original stage invocation"):
+            observer.prepare_context(self.upstream, self.producer, original, generated, self.recipes, self.sources, self.run)
+        self.assertFalse((self.upstream/observer.CONTEXT).exists())
+
+    def test_untracked_producer_material_refused(self):
+        (self.producer/"windows/whole_stage_observer.py").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "differs from producer commit"):
+            self.prepare()
+        self.assertFalse((self.upstream/observer.CONTEXT).exists())
+
+    def test_context_aggregate_cap_enforced_before_copy(self):
+        with patch.object(observer, "MAX_CONTEXT_BYTES", 120), self.assertRaisesRegex(ValueError, "context aggregate cap"):
+            self.prepare()
+        # A rejected staging attempt cannot exceed the bound even before the
+        # final complete-context verifier runs.
+        root = self.upstream/observer.CONTEXT
+        self.assertLessEqual(sum(path.stat().st_size for path in root.rglob("*") if path.is_file()), 120)
+
+    def test_exact_upstream_patch_mount_and_real_patch_bytes_verified(self):
+        # The pinned graph has two explicit extra patch mount forms; model one
+        # without inventing a generic patch mount syntax or new acquisition.
+        before = "scripts.d/50-other.sh"; after = "scripts.d/50-aom.sh"
+        self.recipes[after] = self.recipes.pop(before)
+        row = next(r for r in self.sources if r["stage"] == "50-other")
+        old = row["cache_archive"]; row["stage"] = "50-aom"; row["cache_archive"] = old.replace("50-other", "50-aom")
+        cache = self.upstream/".cache/downloads"
+        (cache/row["cache_archive"]).write_bytes(SOURCE)
+        (cache/("rillframe-meta-"+row["cache_archive"].removesuffix(".tar.xz")+".json")).write_bytes(
+            whole.canonical({k:v for k,v in row.items() if k not in ("cache_archive", "bytes", "sha256")}))
+        self.original = self.original.replace(before, after).replace(old+",dst=/cache.tar.xz run_stage",
+          row["cache_archive"]+",dst=/cache.tar.xz --mount=src=patches/aom,dst=/patches run_stage")
+        self.generated = whole.graph(self.original)[0]
+        graph, plan, fact = self.prepare(); desc = next(d for d in plan if d["recipe"] == after)
+        self.assertIn("--mount=src=patches/aom,dst=/patches", graph)
+        self.assertEqual(desc["observed_patch_tree"]["members"]["fixture.patch"]["sha256"], whole.sha(b"patch content\n"))
+        before_sha = self.phase("before", desc, fact)
+        (self.upstream/"patches/aom/fixture.patch").write_bytes(b"changed patch")
+        with self.assertRaisesRegex(ValueError, "mounted stage patch changed"):
+            self.phase("after", desc, fact, before_sha)
+
+    def test_observed_stage_receipts_and_final_collection(self):
+        _, plan, fact = self.prepare()
+        for desc in plan:
+            before_sha = self.phase("before", desc, fact)
+            prefix = self.root/"observed-prefix"/desc["stage_alias"]/"lib"; prefix.mkdir(parents=True, exist_ok=True)
+            child = prefix/"one.a"; child.write_bytes(f"stage {desc['ordinal']}".encode())
+            self.phase("after", desc, fact, before_sha)
+        receipts, summary = observer.collect_receipts(self.receipts, plan, fact)
+        self.assertEqual(len(receipts), len(plan))
+        self.assertEqual(summary["stage_plan_sha256"], p.canonical_sha(plan))
+        self.assertTrue(all(summary[k] is False for k in p.NEGATIVE))
+        self.assertEqual(receipts[1]["before"]["files"]["lib/one.a"], ident(b"stage 0"))
+        self.assertEqual(receipts[1]["added_or_changed"]["lib/one.a"], ident(b"stage 1"))
+        self.assertFalse(any(self.before.rglob("*.json")))
+        (self.receipts/"unexpected.json").write_bytes(b"{}\n")
+        with self.assertRaisesRegex(ValueError, "membership differs"):
+            observer.collect_receipts(self.receipts, plan, fact)
+
+    def test_before_receipt_hash_and_module_index_checked(self):
+        _, plan, fact = self.prepare(); desc = plan[0]
+        before_sha = self.phase("before", desc, fact)
+        (self.before/observer.receipt_name(desc)).write_bytes(b"{}\n")
+        with self.assertRaisesRegex(ValueError, "before receipt changed"):
+            self.phase("after", desc, fact, before_sha)
+        self.assertFalse(self.receipts.exists())
+        (self.upstream/observer.CONTEXT/"modules/whole_stage_observer.py").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "observer module changed"):
+            self.phase("before", plan[1], fact)
+
+
+if __name__ == "__main__":
+    unittest.main()
