@@ -9,6 +9,7 @@ import sys
 from zipfile import ZipFile
 
 from source_cache import source_lock
+from licence_profile import profile_identity, profile_receipt
 
 VERSION = re.compile(r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}\Z")
 SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -49,8 +50,10 @@ def identity(env):
              "blastmann/rillframe-media-runtime/.github/workflows/android.yml@refs/heads/main",
              "blastmann/rillframe-media-runtime/.github/workflows/build-runtime-candidate.yml@refs/heads/main")
          and VERSION.fullmatch(v) and re.fullmatch(r"[0-9a-f]{40}", rev) and re.fullmatch(r"[1-9][0-9]{0,17}", run), "invalid fresh candidate identity")
+    profile = profile_identity(env)
+    prefix = "rillframe-media-android-candidate-lgpl" if profile == "lgpl" else "rillframe-media-android-candidate"
     return {"candidate_version": v, "recipe_revision": rev, "run_id": int(run), "run_attempt": 1,
-            "runtime_artifact_name": f"rillframe-media-android-candidate-{v}-{rev}"}
+            "runtime_artifact_name": f"{prefix}-{v}-{rev}"}
 
 
 def verify_runtime(path, sums):
@@ -118,12 +121,16 @@ def manifest(out, ndk, env):
         observed_tools[name] = digest(path, allow_hardlink=True)
     meson = build / "meson.txt"
     need(digest(meson, 128)["bytes"] > 0 and meson.read_text(encoding="ascii").strip() == "1.12.1", "wrong Meson version")
-    return {"schema": "rillframe-android-media-fresh-candidate-v1", **ident,
+    result = {"schema": "rillframe-android-media-fresh-candidate-v1", **ident,
             "runtime_zip": binary, "native_libraries_sha256": native, "source_lock": digest(lock, 16*1024),
             "sources": source_records, "observed_notices": notices, "ndk_properties": props,
             "ndk_tool_bytes": observed_tools, "meson_version": "1.12.1", "status": "BUILD_CANDIDATE_ONLY",
             "full_corresponding_source_verified": False, "notice_completeness_verified": False,
             "actual_link_closure_verified": False, "relink_verified": False, "release_authorized": False}
+    if profile_identity(env) == "lgpl":
+        result["schema"] = "rillframe-android-media-lgpl-candidate-v1"
+        result["android_license_profile"] = profile_receipt(build)
+    return result
 
 
 def main():
