@@ -1,0 +1,5 @@
+# Public Windows source projection: three PKCS recursive children
+
+Separate proof of three fixed public Git export projections of python-ecdsa, tlsfuzzer and tlslite-ng: these are the distinct nested revisions listed by exact public parent repository metadata, not the previously captured versions. Original public .gitmodules URLs and exact commit/tree metadata independently verified; no redirect or mirror substitution. The three exact child tree metadata results contained no additional gitlinks, still not a source-assembly or actual build-membership claim.
+
+Reuses reviewed bounded stock Git exporter, no source execution/build/install or release. Exact branch-only hosted success requires all three projections and artifact upload; 14-minute overall, 4-minute commands, 25-minute job, 384 MiB per file/uncompressed tar, 60,000 members, 192 MiB artifact, 1 GiB sampled scratch, 3-day retention. All closure/relink/release flags false. Git export attributes can omit or transform bytes. Not a parent source tree or durable source distribution.
