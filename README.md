@@ -77,6 +77,27 @@ Dispatch this candidate with `publish_release=false` and retain the separate
 review artifact. Actual compatibility, source/notice/relink completeness,
 binary identity and distribution review remain open until evidence is reviewed.
 
+### Vulkan header compatibility for the proof candidate
+
+Proof-only run [51886270480](https://github.com/blastmann/rillframe-media-runtime/actions/runs/51886270480)
+reached compilation but failed at `libavutil/hwcontext_vulkan.c:763` because
+`VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME` is absent. The replacement FFbuild
+recipe [pins Vulkan-Headers v1.4.372](https://github.com/FFmpeg-Builds/FFmpeg-Builds/blob/a205323295fe2ab7b3b7c459c73cd5b025fdce48/scripts.d/47-vulkan/40-vulkan-headers.sh)
+(commit `b32b336a4e540ca06c830c48deee337b6f5bca20`). Khronos had permanently
+disabled the extension in its registry and removed the header macro in 1.4.370.
+The pinned FFmpeg 6821e70fc6c4ed591f2772de32eb5f3796fe7dd7 predates FFmpeg's
+[exact upstream compatibility fix](https://github.com/FFmpeg/FFmpeg/commit/8538c65284488a4d6fb16e1a2f1624269b98e7bc).
+
+The vendored patch `windows/ffmpeg-vulkan-portability-subset.patch` is that
+single upstream hunk: spell the identical extension name as a string literal
+and explain why existing portability implementations still require it when
+advertised. This does not disable Vulkan, remove the optional-extension entry,
+change codec options or update the FFmpeg revision. The build checks the patch
+against the exact fetched source, applies it before compilation, retains the
+original source archive plus the exact patch in the checksum-covered output,
+and fails if `CONFIG_VULKAN` is not enabled. New build/decoder compatibility
+and the producer evidence gates still require an actual proof-only run.
+
 ### Separate Windows producer link evidence
 
 The Windows recipe instruments only the pinned upstream libmpv Meson target

@@ -21,6 +21,11 @@ fetch_source() {
 fetch_source mpv https://github.com/mpv-player/mpv.git 97f1d50712d2f1256a6a99a5031a91ba9804e65b
 cd mpv
 fetch_source ffmpeg https://github.com/FFmpeg/FFmpeg.git 6821e70fc6c4ed591f2772de32eb5f3796fe7dd7
+# FFmpeg upstream fix 8538c652: Vulkan-Headers 1.4.370 removed the macro.
+# Keep the exact FFmpeg revision and original source archive, and retain the patch.
+git -C ffmpeg apply --check "$root/windows/ffmpeg-vulkan-portability-subset.patch"
+git -C ffmpeg apply "$root/windows/ffmpeg-vulkan-portability-subset.patch"
+cp "$root/windows/ffmpeg-vulkan-portability-subset.patch" "$root/out/build/"
 fetch_source LuaJIT https://github.com/LuaJIT/LuaJIT.git b82d612fe6d4d9901e63cb9fb9d7ddd201b03180
 fetch_source libsixel https://github.com/saitoha/libsixel.git c6df738c808e73d60ef641f9561c8158e3ec9543
 fetch_source libarchive https://github.com/libarchive/libarchive.git d8f47bcb67378c00ec2000e5f2fd092dcd52351d
@@ -36,6 +41,7 @@ LC_ALL=C ./ci/build-mingw64-full.sh 2>&1 | tee "$root/work/producer-verbose.log"
 [[ $(git -C windows-rs rev-parse HEAD) == 65c0c07b5b88ac031cf56acddd9f892efee1634a ]]
 grep -q '^#define CONFIG_GPL 0$' ffmpeg/config.h
 grep -q '^#define CONFIG_NONFREE 0$' ffmpeg/config.h
+grep -q '^#define CONFIG_VULKAN 1$' ffmpeg/config.h
 cp artifact-libmpv/{libmpv-2.dll,LICENSE.LGPL,build-details.md} "$root/out/runtime/"
 cp ffmpeg/config.h build/meson-info/intro-dependencies.json "$root/out/build/"
 git diff -- ci meson.build > "$root/out/build/mpv-build.patch"
