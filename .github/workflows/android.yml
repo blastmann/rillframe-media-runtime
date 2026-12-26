@@ -1,11 +1,23 @@
 name: Android media runtime
 on:
+  workflow_call:
+    inputs:
+      publish_release:
+        type: boolean
+        default: false
+      candidate_version:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       publish_release:
         description: Deprecated; use Promote versioned media runtime (Android builds cannot publish)
         type: boolean
         default: false
+      candidate_version:
+        description: Optional candidate version (MAJOR.MINOR.PATCH); blank retains legacy standalone artifact name
+        type: string
+        required: false
       release_version:
         description: Deprecated; select version in the separate promoter
         type: string
@@ -17,13 +29,28 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
-      - name: Reject deprecated direct publication
+      - name: Validate candidate request and reject direct publication
+        id: candidate
         shell: bash
         env:
           PUBLISH: ${{ inputs.publish_release }}
+          VERSION: ${{ inputs.candidate_version }}
         run: |
           set -euo pipefail
           [[ "$PUBLISH" == false ]] || { echo "Android builds cannot publish; use the separate main-branch promoter"; exit 1; }
+          [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$GITHUB_WORKFLOW_REF" == 'blastmann/rillframe-media-runtime/.github/workflows/build-runtime-candidate.yml@refs/heads/main' ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main && -n "$VERSION" ]]
+          else
+            [[ "$GITHUB_WORKFLOW_REF" == blastmann/rillframe-media-runtime/.github/workflows/android.yml@* ]]
+          fi
+          if [[ -n "$VERSION" ]]; then
+            [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ && "$GITHUB_REF" == refs/heads/main && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+            name="rillframe-media-android-candidate-$VERSION-$GITHUB_SHA"
+          else
+            name="rillframe-media-android-$GITHUB_SHA"
+          fi
+          echo "runtime_name=$name" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -38,11 +65,30 @@ jobs:
           if [[ ! -x "$ANDROID_HOME/ndk/30.0.16248370/ndk-build" ]]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "ndk;30.0.16248370"
           fi
+      - name: Verify candidate and cache fixtures
+        if: inputs.candidate_version != ''
+        run: python3 -B -m unittest discover -s android -p 'test_candidate*.py'
+      - name: Restore only immutable public source archives
+        if: inputs.candidate_version != ''
+        id: source_cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/rillframe-media-android-source-v1
+          key: android-source-v1-${{ runner.os }}-ndk30.0.16248370-meson1.12.1-${{ hashFiles('android/sources.lock', 'android/build.sh', 'android/source_cache.py') }}
       - name: Build and inspect three Android ABIs
         run: bash android/build.sh
+        env:
+          RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+      - name: Save verified immutable source archives only
+        if: inputs.candidate_version != '' && steps.source_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/rillframe-media-android-source-v1
+          key: ${{ steps.source_cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: rillframe-media-android-${{ github.sha }}
+          name: ${{ steps.candidate.outputs.runtime_name }}
           path: out/
           if-no-files-found: error
           retention-days: 14
+          overwrite: false
