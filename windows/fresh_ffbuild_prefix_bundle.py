@@ -58,7 +58,17 @@ def profile(component,files):
     for n in names:path_name(n)
     return archives
 
-def pc_metadata(raw):
+# Exact pinned zlib source zlib.pc.in (Git blob f247bd7f8471c7fc3b24078c10fb94d69282b1fd,
+# SHA256 b40b72f1726380f0575283b6a4a4bec781d4d3d994638b490a10b3156a10f508).
+# configure extracts VER from pinned zlib.h and substitutes variables; the
+# official recipe selects --prefix=/opt/ffbuild --static. License is a
+# literal non-executing field in that template, not a new generic field.
+ZLIB_PC_FIELDS={"Name":"zlib","Description":"zlib compression library","Version":"1.4.0.1-motley",
+                "License":"Zlib","Requires":"","Libs":"-L${libdir} -L${sharedlibdir} -lz","Cflags":"-I${includedir}"}
+ZLIB_PC_RESOLVED={"prefix":"/opt/ffbuild","exec_prefix":"/opt/ffbuild","libdir":"/opt/ffbuild/lib",
+                  "sharedlibdir":"/opt/ffbuild/lib","includedir":"/opt/ffbuild/include"}
+
+def pc_metadata(raw,*,component=None):
     """Metadata-only strict prefix profile. No shell, tool or link execution."""
     need(0<len(raw)<=64*1024 and bytes([0]) not in raw,"pkg-config bound")
     text=raw.decode("utf-8","strict")
@@ -66,6 +76,7 @@ def pc_metadata(raw):
     need(not any(x in text for x in ("$(",chr(96),chr(92),"-Wl,-rpath")),"unsafe pkg-config metadata")
     variables={};fields={};valid_vars={"prefix","exec_prefix","libdir","sharedlibdir","includedir"}
     valid_fields={"Name","Description","Version","URL","Requires","Requires.private","Conflicts","Libs","Libs.private","Cflags"}
+    if component=="zlib":valid_fields=set(ZLIB_PC_FIELDS)
     for line in text.splitlines():
         line=line.strip()
         if not line or line.startswith("#"):continue
@@ -86,7 +97,9 @@ def pc_metadata(raw):
         if value!="/opt/ffbuild":
             path_name(value[len("/opt/ffbuild/"):])
         return value
-    for v in variables.values():expand(v)
+    resolved={k:expand(v) for k,v in variables.items()}
+    if component=="zlib":
+        need(fields==ZLIB_PC_FIELDS and resolved==ZLIB_PC_RESOLVED,"pinned zlib pkg-config template mismatch")
     for k in ("Libs","Libs.private","Cflags"):
         for token in fields.get(k,"").split():
             if token.startswith(("-I","-L")):expand(token[2:])
@@ -105,7 +118,7 @@ def manifest(component,ident,files,raw_archive_digests,excluded):
         if n in archives:
             need(raw_archive_digests[n]==sha(b),"raw archive digest differs from accepted component observation")
             archive_compare.parse_archive(b,raw_archive_digests[n])
-        elif n.endswith(".pc"):pc_metadata(b)
+        elif n.endswith(".pc"):pc_metadata(b,component=component)
         else:need(n.endswith(".h") and bytes([0]) not in b,"prefix header payload")
         total+=len(b);need(total<=MAX_PAYLOAD,"prefix payload cap");rows[n]=record(b)
     return {"schema":"fresh-ffbuild-development-prefix-v1","component":component,"identity":ident,"archive_role":"raw_install",
