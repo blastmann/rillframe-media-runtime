@@ -113,18 +113,43 @@ def read(path,cap=MAX_META):
     raw=path.read_bytes();need(len(raw)<=cap,"metadata grew");return raw
 
 
+def material_token(v,*,windows):
+    # Windows pathname stat and handle fstat can report different st_ctime_ns
+    # (creation vs change time). Use the explicit creation time, not a
+    # rounded timestamp or tolerance. POSIX keeps its original change time.
+    need(stat.S_ISREG(v.st_mode),"material shape/cap")
+    if windows:
+        attrs=getattr(v,"st_file_attributes",None)
+        created=getattr(v,"st_birthtime_ns",None)
+        need(type(attrs) is int and not attrs&stat.FILE_ATTRIBUTE_REPARSE_POINT
+             and type(created) is int,"material shape/cap")
+    else:
+        created=v.st_ctime_ns
+    return (v.st_dev,v.st_ino,v.st_mode,v.st_size,v.st_mtime_ns,created)
+
+
 def file_identity(path,cap=2*GIB):
     a=path.lstat()
-    need(stat.S_ISREG(a.st_mode) and 0<=a.st_size<=cap,"material shape/cap")
-    token=lambda v:(v.st_dev,v.st_ino,v.st_mode,v.st_size,v.st_mtime_ns,v.st_ctime_ns)
+    need(0<=a.st_size<=cap,"material shape/cap")
+    windows=os.name=="nt"
+    token=lambda v:material_token(v,windows=windows)
+    expected=token(a)
     fd=os.open(path,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0)|getattr(os,"O_BINARY",0))
     with os.fdopen(fd,"rb") as f:
-        need(token(os.fstat(f.fileno()))==token(a),"material changed")
+        first=os.fstat(f.fileno())
+        need(token(first)==expected,"material changed")
+        # Same opened Windows handle does expose a comparable change time;
+        # keep that signal across the read without comparing pathname ctime.
+        handle_change=getattr(first,"st_ctime_ns",None) if windows else None
+        need(not windows or type(handle_change) is int,"material changed")
         h=hashlib.sha256();remaining=a.st_size
         while remaining:
             b=f.read(min(remaining,1024**2));need(bool(b),"truncated material");h.update(b);remaining-=len(b)
-        need(f.read(1)==b"" and token(os.fstat(f.fileno()))==token(a),"material changed")
-    need(token(path.lstat())==token(a),"material changed")
+        need(f.read(1)==b"","material changed")
+        last=os.fstat(f.fileno())
+        need(token(last)==expected and (not windows or getattr(last,"st_ctime_ns",None)==handle_change),
+             "material changed")
+    need(token(path.lstat())==expected,"material changed")
     return {"bytes":a.st_size,"sha256":h.hexdigest()}
 
 

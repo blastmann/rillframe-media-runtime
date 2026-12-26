@@ -2,6 +2,9 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import os
+import stat
+from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -62,6 +65,88 @@ class Fixtures(unittest.TestCase):
             f=Path(tmp)/"data";f.write_bytes(b"abc")
             self.assertEqual(p.file_identity(f)["sha256"],hashlib.sha256(b"abc").hexdigest())
             with self.assertRaises(ValueError):p.file_identity(f,2)
+
+    def test_material_token_distinguishes_windows_birthtime_and_posix_ctime(self):
+        a={"st_dev":2,"st_ino":3,"st_mode":stat.S_IFREG|0o644,"st_size":4,
+           "st_mtime_ns":111,"st_ctime_ns":222,"st_birthtime_ns":333,"st_file_attributes":0}
+        token=lambda fields,windows:p.material_token(SimpleNamespace(**fields),windows=windows)
+        b={**a,"st_ctime_ns":444}
+        self.assertEqual(token(a,True),token(b,True))
+        self.assertNotEqual(token(a,False),token(b,False))
+        for field in ("st_dev","st_ino","st_size","st_mtime_ns","st_birthtime_ns"):
+            with self.subTest(field=field):
+                self.assertNotEqual(token(a,True),token({**a,field:a[field]+1},True))
+        self.assertNotEqual(token(a,True),token({**a,"st_mode":stat.S_IFREG|0o600},True))
+        for fields in ({**a,"st_file_attributes":stat.FILE_ATTRIBUTE_REPARSE_POINT},
+                       {**a,"st_mode":stat.S_IFLNK|0o777},
+                       {k:v for k,v in a.items() if k!="st_birthtime_ns"},
+                       {k:v for k,v in a.items() if k!="st_file_attributes"}):
+            with self.subTest(fields=fields),self.assertRaises(ValueError):token(fields,True)
+        with self.assertRaises(ValueError):token({**a,"st_mode":stat.S_IFLNK|0o777},False)
+
+    @unittest.skipUnless(os.name=="nt","Windows pathname/handle time semantics")
+    def test_rewritten_windows_file_identity_does_not_depend_on_ctime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f=Path(tmp)/"data"
+            for i in range(40):
+                payload=bytes([i])*3;f.write_bytes(payload)
+                self.assertEqual(p.file_identity(f),{"bytes":3,"sha256":hashlib.sha256(payload).hexdigest()})
+
+    def test_file_identity_rejects_same_size_change_after_initial_stat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f=Path(tmp)/"data";f.write_bytes(b"abc")
+            old=f.lstat();real_open=os.open
+            def change_before_open(path,flags):
+                f.write_bytes(b"xyz")
+                os.utime(f,ns=(old.st_atime_ns,old.st_mtime_ns-2_000_000_000))
+                return real_open(path,flags)
+            with patch.object(p.os,"open",side_effect=change_before_open):
+                with self.assertRaisesRegex(ValueError,"material changed"):p.file_identity(f)
+            self.assertEqual(f.read_bytes(),b"xyz")
+
+    def test_file_identity_rejects_actual_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);f=root/"data";f.write_bytes(b"abc");link=root/"alias"
+            try:link.symlink_to(f)
+            except (OSError,NotImplementedError):self.skipTest("symlink unavailable")
+            with self.assertRaisesRegex(ValueError,"material shape/cap"):p.file_identity(link)
+
+    @unittest.skipUnless(os.name=="nt","Windows pathname/handle time semantics")
+    def test_file_identity_rejects_windows_same_handle_ctime_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f=Path(tmp)/"data";f.write_bytes(b"abc")
+            original=f.lstat();real_stat=os.fstat;observed=[]
+            def mutate_on_final_handle_stat(fd):
+                if not observed:
+                    v=real_stat(fd);observed.append(v)
+                    return v
+                # Change actual bytes, then restore the exact mtime and size.
+                f.write_bytes(b"xyz")
+                os.utime(f,ns=(original.st_atime_ns,original.st_mtime_ns))
+                v=real_stat(fd);before=observed[0]
+                self.assertEqual(p.material_token(v,windows=True),p.material_token(before,windows=True))
+                # Make the change-time signal deterministic even when both
+                # operations happen within the filesystem clock resolution.
+                fields=("st_dev","st_ino","st_mode","st_size","st_mtime_ns","st_birthtime_ns","st_file_attributes")
+                return SimpleNamespace(**{k:getattr(v,k) for k in fields},st_ctime_ns=before.st_ctime_ns+1)
+            with patch.object(p.os,"fstat",side_effect=mutate_on_final_handle_stat):
+                with self.assertRaisesRegex(ValueError,"material changed"):p.file_identity(f)
+            self.assertEqual(f.read_bytes(),b"xyz")
+            self.assertEqual(f.lstat().st_mtime_ns,original.st_mtime_ns)
+
+    @unittest.skipUnless(os.name=="nt","Windows pathname/handle time semantics")
+    def test_file_identity_rejects_missing_windows_handle_ctime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f=Path(tmp)/"data";f.write_bytes(b"abc");real_stat=os.fstat
+            fields=("st_dev","st_ino","st_mode","st_size","st_mtime_ns","st_birthtime_ns","st_file_attributes")
+            for missing_call in (1,2):
+                calls=[]
+                def missing(fd):
+                    v=real_stat(fd);calls.append(v)
+                    if len(calls)==missing_call:return SimpleNamespace(**{k:getattr(v,k) for k in fields})
+                    return v
+                with self.subTest(missing_call=missing_call),patch.object(p.os,"fstat",side_effect=missing):
+                    with self.assertRaisesRegex(ValueError,"material changed"):p.file_identity(f)
 
     def test_explicit_no_default_raw_upload(self):
         root=Path(__file__).parent.parent
