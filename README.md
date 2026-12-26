@@ -182,6 +182,45 @@ including FFbuild prebuilt dependencies and compiler runtime, retain required
 relink objects/environment, and independently rebuild or relink. Dynamic loads
 and native compatibility remain separate. No closure or publication approval.
 
+### Cross-build reproducibility diagnostics (not a completed reproducibility claim)
+
+Proof runs 51891779357 (f95bd16) and 51893549071 (90906e58) each reproduced
+strip output byte-for-byte within that build. They did **not** produce identical
+DLLs across runs. Exact map comparison isolated 42 changed lines to Rust
+raw-dylib import head/iname symbols in `libsubrandr.a` with random `rustcXXXXXX`
+path suffixes. The only changed archive hash was libsubrandr.a (135 selected
+records); the other changed LOAD was MPV `common_version.c.obj`. PE metadata
+showed different COFF and export timestamps/checksum. Actual map selections
+and response/config/toolchain were otherwise identical.
+
+The pinned MPV `common/version.h.in` uses `__DATE__` and `__TIME__`; preserve
+that feature and use immutable `SOURCE_DATE_EPOCH=1796309951` (commit
+97f1d50712d2f1256a6a99a5031a91ba9804e65b, 2026-12-03 14:59:11 UTC).
+GCC honours that for those macros; [Binutils 2.47 bfdio.c](https://gnu.googlesource.com/binutils-gdb/+/refs/tags/binutils-2_47/bfd/bfdio.c)
+uses it in `bfd_get_current_time`, called for PE COFF and export timestamps by
+`bfd/peXXigen.c` and `ld/pe-dll.c`. The producer validates the actual MPV version
+object string and the captured PE COFF/export dates before proof, without date
+feature removal or modifying/normalizing any resulting binary field. Record
+both observed configured and GCC-probed ld tool identities on mismatch (only
+pinned toolchain paths); classification remains denied unless they agree.
+Record post-build rustup-selected real Rust executable identities/versions,
+and the before/after matching Cargo.lock SHA-256, not rustup proxy versions.
+These are diagnostics: Cargo environment overrides and wrappers may affect
+execution, and actual Rust tool invocations are not verified. This is targeted
+date stabilization and diagnostics,
+not a claim all dependency builds honour the epoch.
+
+Rust raw-dylib still requires a distinct fix. Rust's
+[archive implementation](https://github.com/rust-lang/rust/blob/master/compiler/rustc_codegen_ssa/src/back/archive.rs)
+passes a temporary absolute output path to GNU dlltool `-l`;
+[Binutils 2.47 dlltool.c](https://gnu.googlesource.com/binutils-gdb/+/refs/tags/binutils-2_47/binutils/dlltool.c)
+derives internal labels from that name. Do not simply use a DLL basename:
+different crates/DEF import sets could collide. No wrapper or compiler flag
+change is introduced. A future targeted change requires the actual Rust
+version and invocation evidence, stable unique import identities, collision
+checks and another bit-for-bit comparison. Source/relink/distribution remain
+blocked; no proof-only artifact may be promoted by this change.
+
 The runtime archive contains build/link-evidence-identity.json, which
 binds the exact runtime DLL and recipe to the independent
 rillframe-media-windows-link-evidence-<revision> artifact using the
