@@ -21,7 +21,7 @@ The sibling `SHA256SUMS` covers the downloadable release archive; its own embedd
 
 ## Android and Android TV
 
-Run **Android media runtime** manually in Actions, or use a fresh checkout on Ubuntu 24.04 x86_64 with the packages and Meson version in [android.yml](.github/workflows/android.yml). Set `ANDROID_HOME` to an absolute Android SDK path with NDK 30.0.16248370 installed. Run `bash android/build.sh` from the repository root.
+Run **Android media runtime** manually in Actions with the deprecated `publish_release` unchecked. The build produces the original Actions artifact only; use **Promote versioned media runtime** on `main` for separately validated versioned evaluation archives. For local development, use a fresh checkout on Ubuntu 24.04 x86_64 with the packages and Meson version in [android.yml](.github/workflows/android.yml). Set `ANDROID_HOME` to an absolute Android SDK path with NDK 30.0.16248370 installed. Run `bash android/build.sh` from the repository root.
 
 The [source lock](android/sources.lock) pins Git commits and archive hashes. The build compiles mpv, FFmpeg, their dependencies and the mpv-android JNI bridge for arm64-v8a, armeabi-v7a and x86_64. It uses the NDK's shared C++ runtime. No APK, signing key or client checkout is needed.
 
@@ -29,7 +29,7 @@ The [JNI patch](android/end-file-reason.patch) forwards the libmpv end reason th
 
 Run `sha256sum -c SHA256SUMS` from the downloaded artifact root. The artifact includes `android-runtime.zip` with 30 shared libraries under `lib/<abi>/`, per-library hashes, source snapshots, available top-level license files and build records. The packaging check verifies ELF architecture, load segment alignment and 17 JNI exports. Device testing is separate.
 
-The Android recipe enables FFmpeg GPL and version3 options. Review all upstream licenses, source obligations and toolchain redistribution terms before shipping. The workflow produces evaluation artifacts and optional evaluation pre-releases only.
+The Android recipe enables FFmpeg GPL and version3 options. Review all upstream licenses, source obligations and toolchain redistribution terms before shipping. The producer workflow creates evaluation artifacts only; the separate main-branch promotion workflow can create evaluation pre-releases after review.
 
 ## Windows x64
 
@@ -39,7 +39,7 @@ Run **Windows media runtime** manually in Actions with a new `candidate_version`
 
 A successful fresh dispatch uploads `rillframe-media-windows-x64-candidate-<version>-<revision>` and the separate existing link-evidence artifact. The runtime installs no private client code and includes `build/fresh-candidate.json` in its embedded checksums. The manifest binds the exact CI run/attempt/recipe, packaged and linked DLL hashes, pointer and producer intake digest. The output is a build candidate only; the current source snapshots are partial. It does not establish source assembly, full corresponding source, notices, actual link closure, relink, historical binary correspondence or release authorization. Actual artifact ID and ZIP digest are obtained after upload and must be verified in a separate review. No release or tag is created, and reruns of a versioned candidate are rejected. Use a fresh dispatch for replacement candidate evidence.
 
-Next stage: stage and build the remaining actual FFbuild/link dependencies from pinned sources, retain toolchain/runtime and required relink inputs, map every map/LOAD/member and notice to that same-run material, verify independent rebuild/relink and review distribution obligations before implementing a new Windows promoter. The historical archive workflow and Android workflow are unchanged.
+Next stage: stage and build the remaining actual FFbuild/link dependencies from pinned sources, retain toolchain/runtime and required relink inputs, map every map/LOAD/member and notice to that same-run material, verify independent rebuild/relink and review distribution obligations before implementing a new Windows promoter. Existing historical releases and the Android build recipe remain unchanged.
 
 The Windows workflow The workflow checks out exact source revisions, applies the build-only changes in `build.sh`, runs upstream tests and records the dependency versions, link inputs, license texts and source snapshots. Download the artifact from the run and verify it with `sha256sum -c SHA256SUMS` in its root.
 
@@ -379,7 +379,7 @@ No workflow trigger, download, producer build or release is added.
 
 ## Versioned evaluation archives
 
-Both workflows retain 14-day Actions artifacts. Windows builds cannot publish; the existing `windows-v0.1.0` archive remains historical and unchanged. To archive a successful Android build in GitHub Releases, manually dispatch its workflow with `publish_release=true` and `release_version=0.1.0` (replace with an unused numeric major.minor.patch version).
+Both producer workflows retain 14-day Actions artifacts and cannot publish directly. The existing `windows-v0.1.0` and `android-v0.1.0` archives remain unchanged. To archive a successful Android build in GitHub Releases, use the separate **Promote versioned media runtime** workflow on `main` with `platform=android`, the original first-attempt run ID, and an unused numeric `MAJOR.MINOR.PATCH` version. Validate without publishing first.
 
 The release contains `rillframe-media-windows-x64-0.1.0.zip` or
 `rillframe-media-android-0.1.0.zip` and an outer `SHA256SUMS`. The ZIP contains
