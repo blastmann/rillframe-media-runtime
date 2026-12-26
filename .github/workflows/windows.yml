@@ -1,5 +1,13 @@
 name: Windows media runtime
 on:
+  workflow_call:
+    inputs:
+      publish_release:
+        type: boolean
+        default: false
+      candidate_version:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       publish_release:
@@ -31,6 +39,11 @@ jobs:
           set -euo pipefail
           [[ "$PUBLISH" != true ]] || { echo "Windows release is blocked pending source/notice/relink closure"; exit 1; }
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$GITHUB_WORKFLOW_REF" == 'blastmann/rillframe-media-runtime/.github/workflows/build-runtime-candidate.yml@refs/heads/main' ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$VERSION" ]]
+          else
+            [[ "$GITHUB_WORKFLOW_REF" == blastmann/rillframe-media-runtime/.github/workflows/windows.yml@* ]]
+          fi
           if [[ -n "$VERSION" ]]; then
             [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]]
             [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]

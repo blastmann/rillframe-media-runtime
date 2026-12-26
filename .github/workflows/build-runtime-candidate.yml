@@ -1,0 +1,47 @@
+name: Build versioned media runtime candidate
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_version:
+        description: New candidate version (MAJOR.MINOR.PATCH)
+        type: string
+        required: true
+      platform:
+        description: Candidate platform
+        type: choice
+        options: [both, windows, android]
+        default: both
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: media-candidate-${{ inputs.candidate_version }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - shell: bash
+        env:
+          VERSION: ${{ inputs.candidate_version }}
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_REF" == refs/heads/main && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]]
+          [[ "$PLATFORM" == both || "$PLATFORM" == windows || "$PLATFORM" == android ]]
+  windows:
+    needs: validate
+    if: inputs.platform == 'both' || inputs.platform == 'windows'
+    uses: ./.github/workflows/windows.yml
+    with:
+      candidate_version: ${{ inputs.candidate_version }}
+      publish_release: false
+  android:
+    needs: validate
+    if: inputs.platform == 'both' || inputs.platform == 'android'
+    uses: ./.github/workflows/android.yml
+    with:
+      candidate_version: ${{ inputs.candidate_version }}
+      publish_release: false

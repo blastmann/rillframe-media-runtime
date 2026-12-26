@@ -7,6 +7,11 @@ mkdir out/{sources,licenses,build}
 cp android/{build.sh,package.py,sources.lock,end-file-reason.patch} .github/workflows/android.yml out/build/
 cp LICENSE out/build/
 git rev-parse HEAD > out/build/recipe.txt
+candidate=${RILLFRAME_CANDIDATE_VERSION:-}
+if [[ -n "$candidate" ]]; then
+    cp android/{source_cache.py,candidate_manifest.py} .github/workflows/build-runtime-candidate.yml out/build/
+    python3 -B android/source_cache.py validate
+fi
 src=$root/work/mpv-android
 build=$src/buildscripts
 while read -r name pin url; do
@@ -31,7 +36,11 @@ while read -r name pin url; do
         tar --exclude=.git -czf "out/sources/$name.tar.gz" -C "$dir" .
     else
         archive="out/sources/${url##*/}"
-        curl -fsSL --retry 3 "$url" -o "$archive"
+        if [[ -n "$candidate" ]]; then
+            python3 -B android/source_cache.py materialize "$pin" "$archive" "$url"
+        else
+            curl -fsSL --retry 3 "$url" -o "$archive"
+        fi
         echo "$pin  $archive" | sha256sum -c -
         tar -xf "$archive" --strip-components=1 -C "$dir"
     fi
@@ -59,6 +68,10 @@ PREFIX64="$build/prefix/arm64" PREFIX32="$build/prefix/armv7l" PREFIX_X64="$buil
 cd "$root"
 export PATH="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
 python3 android/package.py "$src/app/src/main/libs" out
+if [[ -n "$candidate" ]]; then
+    python3 -B android/source_cache.py validate-complete
+    python3 -B android/candidate_manifest.py out "$ndk"
+fi
 cd out
 find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
 sha256sum -c SHA256SUMS
