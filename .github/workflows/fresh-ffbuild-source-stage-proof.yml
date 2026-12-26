@@ -1,7 +1,7 @@
 # Optional proof-only manual caller. This new workflow must be registered on
 # the default branch by normal review before GitHub accepts a dispatch; the
 # actual dispatch ref must still be the exact candidate producer branch.
-# Never builds a runtime, promotes an artifact, or publishes a release.
+# Optional raw zlib component candidate; never builds a full runtime or publishes.
 name: Fresh Windows source-stage validation
 on:
   workflow_dispatch:
@@ -9,6 +9,11 @@ on:
       candidate_version:
         description: Fresh candidate version (MAJOR.MINOR.PATCH); source-stage validation only
         type: string
+        required: true
+      build_zlib:
+        description: Also build a fresh raw zlib component (candidate only)
+        type: boolean
+        default: false
         required: true
 permissions:
   contents: read
@@ -43,6 +48,39 @@ jobs:
       source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
       source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
       source_manifest_sha256: ${{ needs.stage.outputs.stage_manifest_sha256 }}
+  component:
+    if: inputs.build_zlib
+    needs: stage
+    uses: ./.github/workflows/fresh-ffbuild-zlib-component.yml
+    with:
+      candidate_version: ${{ inputs.candidate_version }}
+      source_artifact_id: ${{ needs.stage.outputs.source_stage_artifact_id }}
+      source_artifact_digest: ${{ needs.stage.outputs.source_stage_artifact_digest }}
+      source_artifact_name: ${{ needs.stage.outputs.source_stage_artifact_name }}
+      source_manifest_sha256: ${{ needs.stage.outputs.stage_manifest_sha256 }}
+  component-observe:
+    if: inputs.build_zlib
+    needs: component
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Record raw zlib candidate artifact (not runtime or release)
+        shell: bash
+        env:
+          VERSION: ${{ inputs.candidate_version }}
+          ARTIFACT_ID: ${{ needs.component.outputs.candidate_artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.component.outputs.candidate_artifact_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/feat/windows-link-evidence-20261226 ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]{0,17}$ && "$ARTIFACT_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]]
+          {
+            echo '### Same-run fresh zlib candidate (raw install archive)'
+            printf 'Artifact name: rillframe-media-windows-zlib-candidate-%s-%s\nArtifact ID: %s\nArtifact ZIP SHA-256: %s\n' "$VERSION" "$GITHUB_SHA" "$ARTIFACT_ID" "$ARTIFACT_DIGEST"
+            echo 'No full runtime build, release, promotion or linkage acceptance.'
+          } >> "$GITHUB_STEP_SUMMARY"
   observe:
     name: Record source-stage and same-run intake validation (not runtime or release)
     needs: [stage, consume]
@@ -69,6 +107,6 @@ jobs:
             echo "Initial zlib + libiconv/gnulib staged input group. No runtime build or release."
             printf 'Candidate version: %s\nProducer ref: %s\nRevision: %s\nRun: %s (attempt 1)\n' "$VERSION" "$GITHUB_REF" "$GITHUB_SHA" "$GITHUB_RUN_ID"
             printf 'Artifact name: %s\nArtifact ID: %s\nArtifact archive SHA-256: %s\nStaged manifest SHA-256: %s\n' "$ARTIFACT_NAME" "$ARTIFACT_ID" "$ARTIFACT_DIGEST" "$MANIFEST_SHA"
-            echo "Same-run source consumer verified ZIP bytes and materialized input, then reconstructed the original local libiconv Git index; proof-only verification discarded the stage and copy. No offline build, guest mount or network-isolation claim."
+            echo "The same-run intake-only job verified ZIP bytes, materialized input and reconstructed the original local libiconv Git index; that job discarded the stage and copy. Any opt-in zlib build is reported separately by the component job."
             echo "Complete source, notice, toolchain, link/relink and release acceptance: NOT ESTABLISHED."
           } >> "$GITHUB_STEP_SUMMARY"
