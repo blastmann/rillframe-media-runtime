@@ -1,0 +1,262 @@
+"""Development-prefix bundle prototype; disconnected, no release or execution."""
+from __future__ import annotations
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import tarfile
+import time
+import archive_compare
+import fresh_ffbuild_source_stage as stage
+
+# These are proposed explicit component profiles, not an observed current
+# install inventory. Extra development paths or absent required paths fail.
+PROFILES={
+    "zlib":({"include/zlib.h","include/zconf.h","lib/libz.a","lib/pkgconfig/zlib.pc"},set(),{"lib/libz.a"}),
+    "libiconv":({"include/iconv.h","lib/libiconv.a","lib/libcharset.a"},
+                {"include/libcharset.h","include/localcharset.h","lib/pkgconfig/libiconv.pc","lib/pkgconfig/libcharset.pc"},
+                {"lib/libiconv.a","lib/libcharset.a"}),
+}
+MAX_FILES=256
+MAX_FILE=8*1024**2
+MAX_PAYLOAD=16*1024**2
+MAX_STREAM=18*1024**2
+MAX_JSON=128*1024
+MAX_SCAN=4096
+FALSE_FIELDS=("complete_runtime_prefix_verified","source_assembly_verified","all_required_inputs_verified",
+              "actual_link_closure_verified","notice_completeness_verified","relink_verified",
+              "postprocess_promotion_authorized","release_authorized")
+
+def need(ok,msg):stage.need(ok,msg)
+def sha(b):return hashlib.sha256(b).hexdigest()
+def canonical(o):return stage.manifest.canonical_json(o)
+def record(b):return {"bytes":len(b),"sha256":sha(b),"mode":0o644}
+
+def identity(x):
+    fields={"producer_revision","producer_ref","candidate_version","run_id","run_attempt",
+            "source_stage_artifact_name","source_artifact_id","source_artifact_sha256","stage_manifest_sha256"}
+    need(type(x) is dict and set(x)==fields,"prefix identity shape")
+    need(x["producer_ref"]==stage.PRODUCER_REF and type(x["producer_revision"]) is str and re.fullmatch("[0-9a-f]{40}",x["producer_revision"]) and
+         type(x["candidate_version"]) is str and stage.VERSION.fullmatch(x["candidate_version"]),"prefix candidate identity")
+    need(type(x["run_attempt"]) is int and x["run_attempt"]==1 and
+         all(type(x[k]) is int and 0<x[k]<10**18 for k in ("run_id","source_artifact_id")),"prefix run/artifact identity")
+    need(x["source_stage_artifact_name"]==f'rillframe-media-windows-source-stage-{x["candidate_version"]}-{x["producer_revision"]}',"source artifact name")
+    need(all(type(x[k]) is str and re.fullmatch("[0-9a-f]{64}",x[k]) for k in ("source_artifact_sha256","stage_manifest_sha256")),"prefix source digest")
+
+def path_name(s):
+    need(type(s) is str and len(s)<=160 and all(re.fullmatch("[A-Za-z0-9_+.-]{1,80}",p) and p not in (".","..") and not p.endswith(".") for p in s.split("/")),"prefix relative path")
+    return s
+
+def profile(component,files):
+    need(component in PROFILES and type(files) is dict,"exact prefix component profile")
+    required,optional,archives=PROFILES[component];names=set(files)
+    need(required<=names<=required|optional and len(names)<=MAX_FILES,"unexpected or missing exact prefix paths")
+    need(len({n.casefold() for n in names})==len(names),"case-folded prefix collision")
+    for n in names:path_name(n)
+    return archives
+
+def pc_metadata(raw):
+    """Metadata-only strict prefix profile. No shell, tool or link execution."""
+    need(0<len(raw)<=64*1024 and bytes([0]) not in raw,"pkg-config bound")
+    text=raw.decode("utf-8","strict")
+    need(all(c in chr(10)+chr(9)+chr(13) or 32<=ord(c)<127 for c in text),"pkg-config characters")
+    need(not any(x in text for x in ("$(",chr(96),chr(92),"-Wl,-rpath")),"unsafe pkg-config metadata")
+    variables={};fields={};valid_vars={"prefix","exec_prefix","libdir","sharedlibdir","includedir"}
+    valid_fields={"Name","Description","Version","URL","Requires","Requires.private","Conflicts","Libs","Libs.private","Cflags"}
+    for line in text.splitlines():
+        line=line.strip()
+        if not line or line.startswith("#"):continue
+        var=re.fullmatch(r"([a-z_]+)\s*=\s*(.*)",line)
+        field=re.fullmatch(r"([A-Za-z.]+):\s*(.*)",line)
+        if var:
+            k,v=var.groups();need(k in valid_vars and k not in variables,"unknown or duplicate pkg-config variable");variables[k]=v
+        else:
+            need(field is not None,"invalid pkg-config field")
+            k,v=field.groups();need(k in valid_fields and k not in fields,"unknown or duplicate pkg-config field");fields[k]=v
+    need(variables.get("prefix")=="/opt/ffbuild" and all(fields.get(k) for k in ("Name","Version","Libs")),"incomplete pkg-config profile")
+    def expand(value,seen=frozenset()):
+        ref=re.fullmatch(r"\$\{([a-z_]+)\}(/.*)?",value)
+        if ref:
+            n=ref[1];need(n in variables and n not in seen,"unresolved or cyclic pkg-config variable")
+            value=expand(variables[n],seen|{n})+(ref[2] or "")
+        need(value=="/opt/ffbuild" or value.startswith("/opt/ffbuild/"),"pkg-config path outside prefix")
+        if value!="/opt/ffbuild":
+            path_name(value[len("/opt/ffbuild/"):])
+        return value
+    for v in variables.values():expand(v)
+    for k in ("Libs","Libs.private","Cflags"):
+        for token in fields.get(k,"").split():
+            if token.startswith(("-I","-L")):expand(token[2:])
+            else:need(re.fullmatch(r"-l[A-Za-z0-9_+.-]+|-D[A-Za-z_][A-Za-z0-9_]*(?:=[A-Za-z0-9_.+-]+)?|-pthread|-mthreads",token),"unreviewed pkg-config compiler/link token")
+    for k in ("Requires","Requires.private","Conflicts"):
+        need(re.fullmatch(r"[A-Za-z0-9_.+<>=!, -]*",fields.get(k,"")) is not None,"unreviewed pkg-config dependency field")
+    return True
+
+def manifest(component,ident,files,raw_archive_digests,excluded):
+    identity(ident);archives=profile(component,files)
+    need(type(raw_archive_digests) is dict and set(raw_archive_digests)==archives,"exact raw archive bindings")
+    need(type(excluded) is int and 0<=excluded<=MAX_SCAN,"excluded install entry count")
+    total=0;rows={}
+    for n,b in sorted(files.items()):
+        need(type(b) is bytes and 0<len(b)<=MAX_FILE,"prefix file cap")
+        if n in archives:
+            need(raw_archive_digests[n]==sha(b),"raw archive digest differs from accepted component observation")
+            archive_compare.parse_archive(b,raw_archive_digests[n])
+        elif n.endswith(".pc"):pc_metadata(b)
+        else:need(n.endswith(".h") and bytes([0]) not in b,"prefix header payload")
+        total+=len(b);need(total<=MAX_PAYLOAD,"prefix payload cap");rows[n]=record(b)
+    return {"schema":"fresh-ffbuild-development-prefix-v1","component":component,"identity":ident,"archive_role":"raw_install",
+            "files":rows,"raw_archive_digests":raw_archive_digests,"payload_bytes":total,"excluded_install_entry_count":excluded,
+            "development_paths_only":True,**{k:False for k in FALSE_FIELDS}}
+
+def pack(component,ident,files,raw_archive_digests,excluded):
+    m=canonical(manifest(component,ident,files,raw_archive_digests,excluded));need(len(m)<=MAX_JSON,"prefix manifest bound")
+    out=io.BytesIO()
+    with tarfile.open(fileobj=out,mode="w",format=tarfile.USTAR_FORMAT) as tf:
+        for n,b in [("manifest.json",m),*sorted(files.items())]:
+            info=tarfile.TarInfo(n);info.size=len(b);info.mode=0o644;info.mtime=0;info.uid=0;info.gid=0
+            tf.addfile(info,io.BytesIO(b))
+    raw=out.getvalue();need(len(raw)<=MAX_STREAM,"prefix stream bound")
+    return raw
+
+def parse(raw,component,ident,raw_archive_digests):
+    """Literal exact deterministic USTAR, no tar.extract and no extras."""
+    identity(ident);need(component in PROFILES,"unknown prefix component")
+    need(type(raw) is bytes and 1024<=len(raw)<=MAX_STREAM and len(raw)%512==0,"prefix stream bound")
+    pos=0;files={};m=None;total=0
+    while pos+512<=len(raw):
+        header=raw[pos:pos+512];pos+=512
+        if header==bytes(512):
+            need(len(raw)-pos>=512 and not any(raw[pos:]),"prefix archive tail");break
+        need(header[257:263]==b"ustar"+bytes(1) and header[263:265]==b"00" and header[156:157]==b"0" and not any(header[157:257]),"prefix archive type")
+        info=tarfile.TarInfo.frombuf(header,"ascii","strict");n=path_name(info.name)
+        need(n not in files and header[:100]==n.encode().ljust(100,bytes(1)) and not any(header[345:500]) and
+             info.mode==0o644 and info.uid==0 and info.gid==0 and info.mtime==0 and not info.uname and not info.gname and
+             re.fullmatch(rb"[0-7]{11}"+bytes(1),header[124:136]),"noncanonical prefix tar member")
+        need(0<info.size<=(MAX_JSON if n=="manifest.json" else MAX_FILE) and (n=="manifest.json" if m is None else n!="manifest.json"),"prefix member order/size")
+        end=pos+info.size;padded=(end+511)//512*512
+        need(padded<=len(raw) and not any(raw[end:padded]),"prefix member padding")
+        b=raw[pos:end];pos=padded
+        if n=="manifest.json":
+            m=json.loads(b,object_pairs_hook=stage.manifest.distinct_pairs,parse_constant=stage.manifest.bad_constant)
+            need(canonical(m)==b,"noncanonical prefix manifest")
+        else:
+            need(n in PROFILES[component][0]|PROFILES[component][1],"unexpected prefix tar path")
+            files[n]=b;total+=len(b);need(len(files)<=MAX_FILES and total<=MAX_PAYLOAD,"prefix total bound")
+    else:raise ValueError("missing prefix tar ending")
+    need(type(m) is dict and list(files)==sorted(files),"prefix tar path order")
+    expected=manifest(component,ident,files,raw_archive_digests,m["excluded_install_entry_count"])
+    need(canonical(expected)==canonical(m) and pack(component,ident,files,raw_archive_digests,m["excluded_install_entry_count"])==raw,"prefix manifest/bytes mismatch")
+    return expected,files
+
+def own_dir(p):
+    need(p.is_absolute(),"absolute owned prefix path")
+    for q in (p,*p.parents):need(stat.S_ISDIR(q.lstat().st_mode) and not q.is_symlink(),"prefix ancestor not a real directory")
+
+def read_regular(p):
+    # Use the existing held inode/no-follow Linux verifier, not pathname
+    # reopen after validating the leaf.
+    parts=stage.manifest.absolute_parts(str(p))
+    deadline=time.monotonic()+60
+    with stage.manifest.absolute_directory(parts[:-1],deadline) as (parent,validate_chain):
+        named=os.stat(parts[-1],dir_fd=parent,follow_symlinks=False)
+        need(stat.S_ISREG(named.st_mode) and named.st_nlink==1 and stat.S_IMODE(named.st_mode)==0o644 and 0<named.st_size<=MAX_FILE,"prefix file mode/type/size")
+        fd=stage.manifest.named_open_file(parent,parts[-1],named,stage.manifest.mount_id(parent))
+        try:
+            remaining=named.st_size;data=bytearray()
+            while remaining:
+                stage.manifest.check_time(deadline)
+                b=os.read(fd,min(remaining,1024**2));need(bool(b),"prefix file shrank");data.extend(b);remaining-=len(b)
+            need(not os.read(fd,1) and stage.manifest.metadata(os.fstat(fd))==stage.manifest.metadata(named) and
+                 stage.manifest.metadata(os.stat(parts[-1],dir_fd=parent,follow_symlinks=False))==stage.manifest.metadata(named),"prefix file changed")
+        finally:os.close(fd)
+        validate_chain()
+        return bytes(data)
+
+def capture(prefix,component):
+    """Owned install prefix scan, before postprocess, development files only."""
+    need(os.name=="posix" and component in PROFILES,"Linux fixed prefix profile")
+    own_dir(prefix);required,optional,_=PROFILES[component];data={};excluded=0;total=0;count=0
+    deadline=time.monotonic()+60
+    def fail(err):raise err
+    for parent,dirs,files in os.walk(prefix,followlinks=False,onerror=fail):
+        stage.manifest.check_time(deadline);count+=len(dirs)+len(files);need(count<=MAX_SCAN,"prefix scan entry cap")
+        base=Path(parent);own_dir(base)
+        for n in dirs:
+            q=base/n;need(stat.S_ISDIR(q.lstat().st_mode) and not q.is_symlink(),"install directory link")
+        for n in files:
+            p=base/n;rel=path_name(p.relative_to(prefix).as_posix());s=p.lstat()
+            need(stat.S_ISREG(s.st_mode) and s.st_nlink==1,"unexpected linked/special install object")
+            if rel in required|optional:
+                b=read_regular(p);data[rel]=b;total+=len(b);need(total<=MAX_PAYLOAD,"prefix capture payload cap")
+            else:
+                need(not (rel.startswith("include/") or rel.startswith("lib/pkgconfig/") or rel.startswith("lib/") and rel.endswith(".a")),"unreviewed development path")
+                excluded+=1
+    profile(component,data)
+    return data,excluded
+
+def merge_base(validated,ident):
+    """Merge only zlib+iconv raw development inputs from same exact stage."""
+    identity(ident);combined={};components=set()
+    for m,files in validated:
+        c=m["component"];need(c not in components and m["identity"]==ident,"duplicate or cross-run prefix")
+        expected=manifest(c,ident,files,m["raw_archive_digests"],m["excluded_install_entry_count"])
+        need(canonical(expected)==canonical(m),"invalid prefix witness")
+        for n,b in files.items():
+            need(n.casefold() not in {p.casefold() for p in combined},"cross-component prefix path collision")
+            combined[n]=b
+        components.add(c)
+    need(components==set(PROFILES) and sum(map(len,combined.values()))<=MAX_PAYLOAD,"exact base prefix set or cap")
+    return {"schema":"fresh-ffbuild-merged-base-prefix-v1","identity":ident,"components":sorted(components),
+            "files":{n:record(b) for n,b in sorted(combined.items())},"readonly_mount_verified":False,
+            "downstream_component_link_proof_verified":False,"release_authorized":False},combined
+
+def materialize_base(validated,ident,dest):
+    """Fresh owned host path; caller must inspect actual RO bind separately."""
+    need(os.name=="posix","Linux materialized prefix required")
+    m,files=merge_base(validated,ident)
+    own_dir(dest.parent);need(not dest.exists() and not dest.is_symlink(),"fresh prefix root required")
+    dest.mkdir(mode=0o755)
+    for n,b in sorted(files.items()):
+        p=dest/n;p.parent.mkdir(parents=True,exist_ok=True);own_dir(p.parent)
+        with p.open("xb") as f:f.write(b)
+        p.chmod(0o644)
+    for parent,dirs,_ in os.walk(dest):
+        Path(parent).chmod(0o755)
+    verify_materialized_base(dest,m)
+    return m
+
+def verify_materialized_base(root,expected):
+    """Host/guest rehash of merged payload; does not establish RO mount."""
+    need(os.name=="posix","Linux prefix verification required")
+    own_dir(root)
+    need(type(expected) is dict and expected.get("schema")=="fresh-ffbuild-merged-base-prefix-v1" and
+         expected.get("components")==sorted(PROFILES) and expected.get("readonly_mount_verified") is False and
+         expected.get("downstream_component_link_proof_verified") is False and expected.get("release_authorized") is False,"invalid merged prefix witness")
+    identity(expected["identity"])
+    rows=expected["files"];need(type(rows) is dict and 0<len(rows)<=MAX_FILES,"merged file count")
+    names=set(rows);allowed=set();required=set()
+    for req,opt,_ in PROFILES.values():allowed|=req|opt;required|=req
+    need(required<=names<=allowed,"unexpected or missing merged prefix path")
+    dirs={str(p.parent) for n in names for p in [Path(path_name(n))] if str(p.parent)!="."}
+    for n in list(dirs):
+        dirs|={str(p) for p in Path(n).parents if str(p)!="."}
+    seen=set();observed_dirs=set();total=0
+    def fail(exc):raise exc
+    for parent,subdirs,files in os.walk(root,followlinks=False,onerror=fail):
+        need(len(seen)+len(observed_dirs)+len(subdirs)+len(files)<=MAX_SCAN,"merged verification entry bound")
+        base=Path(parent);own_dir(base);need(stat.S_IMODE(base.lstat().st_mode)==0o755,"merged directory mode")
+        for name in subdirs:
+            p=base/name;need(stat.S_ISDIR(p.lstat().st_mode) and not p.is_symlink(),"merged directory link")
+            rel=p.relative_to(root).as_posix();need(rel in dirs and rel not in observed_dirs,"merged directory set")
+            observed_dirs.add(rel)
+        for name in files:
+            p=base/name;rel=p.relative_to(root).as_posix();need(rel in names and rel not in seen,"merged file set")
+            raw=read_regular(p);need(record(raw)==rows[rel],"merged file hash/mode mismatch")
+            seen.add(rel);total+=len(raw);need(total<=MAX_PAYLOAD,"merged verify byte bound")
+    need(seen==names and observed_dirs==dirs,"incomplete merged prefix")
+    return {"manifest_sha256":sha(canonical(expected)),"files_verified":len(seen),"payload_bytes_verified":total,
+            "actual_readonly_mount_verified":False,"release_authorized":False}
