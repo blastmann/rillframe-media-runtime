@@ -101,6 +101,9 @@ class LameSourceTests(unittest.TestCase):
                 self.assertEqual(t.extractfile("configure").read(),b"actual regenerated configure\n")
             # Forged incomplete SVN witness must not hide unknown metadata.
             forged={**result,"svn_repository_uuid":"wrong"}
+            with self.assertRaisesRegex(ValueError,"no pinned public Git/SVN source selection"):
+                package.source_without_git(source,handoff.file_identity(source),work/"invalid-svn.tar.xz",forged)
+            forged={**forged,"schema":policy.SCHEMA,"status":"PINNED_PUBLIC_GIT_TRACKED_SELECTION"}
             r=package.source_without_git(source,handoff.file_identity(source),work/"forged.tar.xz",forged)
             self.assertEqual(r["unknown_payload_member_count"],3)
             self.assertNotIn("excluded_svn_admin_members",r)

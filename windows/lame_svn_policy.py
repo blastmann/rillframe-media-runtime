@@ -24,6 +24,8 @@ import xml.etree.ElementTree as ET
 import public_source_policy as policy
 
 STAGE="50-libmp3lame"
+SCHEMA="windows-public-svn-source-witness-v1"
+STATUS="PINNED_PUBLIC_SVN_TRACKED_SELECTION"
 ORIGIN="https://svn.code.sf.net/p/lame/svn/trunk/lame"
 SVN_ROOT="https://svn.code.sf.net/p/lame/svn"
 UUID="981c7233-bbb0-e711-95a9-001517a2e1a4"
@@ -196,7 +198,9 @@ def snapshot_name(dh):
 
 
 def valid_svn_witness(witness):
-    return (witness.get("stage")==STAGE and witness.get("download_command_sha256")==DOWNLOAD_SHA
+    return (witness.get("schema")==SCHEMA and witness.get("status")==STATUS
+            and witness.get("stage")==STAGE and witness.get("download_command_sha256")==DOWNLOAD_SHA
+            and witness.get("public_origin")==ORIGIN
             and witness.get("svn_repository_uuid")==UUID and witness.get("svn_revision")==REVISION
             and witness.get("pristine_manifest_sha256")==MANIFEST_SHA
             and witness.get("archive_root_relative")=="lame"
@@ -270,8 +274,8 @@ def witness(workdir,name,dh,repos,pins,pre,manifest,*,archive_cwd,svn=local_svn)
     paths=[row["path"] for row in selected+excluded]
     need(len(paths)==len(set(paths)) and len(paths)<=MAX_ROWS and sum(row["bytes"] for row in selected)<=policy.MAX_BYTES,
          "LAME source selection overlap or cap")
-    return {"schema":policy.SCHEMA,"stage":STAGE,"download_command_sha256":dh,
-            "status":"PINNED_PUBLIC_GIT_TRACKED_SELECTION","source_rights_reviewed":False,
+    return {"schema":SCHEMA,"stage":STAGE,"download_command_sha256":dh,
+            "status":STATUS,"source_rights_reviewed":False,
             "complete_corresponding_source_verified":False,"public_origin_scope_reviewed":False,
             "public_origin":ORIGIN,"svn_repository_uuid":UUID,"svn_revision":REVISION,
             "pristine_manifest_sha256":MANIFEST_SHA,"archive_root_relative":"lame",

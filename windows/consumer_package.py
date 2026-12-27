@@ -145,9 +145,10 @@ def safe_source_link(row, rows):
 
 def source_without_git(source,row,dest,witness):
     """Emit only exact acquisition-authenticated tracked source members."""
-    h.need(witness.get("schema")==public_policy.SCHEMA and witness.get("status")=="PINNED_PUBLIC_GIT_TRACKED_SELECTION"
+    verified_svn=lame_policy.valid_svn_witness(witness)
+    h.need((verified_svn or (witness.get("schema")==public_policy.SCHEMA and witness.get("status")=="PINNED_PUBLIC_GIT_TRACKED_SELECTION"))
            and witness.get("source_rights_reviewed") is False and witness.get("complete_corresponding_source_verified") is False,
-           "no pinned public Git source selection")
+           "no pinned public Git/SVN source selection")
     expected={r["path"]:r for r in witness["selected"]}
     h.need(expected and len(expected)==len(witness["selected"]),"empty or duplicate tracked source selection")
     allowed=set(expected)|{p.as_posix() for name in expected for p in PurePosixPath(name).parents}
@@ -174,7 +175,6 @@ def source_without_git(source,row,dest,witness):
             if parent.as_posix() in names:h.need(names[parent.as_posix()]["type"]=="directory","source member below non-directory")
     excluded_paths={r["path"] for r in witness.get("excluded",[])}
     h.need(not excluded_paths&set(expected),"conflicting source witness disposition")
-    verified_svn=lame_policy.valid_svn_witness(witness)
     def svn_admin(path):return verified_svn and path.split("/")[0]==".svn"
     unknown=sum(r["type"]!="directory" and ".git" not in r["path"].split("/") and not svn_admin(r["path"])
                 and r["path"] not in expected and r["path"] not in excluded_paths for r in old["members"])
@@ -258,7 +258,7 @@ def stage_source_companion(root, graph, direct, runtime, output, run):
             witness=h.read_json(witness_path)
             match=whole.CACHE.fullmatch(".cache/downloads/"+PurePosixPath(name).name)
             h.need(match is not None and witness.get("stage")==match.group(1) and witness.get("download_command_sha256")==match.group(2),"source witness archive identity")
-            if witness.get("status")!="PINNED_PUBLIC_GIT_TRACKED_SELECTION":
+            if witness.get("status")!="PINNED_PUBLIC_GIT_TRACKED_SELECTION" and not lame_policy.valid_svn_witness(witness):
                 unresolved.append({"source":name,"reason":"explicit_public_source_policy_missing"});continue
             if witness.get("generated_autotools_output_terms_reviewed") is False:
                 h.need(lame_policy.valid_svn_witness(witness),"unexpected generated SVN source terms witness")
