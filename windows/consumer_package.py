@@ -22,6 +22,7 @@ import direct_media_profile as profile
 import public_source_policy as public_policy
 import opus_model_policy as opus_policy
 import lame_svn_policy as lame_policy
+import opus_default_off as opus_profile
 
 MANDATORY={"runtime/libmpv-2.dll","runtime/LICENSE.LGPL","runtime/build-details.md",
            "sources/mpv.tar.gz","sources/ffmpeg.tar.gz","build/recipe.txt",
@@ -163,6 +164,8 @@ def source_without_git(source,row,dest,witness):
         old=archive.checked_manifest(source,row["sha256"],filtered_tar=filtered,allowed_paths=allowed,validate_content=check_source_content)
     observed={r["path"]:r for r in old["members"]}
     h.need(all(observed.get(name)==value for name,value in expected.items()),"tracked source acquisition bytes/mode differ from cache")
+    for record in witness.get("verified_unused_models",[]):
+        h.need(observed.get(record["path"])==record,"unused Opus model acquisition bytes differ from cache")
     actual=h.file_identity(dest);new=archive.checked_manifest(dest,actual["sha256"])
     wanted=[r for r in old["members"] if r["path"] in allowed]
     h.need(wanted and new["members"]==wanted and new["git_admin_member_count"]==0,"filtered source member equivalence differs")
@@ -207,7 +210,7 @@ def direct_source_tar(root, rows, name, dest, run):
                     "sources/producer/windows/fresh_whole_prefix.py","sources/producer/windows/direct_media_offline_adapter.py",
                     "sources/producer/windows/public_source_policy.py","sources/producer/windows/public-source-origin-pins.json",
                     "sources/producer/windows/special_source_policy.py","sources/producer/windows/glib_wrap_policy.py",
-                    "sources/producer/windows/opus_model_policy.py","sources/producer/windows/lame_svn_policy.py",
+                    "sources/producer/windows/opus_model_policy.py","sources/producer/windows/opus_default_off.py","sources/producer/windows/lame_svn_policy.py",
                     "sources/producer/windows/lame-svn-source-pins.json",
                     "sources/producer/windows/consumer_package.py","sources/producer/windows/source_archive_member_manifest.py",
                     "sources/producer/windows/link_evidence.py","sources/producer/windows/archive_evidence.py",
@@ -266,7 +269,22 @@ def stage_source_companion(root, graph, direct, runtime, output, run):
             if witness.get("public_model_checkpoint_terms_reviewed") is False:
                 h.need(witness.get("stage")==opus_policy.STAGE and witness.get("model_source_sha256")==opus_policy.MODEL_ARCHIVE_SHA,
                        "unexpected model terms witness")
-                unresolved.append({"source":name,"reason":"public_model_checkpoint_terms_unreviewed"})
+                if opus_profile.PROOF in source_rows:
+                    h.need(source_rows["recipe/"+opus_policy.RECIPE]["sha256"]==opus_profile.EFFECTIVE_RECIPE_SHA,
+                           "Opus effective recipe identity for model omission")
+                    evidence={}
+                    for role in (opus_profile.PROOF,"prefix-inventory/prefix-before.json","prefix-inventory/prefix-after.json"):
+                        path=root/"graph"/role
+                        h.need(h.file_identity(path)==source_rows[role],"Opus profile staged identity")
+                        evidence[role]=h.read_json(path)
+                    proof=evidence[opus_profile.PROOF];verified=proof["verified"]
+                    h.need(opus_profile.verify(proof["marker"].encode("ascii"),proof["archive_members"].encode("ascii"),
+                        verified["archive_sha256"],evidence["prefix-inventory/prefix-before.json"],
+                        evidence["prefix-inventory/prefix-after.json"])==verified,"Opus retained profile differs")
+                    witness=opus_profile.omit_unused_models(witness,verified)
+                    stage.add(opus_profile.PROOF,root/"graph"/opus_profile.PROOF,source_rows[opus_profile.PROOF]["sha256"],source_rows[opus_profile.PROOF]["bytes"])
+                else:
+                    unresolved.append({"source":name,"reason":"public_model_checkpoint_terms_unreviewed"})
             if witness.get("unresolved_gitlinks"):
                 unresolved.append({"source":name,"reason":"unacquired_public_gitlinks","gitlinks":witness["unresolved_gitlinks"]})
             if not witness.get("tracked_selection_complete") and witness.get("excluded"):
@@ -274,6 +292,10 @@ def stage_source_companion(root, graph, direct, runtime, output, run):
             dest=stage.root/name;dest.parent.mkdir(parents=True,exist_ok=True)
             record=source_without_git(root/"graph"/name,row,dest,witness)
             record["acquisition_tracked_witness_sha256"]=witness_row["sha256"]
+            if witness.get("verified_unused_models"):
+                record["unused_model_profile"]={"model_source_url":witness["model_source_url"],
+                    "model_source_sha256":witness["model_source_sha256"],"model_source_bytes":witness["model_source_bytes"],
+                    "omitted_member_count":len(witness["verified_unused_models"]),"proof":source_rows[opus_profile.PROOF]}
             if witness.get("acquired_gitlinks"):
                 record["acquired_gitlinks"]=witness["acquired_gitlinks"]
             if witness.get("recipe_overridden_gitlinks"):

@@ -62,3 +62,25 @@ wrong stage/origin, tampered original TAR, generated version drift and
 unlisted generated files. No actual native build, CI dispatch, package
 egress, or release is performed by these tests. Unknown tracked nested
 evaluation archives remain unresolved under the existing Git policy.
+
+## Default-off ordinary playback candidate
+
+The pinned Opus 02ba31e configure.ac (blob d8f8f9a41747770440e2797b52d5542cf791d931)
+defaults optional DRED, Deep PLC, OSCE, OSCE training and Lossgen to off.
+The consumer-package recipe now makes these existing defaults explicit. Standard
+Opus SILK/CELT playback remains enabled (FFmpeg --enable-libopus unchanged).
+Acquisition remains unchanged and verifies the exact publicly sourced model
+archive; the effective build recipe digest is recorded separately.
+
+The build writes the actual undefined config macro lines, config digest and
+installed static archive member-list digest to a small prefix marker.
+Before staging, the host reads the exact final fresh image without networking:
+the original archive-member list must match after stripping, core Opus/CELT/SILK
+decoder members must exist and the exact pinned optional-model source object
+basenames must be absent. The actual archive and marker digests must agree with
+both runtime prefix inventories. The source-companion stage repeats validation
+against the frozen graph rows. Only after this verification may the 30 exact
+model payloads be omitted; the source URL/hash and count remain in the companion
+index, and original acquired payload identities are verified against the cache.
+No native run, codec smoke, source/relink completion, or rights approval is
+asserted by the source-level tests. Public artifact egress remains disabled.
