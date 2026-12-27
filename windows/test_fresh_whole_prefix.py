@@ -13,6 +13,30 @@ import fresh_whole_prefix as p
 
 
 class Fixtures(unittest.TestCase):
+    def test_lcms2_lgpl_profile_only_disables_gpl_acceleration_plugins(self):
+        raw=Path(__file__).with_name("lcms2_ffbuild_recipe.sh").read_bytes().replace(b"\r\n",b"\n")
+        self.assertEqual(p.git_blob(raw),p.LCMS2_RECIPE_BLOB)
+        effective=p.lcms2_lgpl_recipe(raw)
+        self.assertEqual(p.sha(effective),p.LCMS2_LGPL_RECIPE_SHA)
+        self.assertEqual(effective,raw.replace(b"-Dfastfloat=true",b"-Dfastfloat=false").replace(b"-Dthreaded=true",b"-Dthreaded=false"))
+        self.assertIn(b"echo --enable-lcms2",effective)
+        with self.assertRaisesRegex(ValueError,"upstream recipe identity"):
+            p.lcms2_lgpl_recipe(raw+b"\n")
+
+    def test_lcms2_core_and_link_guards_require_core_reject_plugin_inputs(self):
+        core={"kind":"file"}; files={"lib/liblcms2.a":core,"include/lcms2.h":core}
+        p.require_lcms2_core_only({"files":files})
+        p.require_no_lcms2_plugin_link({"materials":[{"path":"/opt/ffbuild/lib/liblcms2.a"}],"unresolved_paths":[]})
+        with self.assertRaisesRegex(ValueError,"core missing"):
+            p.require_lcms2_core_only({"files":{}})
+        for plugin in ("lib/liblcms2_fast_float.a","include/lcms2_threaded.h","lib/LCMS2-fastfloat.dll"):
+            with self.subTest(plugin=plugin), self.assertRaisesRegex(ValueError,"GPL lcms2 plugin"):
+                p.require_lcms2_core_only({"files":{**files, plugin:core}})
+            for key in ("materials","unresolved_paths"):
+                evidence={"materials":[],"unresolved_paths":[]}; evidence[key].append({"path":plugin})
+                with self.subTest(key=key,plugin=plugin), self.assertRaisesRegex(ValueError,"actual linked input"):
+                    p.require_no_lcms2_plugin_link(evidence)
+
     def test_graph_pins_only_external_base_and_selected_archives(self):
         src=(f"FROM {p.OLD_BASE} AS base-layer\nFROM base-layer AS zlib\n"
              "RUN --mount=src=scripts.d/00-zlib.sh,dst=/stage.sh --mount=src=.cache/downloads/zlib_"+("a"*64)+".tar.xz,dst=/cache.tar.xz run_stage /stage.sh\nFROM base-layer\n")

@@ -74,6 +74,32 @@ The single existing JSON artifact receives only bound digests/count/status,
 not the raw receipts or candidate assets. No release, rights or consumer lock
 authorization is added.
 
+## LGPL profile correction: Little-CMS
+
+The pinned FFmpeg-Builds recipe `scripts.d/45-lcms2.sh` (blob
+`9be342e46d13abb037cef6966d43d39f46b12b79`) enables Little-CMS's optional
+fast-float and threaded plugins. At Little-CMS commit
+`98220431139b5d71a9543fa8505e94846dc8fcdf`,
+[Meson options](https://github.com/mm2/Little-CMS/blob/98220431139b5d71a9543fa8505e94846dc8fcdf/meson_options.txt)
+explicitly make both choices conditional on GPL-3.0 being acceptable. Both
+plugin build definitions append their targets to the core package's
+pkg-config `extra_libraries`. This is an LGPL-profile risk even if FFmpeg's
+own `CONFIG_GPL` is zero; discarded original link maps do not prove
+whether any plugin code entered an earlier DLL.
+
+For the existing whole-graph producer only, the exact recipe is rewritten
+with `-Dfastfloat=false -Dthreaded=false` before acquisition/build. Its original
+Git blob and effective SHA are independently bound; all other bytes,
+source revision, core color-management library and configure enablement remain
+unchanged. The actual before/after-runtime prefix inventory must contain the
+static core and no separately named plugin products. Actual recorded
+resolved and unresolved linker-input paths must contain no plugin names.
+These checks are not general license, symbol or selected-occurrence proof.
+This preserves LCMS2 color management, potentially without optional
+acceleration; verify actual HDR/ICC and playback before adoption. No claim
+is made about historical candidates, component-only experiments or the
+separate opaque producer.
+
 ## Remaining engineering before a release review
 
 1. Verify original selected source-cache archives and their actual source
