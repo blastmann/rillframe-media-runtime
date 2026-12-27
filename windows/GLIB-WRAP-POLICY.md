@@ -21,7 +21,7 @@ compressed bytes, 39,244 extracted source bytes across the five selected
 files, and the exact tracked wrap blob. This does not establish a current
 whole-runtime CI acquisition or license/release approval.
 
-Producer dispatch after the recursive Git policy is available:
+Producer dispatch following the recursive Git policy:
 
     import glib_wrap_policy as wrap
     selected = wrap.combine(
@@ -29,8 +29,8 @@ Producer dispatch after the recursive Git policy is available:
             pins["recursive_git"][name], rust=rust),
         wrap.verify(root, pins["explicit_origin_candidates"][name]))
 
-Apply only to stage 10-glib; mount this helper read-only with the existing
-public-policy modules, check it against HEAD and include it in the producer
+Applies only to stage 10-glib; mounts this helper read-only with the existing
+public-policy modules, checks it against HEAD and includes it in the producer
 source companion. The original package-cache TAR remains local, while the
 existing filtered source TAR checks retained file identities again. No
 permission or distribution gate changes.

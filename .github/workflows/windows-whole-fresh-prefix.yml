@@ -55,6 +55,7 @@ jobs:
           python3 -B windows/test_consumer_package.py
           python3 -B windows/test_public_source_policy.py
           python3 -B windows/test_special_source_policy.py
+          python3 -B windows/test_glib_wrap_policy.py
       - name: Block package egress until full public source policy is reviewed
         if: inputs.upload_reviewed_candidate_package == true
         run: exit 1
