@@ -80,7 +80,7 @@
         "relative_repository": ".",
         "tree": "4c675cf482a7ef88ff105ee0fe7b7ae5277bce72"
       },
-      "pending": "source/vendor license and nested archive scope still requires review",
+      "pending": "two Gitlink rows require exact recursive origin proof; locked vendor identity alone is insufficient",
       "public_origin": "https://github.com/GNOME/librsvg.git",
       "vendor_receipt": {
         "acquisition_cargo_version": null,
