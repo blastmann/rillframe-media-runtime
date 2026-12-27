@@ -43,6 +43,9 @@ KVAZAAR_RECIPE="scripts.d/50-kvazaar.sh"
 KVAZAAR_RECIPE_BLOB="5e36bb79266dcec814b1da0f20e4b94c7ae711ce"
 DAV1D_RECIPE="scripts.d/50-dav1d.sh"
 DAV1D_RECIPE_BLOB="30b46a373382383da54c3f0d9d090342d5a7b452"
+LCMS2_RECIPE="scripts.d/45-lcms2.sh"
+LCMS2_RECIPE_BLOB="9be342e46d13abb037cef6966d43d39f46b12b79"
+LCMS2_LGPL_RECIPE_SHA="4c7572e0ba1cdd5d63a3baa6f0361ecb06c4f90659f7806811b42ab0fe3d4003"
 OFFLINE_RECIPE_SHAS={KVAZAAR_RECIPE:"13d18483f9538fc05cb9399759a7eeb79422328edf75a2035e322251650e84d1",
                      DAV1D_RECIPE:"acf4be243ccf30a8c61b048ca16a0e8819d63be9bc72bf39a96f75be0dd3eb2b"}
 # Both FreeType passes independently unpack their own source archive.
@@ -284,6 +287,34 @@ def rav1e_lock_candidate(raw):
     expected.update({("cc",CC_VERSION):CC_SHA,("find-msvc-tools",MSVC_VERSION):MSVC_SHA,("shlex",SHLEX_VERSION):SHLEX_SHA})
     need(registry_lock(candidate)==expected,"unintended registry lock change")
     return candidate
+
+
+def lcms2_lgpl_recipe(raw):
+    # The pinned Little-CMS source explicitly labels both optional plugins
+    # GPL-3.0-only choices. Its pkg-config file includes enabled plugin libs.
+    # Preserve the MIT color-management core and --enable-lcms2; remove only
+    # these optional acceleration plugins from this LGPL runtime profile.
+    need(git_blob(raw)==LCMS2_RECIPE_BLOB,"lcms2 upstream recipe identity")
+    text=replace_once(raw.decode("utf-8"),"    -Dfastfloat=true\n","    -Dfastfloat=false\n")
+    text=replace_once(text,"    -Dthreaded=true\n","    -Dthreaded=false\n")
+    return text.encode("utf-8")
+
+
+def lcms2_plugin_name(name):
+    return re.search(r"lcms2[_-](fast[_-]?float|threaded)",name,re.I) is not None
+
+
+def require_lcms2_core_only(prefix):
+    files=prefix["files"]
+    need(not any(lcms2_plugin_name(name) for name in files),"GPL lcms2 plugin found in LGPL prefix")
+    need(any(PurePosixPath(name).name=="liblcms2.a" and row.get("kind")=="file"
+             for name,row in files.items()),"lcms2 color-management core missing from prefix")
+
+
+def require_no_lcms2_plugin_link(material):
+    rows=material["materials"]+material["unresolved_paths"]
+    need(not any(lcms2_plugin_name(row["path"]) for row in rows),
+         "GPL lcms2 plugin found in actual linked input observations")
 
 
 def rust_recipe(raw):
@@ -645,7 +676,7 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
         original=read(up/"Dockerfile",2*1024**2).decode("utf-8")
         generated,caches,recipes=graph(original)
         need(RAV1E_RECIPE in recipes and LIBRSVG_RECIPE in recipes
-             and {KVAZAAR_RECIPE,DAV1D_RECIPE}<=set(recipes)
+             and {KVAZAAR_RECIPE,DAV1D_RECIPE,LCMS2_RECIPE}<=set(recipes)
              and (set(RUST_STAGES)|set(SUBMODULE_STAGES))<=set(n for n,_ in caches),"expected pinned Rust and subproject stages")
         recipe_records={}
         for path in recipes:
@@ -666,6 +697,10 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
             need(sha(effective)==OFFLINE_RECIPE_SHAS[path],"reviewed offline subproject recipe identity")
             (up/path).write_bytes(effective)
             recipe_records[path]["effective_sha256"]=sha(effective)
+        effective=lcms2_lgpl_recipe(read(up/LCMS2_RECIPE))
+        need(sha(effective)==LCMS2_LGPL_RECIPE_SHA,"reviewed LGPL lcms2 recipe identity")
+        (up/LCMS2_RECIPE).write_bytes(effective)
+        recipe_records[LCMS2_RECIPE]["effective_sha256"]=sha(effective)
         (up/"Dockerfile").write_bytes(generated.encode())
         names=top/"selected-stages.txt";names.write_text("".join(n+"\n" for n,_ in caches),encoding="ascii")
         acquisition=acquisition_script(read(up/"download.sh"));(up/"download.sh").write_bytes(acquisition.encode())
@@ -753,9 +788,11 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
             finally:cmd(["docker","rm","-f",container])
         before_raw=read(runtime_work/"prefix-before.json");after_raw=read(runtime_work/"prefix-after.json")
         before=json.loads(before_raw);after=json.loads(after_raw)
+        require_lcms2_core_only(before);require_lcms2_core_only(after)
         out=runtime_work/"out";link=runtime_work/"review-evidence"
         candidate=json.loads(read(out/"build/fresh-candidate.json"))
         material_raw=read(out/"build/link-material-preservation.json");material=json.loads(material_raw)
+        require_no_lcms2_plugin_link(material)
         binary=file_identity(out/"runtime/libmpv-2.dll")
         need(candidate["runtime_binary_sha256"]==binary["sha256"]==material["runtime_binary_sha256"]
              and candidate["recipe_revision"]==e["GITHUB_SHA"] and candidate["run_id"]==int(e["GITHUB_RUN_ID"])
