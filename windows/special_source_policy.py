@@ -188,7 +188,7 @@ def verify_retained(root, rows):
         need(total <= policy.MAX_BYTES, "retained special source byte cap")
 
 
-def final_witness(root, stage, dh, repos, pins, snapshot):
+def final_witness(root, stage, dh, repos, pins, snapshot, *, archive_cwd):
     """Merge before-prune witness with retained post-download bytes."""
     root = root.resolve(strict=True)
     pin = pins["explicit_origin_candidates"][stage]
@@ -216,12 +216,23 @@ def final_witness(root, stage, dh, repos, pins, snapshot):
         origins = [{"repository":outer,"public_origin":pin["origin"]},
                    {"repository":pre_repo,"public_origin":pin["gnulib_origin"]}]
     verify_retained(root, selected)
+    archive_relative="." if stage==AMF else "iconv"
+    expected_cwd=root if archive_relative=="." else root/archive_relative
+    need(archive_cwd==expected_cwd and expected_cwd.resolve(strict=True)==expected_cwd,
+         "special acquisition archive root differs from exact recipe")
+    if archive_relative!=".":
+        prefix=archive_relative+"/"
+        need(all(row["path"].startswith(prefix) for row in selected+excluded),
+             "special source selection outside actual archive root")
+        selected=[{**row,"path":row["path"][len(prefix):]} for row in selected]
+        excluded=[{**row,"path":row["path"][len(prefix):]} for row in excluded]
     paths = [r["path"] for r in selected+excluded]
     need(len(paths) == len(set(paths)), "overlapping special source membership")
     return {"schema":policy.SCHEMA, "stage":stage, "download_command_sha256":dh,
             "source_rights_reviewed":False, "complete_corresponding_source_verified":False,
             "public_origin_scope_reviewed":False, "status":"PINNED_PUBLIC_GIT_TRACKED_SELECTION",
             "public_origin":pin["origin"],"special_origins":origins, "locked_vendor_members_verified":False,
+            "archive_root_relative":archive_relative,
             "selected":sorted(selected,key=lambda r:r["path"]), "excluded":sorted(excluded,key=lambda r:r["path"]),
             "tracked_selection_complete":all(r["reason"]=="recipe_removed" for r in excluded)}
 
