@@ -39,14 +39,20 @@ allows only their exact `patches/aom` or `patches/aribb24` → `/patches` mounts
 the descriptor binds the actual complete tracked patch-tree blobs, modes,
 sizes and SHA-256s, and the guest rechecks the mounted patch-tree membership
 and bytes before and after. Other extra patch mounts are refused. These source
-recipes were inspected without executing a native build; the full original
-Dockerfile generated on the hosted Linux runner has not yet been tested with
-the observer. An unsupported actual graph must remain NOT_RUN rather than
+recipes were inspected without executing a local native build. The previously
+observed hosted graph has executed the original stage commands and reached
+image export. An unsupported actual graph must remain NOT_RUN rather than
 relaxing the exact transformation.
 
 Every stage receipt is written outside DESTPREFIX at its unique alias/ordinal.
-Explicit disjoint alias-directory COPYs are appended after the original final
-layer instructions, so the same final image carries the observed receipts.
+The transformed graph assembles the disjoint alias-directory COPYs in a fixed
+scratch stage immediately before the original anonymous final FROM. One regular
+COPY transfers that merged tree to the same final image after the original
+prefix/toolchain/native-tool COPYs and ENV instructions. The original graph,
+stage descriptor ordering, runtime compiler/environment and image ID checks are
+not replaced. The scratch stage is not the final image and has no inherited
+compiler or prefix. All individual receipt bytes and membership still have to
+pass the existing actual-container inventory and copy-out checks.
 After the actual graph finishes, call `verify_context()` with the original
 frozen context receipt to recheck its exact membership and hashes. Bind the
 copy-out to the actual created final image identity and keep it in owned local
@@ -67,3 +73,36 @@ scratch and emitting only bounded digests/counts in the existing metadata JSON.
 Durable external raw retention requires separately authorized storage. Existing public candidate and formal release permissions
 remain unchanged. Do not activate raw artifact uploads merely to obtain
 evidence. No release or lock update is performed by this helper.
+
+## Hosted image export interruption (December 27, 2026)
+
+Run 52004820624 (0.5.5) completed the previously observed image export in
+0.7 seconds and then failed an independently diagnosed runtime compile step.
+Run 52014237381 (0.5.6) completed all 74 final COPY operations but was canceled
+129 seconds into `exporting layers`. Run 52026188612 (0.5.7) completed the same
+74 operations but terminated with exit 143 about 142 seconds into that export.
+Neither latter run reached the final offline runtime, and neither produced a
+candidate artifact. Exit 143 is consistent with SIGTERM, not by itself proof
+of who caused it, resource exhaustion, or a compiler defect. Logs contain no
+OOM, disk-full or configured timeout indication. All three used the same hosted
+runner version/image, with different regions.
+
+Consolidating the 71 observed receipt directories changes the final image
+filesystem COPY count on that graph from 74 to 4, while keeping evidence
+membership and original compiler overlays intact. This is a targeted exporter
+workload reduction, not a confirmed fix until the hosted run completes. The
+existing no-cache, no-network `--load` build and exact final image config
+identity are preserved, including native-toolchain environment/contents.
+Exporting only `/opt/ffbuild` would lose the `/opt/mingw` root overlay,
+`/usr/bin/glslc`, and final environment. A new BuildKit execution boundary or
+flattened filesystem reconstruction would require separate review; neither is
+introduced here.
+
+The original graph/build command now emits `RF_WHOLE_GRAPH_RESOURCE` from a
+bounded fixed-schema host observer at start, every 15 seconds and on ordinary
+exit. Numeric filesystem availability/inodes, host memory and root-cgroup
+memory/event counters are advisory, not per-build attribution or a kill
+threshold. Conventions for the Docker filesystem and unavailable values are
+explicit; no host paths, environment variables or raw file contents enter the
+heartbeat. A hard runner termination may prevent a final sample. There is no
+new retry loop, artifact, publication path, or release authorization.

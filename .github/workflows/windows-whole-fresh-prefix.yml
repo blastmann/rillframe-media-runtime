@@ -42,6 +42,7 @@ jobs:
           python3 -B windows/test_whole_stage_observer.py
           python3 -B windows/test_whole_stage_provenance.py
           python3 -B windows/test_whole_source_notice_index.py
+          python3 -B windows/test_whole_export_monitor.py
       - name: Require compatible whole observation mode
         if: inputs.enable_stage_ownership_observation == true && inputs.enable_direct_offline_local_review == false
         run: exit 1
