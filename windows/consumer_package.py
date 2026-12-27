@@ -20,6 +20,7 @@ import source_archive_member_manifest as archive
 import staged_source_manifest as direct_manifest
 import direct_media_profile as profile
 import public_source_policy as public_policy
+import opus_model_policy as opus_policy
 
 MANDATORY={"runtime/libmpv-2.dll","runtime/LICENSE.LGPL","runtime/build-details.md",
            "sources/mpv.tar.gz","sources/ffmpeg.tar.gz","build/recipe.txt",
@@ -152,11 +153,11 @@ def source_without_git(source,row,dest,witness):
     for name,record in expected.items():
         h.need(record.get("type") in ("file","symlink"),"tracked source witness kind")
         public_policy.path_parts(name)
-        h.need(not public_policy.secret_name(name) and not public_policy.archive_name(name,b""),"unreviewed sensitive or nested archive selection")
+        h.need(not public_policy.secret_name(name) and (not public_policy.archive_name(name,b"") or opus_policy.checkpoint_allowed(witness,name,record)),"unreviewed sensitive or nested archive selection")
     h.ordinary(dest.parent,True)
     with lzma.open(dest,"xb",preset=1) as filtered:
         def check_source_content(name,head):
-            h.need(not public_policy.archive_name(name,head),"unreviewed nested archive payload")
+            h.need(not public_policy.archive_name(name,head) or opus_policy.checkpoint_allowed(witness,name,expected[name]),"unreviewed nested archive payload")
         old=archive.checked_manifest(source,row["sha256"],filtered_tar=filtered,allowed_paths=allowed,validate_content=check_source_content)
     observed={r["path"]:r for r in old["members"]}
     h.need(all(observed.get(name)==value for name,value in expected.items()),"tracked source acquisition bytes/mode differ from cache")
@@ -201,6 +202,7 @@ def direct_source_tar(root, rows, name, dest, run):
                     "sources/producer/windows/fresh_whole_prefix.py","sources/producer/windows/direct_media_offline_adapter.py",
                     "sources/producer/windows/public_source_policy.py","sources/producer/windows/public-source-origin-pins.json",
                     "sources/producer/windows/special_source_policy.py","sources/producer/windows/glib_wrap_policy.py",
+                    "sources/producer/windows/opus_model_policy.py",
                     "sources/producer/windows/consumer_package.py","sources/producer/windows/source_archive_member_manifest.py",
                     "sources/producer/windows/link_evidence.py","sources/producer/windows/archive_evidence.py",
                     "sources/producer/windows/candidate_manifest.py","sources/producer/windows/link_material_preservation.py"}
@@ -252,6 +254,10 @@ def stage_source_companion(root, graph, direct, runtime, output, run):
             h.need(match is not None and witness.get("stage")==match.group(1) and witness.get("download_command_sha256")==match.group(2),"source witness archive identity")
             if witness.get("status")!="PINNED_PUBLIC_GIT_TRACKED_SELECTION":
                 unresolved.append({"source":name,"reason":"explicit_public_source_policy_missing"});continue
+            if witness.get("public_model_checkpoint_terms_reviewed") is False:
+                h.need(witness.get("stage")==opus_policy.STAGE and witness.get("model_source_sha256")==opus_policy.MODEL_ARCHIVE_SHA,
+                       "unexpected model terms witness")
+                unresolved.append({"source":name,"reason":"public_model_checkpoint_terms_unreviewed"})
             if witness.get("unresolved_gitlinks"):
                 unresolved.append({"source":name,"reason":"unacquired_public_gitlinks","gitlinks":witness["unresolved_gitlinks"]})
             if not witness.get("tracked_selection_complete") and witness.get("excluded"):
