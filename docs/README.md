@@ -26,6 +26,17 @@ records, and archived experimental/proof notes.
   Source inventory, notice candidate collection, configured build graph, and
   dynamic `NEEDED` observation for the full Android producer.
 
+### Historical release & recipe references
+
+- Existing `android-v0.1.0` and `windows-v0.1.0` tagged evaluation archives
+  remain unchanged; the original one-time archival workflow
+  ([archive-existing.yml](../.github/workflows/archive-existing.yml)) is
+  historical.
+- Android pins upstream Git commits and archive hashes in
+  [android/sources.lock](../android/sources.lock) and applies
+  [android/end-file-reason.patch](../android/end-file-reason.patch)
+  (`rillframe/end-file-reason`).
+
 ## Archived Experiments & Proof Records
 
 Historical proof notes, diagnostic records, and offline verification/staging
