@@ -23,6 +23,7 @@ MODULE_MOUNT = "/rillframe-stage-observer"
 DESCRIPTOR_MOUNT = "/rillframe-stage-descriptor.json"
 ACQUISITION_MOUNT = "/rillframe-stage-acquisition.json"
 RECEIPT_ROOT = "/rillframe-stage-receipts"
+RECEIPT_BUNDLE = "rillframe-observer-receipt-bundle"
 START_ROOT = "/rillframe-stage-before"
 DESTPREFIX = "/opt/ffdest/opt/ffbuild"
 MAX_CONTEXT_BYTES = 64*1024**2
@@ -58,7 +59,7 @@ def receipt_name(desc):
 
 
 def instrument(original, pinned_generated, plan, module_index_sha):
-    """Transform only exact stage RUN lines and append disjoint final COPYs.
+    """Transform exact stage RUNs, consolidate receipts outside the final image.
 
     Do not accept caller text as an arbitrary Docker command. Every original
     stage invocation must be recognized exactly; unsupported graph shapes
@@ -70,8 +71,8 @@ def instrument(original, pinned_generated, plan, module_index_sha):
          and whole.SHA.fullmatch(module_index_sha), "pinned graph/module identity")
     need(type(plan) is list and 0 < len(plan) <= provenance.MAX_STAGES and
          {d["recipe"] for d in plan} == set(recipes) and len(plan) == len(recipes), "observer stage coverage")
-    need(not any(token in pinned_generated for token in (CONTEXT, MODULE_MOUNT, DESCRIPTOR_MOUNT, ACQUISITION_MOUNT,
-                                                        RECEIPT_ROOT, START_ROOT, "RILLFRAME_STAGE_BEFORE")),
+    need(not any(token.lower() in pinned_generated.lower() for token in (CONTEXT, MODULE_MOUNT, DESCRIPTOR_MOUNT, ACQUISITION_MOUNT,
+                                                        RECEIPT_ROOT, START_ROOT, RECEIPT_BUNDLE, "RILLFRAME_STAGE_BEFORE")),
          "observer names collide with original graph")
     lines = pinned_generated.splitlines(); out = []; seen = 0; alias = None; final_from = 0
     original_graph_sha = whole.sha(original.encode("utf-8"))
@@ -81,6 +82,16 @@ def instrument(original, pinned_generated, plan, module_index_sha):
             need(match is not None and final_from == 0, "invalid final graph phase")
             alias = match[1]
             final_from += alias is None
+            if alias is None:
+                # Put the disjoint, alias-specific receipts in an intermediate
+                # scratch stage, NOT 70+ additional layers in the actual image
+                # exported by BuildKit. No compiler/prefix bytes come from this
+                # stage; the original anonymous final FROM and its remaining
+                # COPY/ENV directives are emitted unchanged below.
+                need(seen == len(plan), "observer bundle before all stages")
+                out.append(f"FROM scratch AS {RECEIPT_BUNDLE}")
+                for name in sorted({alias_name(d) for d in plan}):
+                    out.append(f"COPY --link --from={name} {RECEIPT_ROOT}/{name}/ {RECEIPT_ROOT}/{name}/")
         if "/stage.sh" not in line and "/cache.tar.xz" not in line:
             out.append(line)
             continue
@@ -106,10 +117,11 @@ def instrument(original, pinned_generated, plan, module_index_sha):
                    +f' && {guest} after {args} "$RILLFRAME_STAGE_BEFORE"')
         seen += 1
     need(seen == len(plan) and final_from == 1, "incomplete observer graph")
-    # Each alias owns a distinct directory and graph has no existing observer
-    # paths. Carry only the exact receipts, after original final COPYs/ENV.
-    for name in sorted({alias_name(d) for d in plan}):
-        out.append(f"COPY --link --from={name} {RECEIPT_ROOT}/{name}/ {RECEIPT_ROOT}/{name}/")
+    # A regular COPY materializes the merged receipt tree in one final layer;
+    # the scratch stage's individual linked layers are not final-image layers.
+    # Exact receipt membership and bytes are still checked from the loaded
+    # actual image by collect_image before runtime compilation/acceptance.
+    out.append(f"COPY --from={RECEIPT_BUNDLE} {RECEIPT_ROOT}/ {RECEIPT_ROOT}/")
     result = "\n".join(out)+"\n"
     need(len(result.encode("utf-8")) <= 4*1024**2, "instrumented graph bound")
     return result

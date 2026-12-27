@@ -704,8 +704,9 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
             need(file_identity(up/graph_filename,4*1024**2)["sha256"]==observer_context["instrumented_graph_sha256"],"instrumented graph identity")
             verify_context(up,observer_context)
         iid=top/"image-id"
-        cmd(["docker","buildx","build","--builder","default","--platform","linux/amd64","--no-cache","--network","none","--load",
-             "--progress","plain","--iidfile",str(iid),"-f",graph_filename,"."],cwd=up,timeout=12600)
+        from whole_export_monitor import monitor
+        monitor(temp,lambda:cmd(["docker","buildx","build","--builder","default","--platform","linux/amd64","--no-cache","--network","none","--load",
+             "--progress","plain","--iidfile",str(iid),"-f",graph_filename,"."],cwd=up,timeout=12600))
         for row in sources:
             actual=file_identity(cache_root/row["cache_archive"])
             need(actual["bytes"]==row["bytes"] and actual["sha256"]==row["sha256"],"fresh download archive changed during graph build")

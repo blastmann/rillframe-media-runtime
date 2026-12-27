@@ -75,7 +75,19 @@ class ObserverTests(unittest.TestCase):
         for line in self.generated.splitlines():
             if "dst=/stage.sh" not in line:
                 self.assertIn(line, graph.splitlines())
-        for alias in {desc["stage_alias"] for desc in plan}:
+        original_lines = self.generated.splitlines()
+        final = [i for i, line in enumerate(original_lines) if line.startswith("FROM ") and " AS " not in line][0]
+        final_start = original_lines[final]
+        graph_lines = graph.splitlines()
+        bundle_start = graph_lines.index(f"FROM scratch AS {observer.RECEIPT_BUNDLE}")
+        final_index = graph_lines.index(final_start)
+        names = sorted({desc["stage_alias"] for desc in plan})
+        self.assertEqual(graph_lines[bundle_start+1:final_index], [
+            f"COPY --link --from={alias} {observer.RECEIPT_ROOT}/{alias}/ {observer.RECEIPT_ROOT}/{alias}/" for alias in names])
+        final_copy = f"COPY --from={observer.RECEIPT_BUNDLE} {observer.RECEIPT_ROOT}/ {observer.RECEIPT_ROOT}/"
+        self.assertEqual(graph_lines[final_index:], original_lines[final:] + [final_copy])
+        self.assertEqual(graph.count(final_copy), 1)
+        for alias in names:
             self.assertEqual(graph.count(f"COPY --link --from={alias} {observer.RECEIPT_ROOT}/{alias}/ {observer.RECEIPT_ROOT}/{alias}/"), 1)
         self.assertEqual(fact["instrumented_graph_sha256"], whole.sha(graph.encode()))
         self.assertEqual(fact["stage_plan_sha256"], p.canonical_sha(plan))
@@ -85,6 +97,42 @@ class ObserverTests(unittest.TestCase):
         (ctx/"stages/000.json").write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "context member changed"):
             observer.verify_context(self.upstream, fact)
+
+    def test_large_graph_keeps_three_original_final_copy_roles_and_environment(self):
+        original, recipes, sources = graph_fixture()
+        # Same 71 disjoint alias directories as the hosted 0.5.7 graph.
+        stages = []
+        combine = []
+        for index in range(68):
+            alias = f"synthetic{index:02d}"
+            recipe = f"scripts.d/50-{alias}.sh"
+            recipes[recipe] = {"git_blob": whole.git_blob(SCRIPT), "sha256": whole.sha(SCRIPT)}
+            stages.extend([f"FROM base AS {alias}", f"RUN --mount=src={recipe},dst=/stage.sh run_stage /stage.sh"])
+            combine.append(f"COPY --link --from={alias} $FFBUILD_DESTPREFIX/. $FFBUILD_PREFIX")
+        final = ["FROM base", "COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX",
+                 "COPY --link --from=combine-layer /opt/mingw/. /", "COPY --link --from=other /opt/glslc /usr/bin/glslc",
+                 "ENV \\", '    FF_CONFIGURE="--enable-synthetic" \\', '    FF_CFLAGS="-O2"']
+        original = original.replace("FROM base AS combine-layer\n", "\n".join(stages + ["FROM base AS combine-layer"] + combine)+"\n")
+        original = original.replace("FROM base\nCOPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX\n", "\n".join(final)+"\n")
+        plan = p.stage_plan(original, recipes, sources, self.run)
+        for desc in plan:
+            desc["observed_patch_tree"] = None
+        graph = observer.instrument(original, whole.graph(original)[0], plan, "b"*64).splitlines()
+        begin = graph.index(f"FROM scratch AS {observer.RECEIPT_BUNDLE}")
+        end = graph.index("FROM base")
+        names = sorted({desc["stage_alias"] for desc in plan})
+        self.assertEqual(len(names), 71)
+        self.assertEqual(graph[begin+1:end], [f"COPY --link --from={name} {observer.RECEIPT_ROOT}/{name}/ {observer.RECEIPT_ROOT}/{name}/" for name in names])
+        self.assertEqual(graph[end:], final + [f"COPY --from={observer.RECEIPT_BUNDLE} {observer.RECEIPT_ROOT}/ {observer.RECEIPT_ROOT}/"])
+        self.assertEqual(sum(line.startswith("COPY ") for line in graph[end:]), 4)
+        self.assertTrue(all("COPY --link --from=combine-layer /opt/mingw/. /" in desc["unverified_prefix_copy_operations"] for desc in plan))
+
+    def test_receipt_bundle_reserved_alias_is_case_insensitive(self):
+        original = self.original.replace("FROM base AS combine-layer", f"FROM base AS {observer.RECEIPT_BUNDLE.upper()}\nFROM base AS combine-layer")
+        generated = whole.graph(original)[0]
+        plan = p.stage_plan(original, self.recipes, self.sources, self.run)
+        with self.assertRaisesRegex(ValueError, "observer names collide"):
+            observer.instrument(original, generated, plan, "b"*64)
 
     def test_unsupported_invocation_refuses_before_writing_context(self):
         original = self.original.replace(" run_stage /stage.sh", " run_stage /stage.sh arbitrary-extra", 1)
