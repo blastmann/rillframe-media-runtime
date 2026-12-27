@@ -51,7 +51,10 @@ class WrapChecks(unittest.TestCase):
 
     def test_consumer_source_cache_binds_members_but_never_raw_nested_archive(self):
         with tempfile.TemporaryDirectory() as d:
-            top=Path(d);root=top/"acq";root.mkdir();pin=fixture(root);proof=wrap.verify(root,pin)
+            top=Path(d);root=top/"acq";root.mkdir();pin=fixture(root)
+            marker=root/wrap.PREFIX/wrap.MESON_MARKER
+            marker.write_bytes((hashlib.sha256((root/wrap.WRAP).read_bytes()).hexdigest()+"\n").encode())
+            proof=wrap.verify(root,pin)
             digest=hashlib.sha256((root/wrap.WRAP).read_bytes()).hexdigest()
             record,reason=policy.generated_record(root,wrap.WRAP,digest)
             self.assertIsNone(reason)
@@ -69,6 +72,15 @@ class WrapChecks(unittest.TestCase):
             with tarfile.open(dest,"r:xz") as t:
                 self.assertEqual(set(t.getnames()),{wrap.WRAP}|{wrap.PREFIX+"/"+x for x in wrap.FILES})
                 self.assertNotIn(wrap.CACHE,t.getnames())
+                self.assertNotIn(wrap.PREFIX+"/"+wrap.MESON_MARKER,t.getnames())
+            marker.write_bytes(b"tamper")
+            changed=top/"changed-marker.tar.xz"
+            with tarfile.open(changed,"w:xz") as t:
+                for path in sorted(root.rglob("*")):
+                    if path.is_file():t.add(path,arcname=path.relative_to(root).as_posix(),recursive=False)
+            with self.assertRaisesRegex(ValueError,"omitted verified acquisition bytes differ"):
+                package.source_without_git(changed,handoff.file_identity(changed),top/"changed-marker-clean.tar.xz",witness)
+            marker.write_bytes((hashlib.sha256((root/wrap.WRAP).read_bytes()).hexdigest()+"\n").encode())
             (root/wrap.PREFIX/"libintl.c").write_bytes(b"tamper")
             second=top/"changed.tar.xz"
             with tarfile.open(second,"w:xz") as t:
@@ -91,6 +103,22 @@ class WrapChecks(unittest.TestCase):
                 (root/path).write_bytes(b"changed")
                 with self.assertRaises(ValueError):
                     wrap.verify(root,pin)
+
+    def test_meson_wrap_marker_is_exact_acquisition_metadata(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);pin=fixture(root)
+            marker=root/wrap.PREFIX/wrap.MESON_MARKER
+            marker.write_bytes((hashlib.sha256((root/wrap.WRAP).read_bytes()).hexdigest()+"\n").encode())
+            proof=wrap.verify(root,pin)
+            self.assertEqual(len(proof["selected"]),5)
+            self.assertEqual(proof["excluded"][1],{"path":wrap.PREFIX+"/"+wrap.MESON_MARKER,
+                "reason":"verified_meson_wrap_hash_marker","content_sha256":hashlib.sha256(marker.read_bytes()).hexdigest()})
+            marker.write_bytes(b"a"*64+b"\n")
+            with self.assertRaisesRegex(ValueError,"marker checksum drift"):
+                wrap.verify(root,pin)
+            marker.write_bytes(b"a"*66)
+            with self.assertRaisesRegex(ValueError,"exceeds cap"):
+                wrap.verify(root,pin)
 
     def test_unknown_extracted_file_rejected(self):
         with tempfile.TemporaryDirectory() as d:
