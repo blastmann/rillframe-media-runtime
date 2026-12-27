@@ -155,6 +155,17 @@ class LameSourceTests(unittest.TestCase):
                 altered={k:v for k,v in result.items() if k!=flag}
                 with self.assertRaisesRegex(ValueError,"no pinned public Git/SVN source selection"):
                     package.source_without_git(source,handoff.file_identity(source),work/(flag+".tar.xz"),altered)
+            generated=[r for r in result["selected"] if r["path"] in {"configure","aclocal.m4"}]
+            omitted={**result,"selected":[r for r in result["selected"] if r not in generated],
+                "excluded":result["excluded"]+[{"path":r["path"],"reason":"verified_recipe_regenerates_autotools"} for r in generated],
+                "verified_regenerated_omissions":generated}
+            clean=work/"regenerated-omitted.tar.xz"
+            projected=package.source_without_git(source,handoff.file_identity(source),clean,omitted)
+            self.assertEqual(projected["regenerated_autotools_omission"],{"recipe":"autoreconf -i",
+                "svn_origin":lame.ORIGIN,"svn_revision":lame.REVISION,"members":generated})
+            self.assertNotIn("generated_meson_wrap_marker_omission",projected)
+            with tarfile.open(clean,"r:xz") as t:
+                self.assertEqual(set(t.getnames()),{"src/core.c","COPYING"})
             # Forged incomplete SVN witness must not hide unknown metadata.
             forged={**result,"svn_repository_uuid":"wrong"}
             with self.assertRaisesRegex(ValueError,"no pinned public Git/SVN source selection"):
