@@ -41,8 +41,9 @@ def actual_roles(plan,resolution,material):
             if role:source_state="direct_pinned_source_route_review_required"
         elif domain=="cross_toolchain":
             tool_name=PurePosixPath(path).name
-            role="toolchain:"+(name or tool_name if re.fullmatch(r"[A-Za-z0-9_.+-]+\.(?:o|obj|a)",tool_name,re.I) else "compiler-crt-objects")
-            source_state="pinned_toolchain_release_source_exception_review_required"
+            if re.fullmatch(r"[A-Za-z0-9_.+-]+\.(?:o|obj|a)",tool_name,re.I):
+                role="toolchain:"+tool_name
+                source_state="pinned_toolchain_release_source_exception_review_required"
         # Group actual linked material at component/source-role granularity;
         # exact material identities remain locally verified, not raw path export.
         detail={"domain":domain,"ownership_status":status,"source_role":role,"archive_name":name,"candidate_stages":sorted(set(candidates)),
@@ -52,13 +53,16 @@ def actual_roles(plan,resolution,material):
     h.need(len(result)<=512 and sum(r["materials"] for r in result.values())==len(material_rows),"candidate bounded linked component report")
     return sorted(result.values(),key=lambda r:r["role_id"])
 
+def root_notice_id(stage,root,locator):
+    return whole.sha(whole.canonical({"stage":stage,"root":root,"source":locator}))
+
 def review_report(index,notices,linked,run):
     stages={}
     for source,row in index["source_cache_selection"].items():
         match=whole.CACHE.fullmatch(".cache/downloads/"+PurePosixPath(source).name)
         h.need(match is not None,"candidate source role report stage")
         name=match.group(1);notice=notices["stages"][name]
-        roots=[{"origin":r["origin"],"revision":r["revision"],"kind":r["kind"],
+        roots=[{"origin":r["origin"],"revision":r["revision"],"kind":r["kind"],"source_root":p,"notice_absence_identity_sha256":root_notice_id(name,p,r),
                 "notice_count":sum(n["source_root"]==p for n in notice["notices"])} for p,r in sorted(notice["source_roots"].items())]
         stages[name]={"notice_count":len(notice["notices"]),"source_root_status":roots,
                       "unknown_payload_member_count":row["unknown_payload_member_count"],

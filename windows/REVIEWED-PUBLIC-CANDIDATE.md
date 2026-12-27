@@ -18,8 +18,9 @@ only after review), source_replacement_route (concrete documented route),
 reviewed_omission_categories (stage to known recipe-pruned/regenerable or
 proven-unused omission reason list), reviewed_exact_omissions (stage to
 SHA-256 identity list of specific canonical omitted member/unresolved role
-records), reviewed_notice_absence_stages (exact independently justified
-source roles with no extracted notice), reviewed_linked_source_roles (exact
+records), reviewed_notice_absence_roots (exact reviewed source-root identity SHA-256s
+of canonical stage/root/origin/revision locator; a parent notice cannot cover
+an omitted nested root), reviewed_linked_source_roles (exact
 reviewed stage/direct/pinned-toolchain component source role strings). Unknown
 linked required source and unknown acquisition payload remain blocked; stale
 scope decisions cannot be reused after any unrelated producer tree change. Unknown acquisition payload remains
