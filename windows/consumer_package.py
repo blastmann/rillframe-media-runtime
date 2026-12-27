@@ -23,6 +23,7 @@ import public_source_policy as public_policy
 import opus_model_policy as opus_policy
 import lame_svn_policy as lame_policy
 import opus_default_off as opus_profile
+import toolchain_notices as tc
 
 MANDATORY={"runtime/libmpv-2.dll","runtime/LICENSE.LGPL","runtime/build-details.md",
            "sources/mpv.tar.gz","sources/ffmpeg.tar.gz","build/recipe.txt",
@@ -86,7 +87,7 @@ def write_zip(dest, entries, extra):
     return h.file_identity(dest),expected
 
 
-def stage_runtime_zip(root, runtime, run, companion_sha, output):
+def stage_runtime_zip(root, runtime, run, companion_sha, output, toolchain_entries=None):
     rows=runtime["members"]
     h.need(h.file_identity(root/"out/build/config.h")==rows["out/build/config.h"],"staged FFmpeg config identity")
     check_runtime_config(whole.read(root/"out/build/config.h"))
@@ -94,6 +95,10 @@ def stage_runtime_zip(root, runtime, run, companion_sha, output):
     names=runtime_names(rows)
     h.need(rows["out/runtime/libmpv-2.dll"]["sha256"]==runtime["runtime_binary_sha256"],"staged runtime binary bind")
     entries={n:(root/"out"/n,rows["out/"+n]) for n in names}
+    if toolchain_entries is not None:
+        h.need(set(toolchain_entries)=={"licenses/toolchain/"+n for n in (*tc.PINS,"same-image.json")} and not set(entries)&set(toolchain_entries),
+               "toolchain notice entry coverage")
+        entries.update(toolchain_entries)
     manifest=whole.canonical({"schema":"windows-consumer-package-candidate-v1",**run,**h.NEGATIVE,
              "runtime_binary_sha256":runtime["runtime_binary_sha256"],"source_companion_index_sha256":companion_sha,
              "status":"LOCAL_CONSUMER_LAYOUT_ONLY","original_runtime_stage_sha256":h.file_identity(root/h.RUNTIME_RECEIPT)["sha256"]})
@@ -206,7 +211,7 @@ def direct_source_tar(root, rows, name, dest, run):
         plan=profile.material_plan(lock_raw)
         vendor=next(p for p in plan["partitions"] if p["name"]==profile.VENDOR_PARTITION)
         known_archives={"sources/"+r["name"]+"-"+r["version"]+".crate":r["sha256"] for r in vendor["crates"]}
-    producer_files={"sources/producer/build.sh","sources/producer/windows/ffmpeg-vulkan-portability-subset.patch",
+    producer_files={"sources/producer/windows/toolchain_notices.py","sources/producer/build.sh","sources/producer/windows/ffmpeg-vulkan-portability-subset.patch",
                     "sources/producer/windows/fresh_whole_prefix.py","sources/producer/windows/direct_media_offline_adapter.py",
                     "sources/producer/windows/public_source_policy.py","sources/producer/windows/public-source-origin-pins.json",
                     "sources/producer/windows/special_source_policy.py","sources/producer/windows/glib_wrap_policy.py",
@@ -252,6 +257,10 @@ def stage_source_companion(root, graph, direct, runtime, output, run):
     stage=h.Stage(output)
     selected={};unresolved=[]
     source_rows=graph["members"]
+    if tc.PROBE in source_rows:
+        for role in (*[tc.ROOT+n for n in tc.PINS],tc.PROBE):
+            row=source_rows[role]
+            stage.add("producer/licenses/toolchain/"+role.removeprefix(tc.ROOT),root/"graph"/role,row["sha256"],row["bytes"])
     for name,row in sorted(source_rows.items()):
         if name.startswith("source-cache/") and name.endswith(".tar.xz"):
             witness_name="source-policy/"+PurePosixPath(name).name+".json"
@@ -391,11 +400,25 @@ def stage_consumer_candidate(root,result,output,scratch,env):
         path=root/part/receipt
         h.need(h.file_identity(path)["sha256"]==result[key],"candidate original stage digest differs")
         stage_receipts[part]=h.read_json(path)
+    graph_rows=stage_receipts["graph"]["members"]
+    h.need(tc.PROBE in graph_rows,"missing same-image toolchain notice proof")
+    probe_path=root/"graph"/tc.PROBE
+    h.need(h.file_identity(probe_path)==graph_rows[tc.PROBE],"toolchain same-image receipt identity")
+    proof=h.read_json(probe_path)
+    material_path=root/"runtime/out/build/link-material-preservation.json"
+    h.need(h.file_identity(material_path)==stage_receipts["runtime"]["members"]["out/build/link-material-preservation.json"],
+           "toolchain actual material receipt changed")
+    material=h.read_json(material_path)
+    h.need(all(proof.get(k)==v for k,v in run.items()) and tc.verify_probe(proof["probe"].encode("ascii"),material)==proof["verified"]
+           and proof["pinned_base_image"]==whole.BASE,"toolchain same-image proof changed")
+    h.need(tc.notice_rows(root/"graph"/tc.ROOT)==proof["notices"],"toolchain public texts differ")
+    toolchain_entries={"licenses/toolchain/"+role.removeprefix(tc.ROOT):(root/"graph"/role,graph_rows[role])
+                       for role in (*[tc.ROOT+n for n in tc.PINS],tc.PROBE)}
     h.ordinary(output.parent,True);output.mkdir();h.ordinary(output,True)
     stage,receipt=stage_source_companion(root,stage_receipts["graph"],stage_receipts["direct"],stage_receipts["runtime"],scratch,run)
     source=stage_source_zip_parts(stage,receipt,output,run["candidate_version"])
     runtime=stage_runtime_zip(root/"runtime",stage_receipts["runtime"],run,source["index_sha256"],
-                              output/f"rillframe-media-windows-x64-{run['candidate_version']}.zip")
+                              output/f"rillframe-media-windows-x64-{run['candidate_version']}.zip",toolchain_entries)
     manifest={"schema":"windows-consumer-candidate-package-set-v1",**run,**h.NEGATIVE,"status":"LOCAL_CONSUMER_LAYOUT_AND_FILTERED_SOURCE_ONLY",
               "runtime":runtime,"source":source,"bytes_uploaded":False,"base_toolchain_full_source_verified":False,"public_source_policy_complete":False}
     whole.write(output/"package-set.json",manifest)

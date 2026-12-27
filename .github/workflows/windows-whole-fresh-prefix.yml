@@ -59,6 +59,7 @@ jobs:
           python3 -B windows/test_opus_model_policy.py
           python3 -B windows/test_lame_svn_policy.py
           python3 -B windows/test_opus_default_off.py
+          python3 -B windows/test_toolchain_notices.py
       - name: Block package egress until full public source policy is reviewed
         if: inputs.upload_reviewed_candidate_package == true
         run: exit 1

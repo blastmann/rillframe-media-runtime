@@ -544,7 +544,7 @@ def bind_direct_input(root, direct_receipt, runtime, run, expected):
 
 def graph_stage(root, up, sources, recipes, base_path, work, original,
                 generated_sha, acquisition_sha, prefix_shas, env, image, expected, runtime_roots,
-                upstream_recipe_archive, upstream_tree, producer_recipe_archive, producer_tree, *, direct_runtime_receipt=None, stage_observation=None, public_source_witnesses=None, opus_profile_proof=None):
+                upstream_recipe_archive, upstream_tree, producer_recipe_archive, producer_tree, *, direct_runtime_receipt=None, stage_observation=None, public_source_witnesses=None, opus_profile_proof=None, toolchain_probe=None):
     """Run on the host before source-cache scratch disappears; verify both parts."""
     run = same_run(env, image)
     runtime_root = root / "runtime"
@@ -601,6 +601,16 @@ def graph_stage(root, up, sources, recipes, base_path, work, original,
         import opus_default_off as opus_profile
         need(public_source_witnesses is not None,"Opus profile requires source policy")
         bytes_member(stage,opus_profile.PROOF,whole.canonical(opus_profile_proof))
+    if toolchain_probe is not None:
+        import toolchain_notices as tc
+        # Public text from the reviewed producer checkout; only a bounded
+        # fixed path set is admitted, never host/toolchain raw content.
+        tcroot=Path(__file__).parent/"toolchain-notices"
+        notices=tc.notice_rows(tcroot)
+        need(public_source_witnesses is not None,"toolchain notices require consumer source policy")
+        for name,row in sorted(notices.items()):
+            stage.add(tc.ROOT+name,tcroot/name,row["sha256"],row["bytes"])
+        bytes_member(stage,tc.PROBE,whole.canonical({**toolchain_probe,**run,"notices":notices,"pinned_base_image":whole.BASE}))
     for name, row in sorted(recipes.items()):
         need(whole.STAGE.fullmatch(name) is not None, "unknown effective stage recipe")
         stage.add("recipe/" + name, up.joinpath(*relative(name).parts), row.get("effective_sha256", row["sha256"]))

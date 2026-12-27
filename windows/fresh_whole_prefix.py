@@ -870,6 +870,17 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
         candidate=json.loads(read(out/"build/fresh-candidate.json"))
         material_raw=read(out/"build/link-material-preservation.json");material=json.loads(material_raw)
         require_no_lcms2_plugin_link(material)
+        toolchain_probe=None
+        if stage_consumer:
+            import toolchain_notices as tc
+            for name in ("windows/toolchain_notices.py",*["windows/"+tc.ROOT+n for n in tc.PINS]):
+                need(read(work/name)==cmd(["git","-C",str(work),"show","HEAD:"+name],capture=True),"toolchain notice checkout drift")
+            linked=tc.linked_rows(material)
+            raw=cmd(["docker","run","--rm","--network","none",image,"bash","-ce",tc.SCRIPT,"toolchain-probe",
+                     *[row["path"] for row in linked]],capture=True,timeout=180)
+            checked=tc.verify_probe(raw,material)
+            toolchain_probe={"probe":raw.decode("ascii"),"verified":checked}
+
         binary=file_identity(out/"runtime/libmpv-2.dll")
         need(candidate["runtime_binary_sha256"]==binary["sha256"]==material["runtime_binary_sha256"]
              and candidate["recipe_revision"]==e["GITHUB_SHA"] and candidate["run_id"]==int(e["GITHUB_RUN_ID"])
@@ -909,7 +920,7 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
                     "opaque_ffbuild_prefix":Path("/opt/ffbuild"),"cross_toolchain":Path("/opt/ct-ng")},
                 original_recipe_archive,tree,producer_recipe_archive,producer_tree,direct_runtime_receipt=direct_runtime_receipt,
                 stage_observation=(observer_bundle,observer_summary) if observe_stages else None,
-                public_source_witnesses=public_witnesses if stage_consumer else None,opus_profile_proof=opus_proof)
+                public_source_witnesses=public_witnesses if stage_consumer else None,opus_profile_proof=opus_proof,toolchain_probe=toolchain_probe)
             # The hook receives the local byte tree before scratch cleanup.
             # Only the fixed reviewed callback can contribute uploaded metadata.
             # This module does not transfer underlying staged bytes.

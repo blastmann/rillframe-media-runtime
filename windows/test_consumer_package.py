@@ -76,6 +76,16 @@ class PackageFixtures(unittest.TestCase):
             for line in z.read("SHA256SUMS").decode().splitlines():
                 digest,name=line.split("  ./");self.assertEqual(whole.sha(z.read(name)),digest)
             self.assertEqual(z.read("runtime/libmpv-2.dll"),b"runtime/libmpv-2.dll")
+        toolchain={"licenses/toolchain/"+name:(path,h.file_identity(path)) for name in (*c.tc.PINS,"same-image.json")
+                   for path in [self.put("toolchain/"+name,name.encode())]}
+        extra_dest=self.root/"runtime-with-toolchain.zip"
+        c.stage_runtime_zip(root,runtime,run,"c"*64,extra_dest,toolchain)
+        with zipfile.ZipFile(extra_dest) as z:
+            self.assertTrue(set(toolchain)<=set(z.namelist()))
+            for line in z.read("SHA256SUMS").decode().splitlines():
+                digest,name=line.split("  ./");self.assertEqual(whole.sha(z.read(name)),digest)
+        with self.assertRaisesRegex(ValueError,"toolchain notice entry coverage"):
+            c.stage_runtime_zip(root,runtime,run,"c"*64,self.root/"bad-toolchain.zip",{})
         self.assertFalse("release_authorized" in receipt)
         with self.assertRaisesRegex(ValueError,"CONFIG_GPL"):
             c.check_runtime_config(config.replace(b"GPL 0",b"GPL 1"))
@@ -116,6 +126,16 @@ class PackageFixtures(unittest.TestCase):
         graph_rows={graph_name:h.file_identity(self.put("handoff/graph/"+graph_name,path.read_bytes())),
                     "source-policy/"+PurePosixPath(graph_name).name+".json":h.file_identity(self.put("handoff/graph/source-policy/"+PurePosixPath(graph_name).name+".json",whole.canonical(self.witness(path)))),
                     "recipe/build.sh":h.file_identity(self.put("handoff/graph/recipe/build.sh",b"public build recipe"))}
+        from test_toolchain_notices import fixture as toolchain_fixture
+        probe_raw,material=toolchain_fixture()
+        runtime_rows["out/build/link-material-preservation.json"]=h.file_identity(self.put("handoff/runtime/out/build/link-material-preservation.json",whole.canonical(material)))
+        notice_root=Path(__file__).parent/"toolchain-notices";notices=c.tc.notice_rows(notice_root)
+        for name in notices:
+            role=c.tc.ROOT+name
+            graph_rows[role]=h.file_identity(self.put("handoff/graph/"+role,(notice_root/name).read_bytes()))
+        proof={**run,"probe":probe_raw.decode("ascii"),"verified":c.tc.verify_probe(probe_raw,material),
+               "pinned_base_image":whole.BASE,"notices":notices}
+        graph_rows[c.tc.PROBE]=h.file_identity(self.put("handoff/graph/"+c.tc.PROBE,whole.canonical(proof)))
         graph={"members":graph_rows,"selected_graph_source_archives":1}
         direct_rows={}
         fixed=b"fixed public source archive";crate=b"fixed public crate";lock=b"fixture Cargo.lock"
@@ -154,6 +174,10 @@ class PackageFixtures(unittest.TestCase):
         with zipfile.ZipFile(output/"rillframe-media-windows-x64-0.6.0-source-01.zip") as z:
             self.assertIn("direct/core.tar.xz",z.namelist());self.assertIn(graph_name,z.namelist())
             self.assertNotIn("producer/build/link-material-preservation.json",z.namelist())
+            self.assertIn("producer/licenses/toolchain/gcc/COPYING.RUNTIME",z.namelist())
+        with zipfile.ZipFile(output/"rillframe-media-windows-x64-0.6.0.zip") as z:
+            self.assertIn("licenses/toolchain/gcc/COPYING.RUNTIME",z.namelist())
+            self.assertEqual(z.read("licenses/toolchain/gcc/COPYING.RUNTIME"),(notice_root/"gcc/COPYING.RUNTIME").read_bytes())
             self.assertNotIn("direct/blobs/"+whole.sha(b"sources"),z.namelist())
 
     def test_source_part_archive_exact_checksum(self):
