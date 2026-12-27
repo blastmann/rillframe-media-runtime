@@ -56,3 +56,39 @@ package attempt can retain only a bounded sanitized source-scope gap report
 no original raw paths, source cache, map or binary is included. Following successful
 Actions, independently reverify exact downloaded asset digests and consumer
 compatibility before formal repository release or Rillframe lock integration.
+
+## Promote one independently accepted ordinary package set
+
+The existing `promote-runtime.yml` workflow accepts Windows ordinary candidates
+only with an exact reviewed ticket: original successful first-attempt manual
+Windows whole-graph producer run ID, exact producer commit, original outer
+Actions artifact ID and SHA-256, exact contained `package-set.json` SHA-256,
+and the historical reviewed scope SHA-256. Obtain these values from the actual
+same-run candidate and independent review; do not infer them from a similar
+run or use the legacy single runtime ZIP. The promoter binds the accepted
+producer Git tree and scope, verifies the official job's required successful
+steps, authenticates the original artifact and each ordinary inner asset, then
+rechecks the same-run source, notice, linked component, clean representative
+SDK/relink and synthetic playback gates. It does not execute candidate code
+or repack the inner ZIPs. The Android standalone promotion lane is unchanged.
+
+Validate without publishing first (the CLI also supports this read-only mode
+with the same `--expected-head`, `--artifact-id`, `--artifact-sha256`,
+`--package-set-sha256` and `--reviewed-scope-sha256` arguments):
+
+    gh workflow run promote-runtime.yml --ref main \
+      -f platform=windows -f version=<accepted-version> -f run_id=<producer-run-id> \
+      -f expected_head=<producer-commit> -f artifact_id=<original-artifact-id> \
+      -f artifact_sha256=<original-outer-sha256> \
+      -f package_set_sha256=<reviewed-package-set-sha256> \
+      -f reviewed_scope_sha256=<historical-scope-sha256> -f publish=false
+
+Only after actual independent package acceptance and successful validation,
+repeat the exact ticket with `publish=true`. The main first-attempt promoter
+creates the version tag at the original producer commit and a draft release
+with the unchanged runtime ZIP, all numbered source ZIPs, `package-set.json`
+and release `SHA256SUMS`. It publishes the draft only after verifying every
+remote asset identity. Existing tags/drafts are never overwritten. This is a
+repository dependency package and representative verified replacement route,
+not a claim that every library was rebuilt from the companion alone, nor
+commercial/Store/patent-rights approval or Rillframe consumer lock acceptance.

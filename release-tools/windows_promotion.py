@@ -1,0 +1,216 @@
+"""Promote only an independently reviewed exact ordinary Windows candidate ticket.
+
+The hosted outer artifact is authenticated, then only fixed ordinary asset
+filenames are copied byte-for-byte. No candidate code or archive member is
+executed. The current trusted validators recheck the historical producer scope
+and every inner member; no assertion of complete companion-only rebuild or
+commercial/Store rights is made by this intake.
+"""
+from pathlib import Path
+import json
+import os
+import re
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+from zipfile import ZipFile
+
+import promotion as p
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/"windows"))
+import consumer_package as package
+import fresh_whole_prefix as whole
+import reviewed_candidate_scope as review
+import whole_candidate_handoff as handoff
+
+REPO="blastmann/rillframe-media-runtime"
+WORKFLOW=".github/workflows/windows-whole-fresh-prefix.yml"
+WORKFLOW_ID=469218305
+PROMOTER=REPO+"/.github/workflows/promote-runtime.yml@refs/heads/main"
+REQUIRED_STEPS={"Verify full graph and receipt boundaries",
+                "Verify reviewed public candidate scope request before expensive build",
+                "Build observed whole graph and stage ordinary consumer packages locally",
+                "Verify reviewed same-run public ordinary package set",
+                "Upload only verified ordinary runtime and numbered source ZIPs"}
+MAX_OUTER=12*1024**3
+MAX_META=whole.MAX_META
+
+
+def ticket(args):
+    p.need(p.SHA.fullmatch(args.expected_head or "") and p.RUN.fullmatch(args.artifact_id or "")
+           and all(whole.SHA.fullmatch(x or "") for x in (args.artifact_sha256,args.package_set_sha256,args.reviewed_scope_sha256)),
+           "Windows promotion blocked: corresponding sources, notices, actual link closure and relink require an exact reviewed ordinary candidate ticket (head, artifact ID/hash, package-set hash, scope hash)")
+    return {"head":args.expected_head,"artifact_id":int(args.artifact_id),"artifact_sha256":args.artifact_sha256,
+            "package_set_sha256":args.package_set_sha256,"reviewed_scope_sha256":args.reviewed_scope_sha256}
+
+
+def hosted_run(run_id,t):
+    run=p.run_metadata(REPO,run_id,WORKFLOW,"main","workflow_dispatch",WORKFLOW_ID)
+    p.need(run["head_sha"]==t["head"] and run["run_attempt"]==1,"Windows producer head/attempt differs from reviewed ticket")
+    result=p.api(f"repos/{REPO}/actions/runs/{run['id']}/attempts/1/jobs?per_page=100")
+    p.need(result["total_count"]==len(result["jobs"])==1,"Windows candidate job coverage")
+    job=result["jobs"][0]
+    p.need(job["name"]=="build" and job["run_id"]==run["id"] and job["head_sha"]==run["head_sha"]
+           and job["run_attempt"]==1 and job["status"]=="completed" and job["conclusion"]=="success","Windows candidate job identity")
+    steps=job["steps"];by_name={s["name"]:s for s in steps}
+    p.need(len(by_name)==len(steps) and REQUIRED_STEPS<=set(by_name) and all(by_name[n]["status"]=="completed"
+           and by_name[n]["conclusion"]=="success" for n in REQUIRED_STEPS),"Windows candidate required actual gate steps did not succeed")
+    return run
+
+
+def historical_scope(root,version,t):
+    # Fetch only the approved public commit object if the promoter's shallow
+    # checkout lacks it. Never execute scripts from historical producer bytes.
+    head=t["head"]
+    args=["git","-C",str(root)]
+    if subprocess.run([*args,"cat-file","-e",head+"^{commit}"],capture_output=True,timeout=30).returncode:
+        subprocess.run([*args,"fetch","--no-tags","--depth=1",f"https://github.com/{REPO}.git",head],check=True,timeout=120)
+    p.need(subprocess.check_output([*args,"rev-parse",head+"^{commit}"],timeout=30).decode().strip()==head,"historical producer revision differs")
+    def blob(path,limit):
+        spec=head+":"+path
+        size=int(subprocess.check_output([*args,"cat-file","-s",spec],timeout=30))
+        p.need(0<size<=limit,"historical reviewed scope/pin size")
+        data=subprocess.check_output([*args,"show",spec],timeout=30)
+        p.need(len(data)==size,"historical reviewed scope/pin blob changed")
+        return data
+    raw=blob(review.SCOPE_PATH,512*1024)
+    p.need(whole.sha(raw)==t["reviewed_scope_sha256"],"historical producer reviewed scope differs from ticket")
+    pins=blob(review.PINS_PATH,MAX_META)
+    doc=json.loads(raw,object_pairs_hook=whole.unique_json_object)
+    p.need(raw==whole.canonical(doc),"historical reviewed scope encoding differs")
+    return review.check_scope(doc,version,whole.sha(pins),review.reviewed_tree_sha(root,head,require_scope=True))
+
+
+def download(run,version,t,target):
+    name=f"windows-reviewed-consumer-candidate-{version}-{run['head_sha']}"
+    result=p.api(f"repos/{REPO}/actions/runs/{run['id']}/artifacts?per_page=100")
+    p.need(result["total_count"]==len(result["artifacts"])==1,"Windows candidate artifact coverage")
+    row=result["artifacts"][0]
+    p.need(row["name"]==name and row["id"]==t["artifact_id"] and row["digest"]=="sha256:"+t["artifact_sha256"]
+           and row["expired"] is False and type(row["size_in_bytes"]) is int and 0<row["size_in_bytes"]<=MAX_OUTER,
+           "Windows original candidate artifact differs from reviewed ticket")
+    identity=p.api(f"repos/{REPO}/actions/artifacts/{row['id']}")
+    p.need(all(identity[k]==row[k] for k in ("id","name","digest","expired","size_in_bytes"))
+           and identity["workflow_run"]["id"]==run["id"] and identity["workflow_run"]["head_sha"]==run["head_sha"],
+           "Windows candidate original artifact/run identity differs")
+    with target.open("xb") as output:
+        subprocess.run(["gh","api","--hostname","github.com",f"repos/{REPO}/actions/artifacts/{row['id']}/zip"],
+                       stdout=output,check=True,timeout=900)
+    p.need(target.stat().st_size==row["size_in_bytes"] and p.digest(target)==t["artifact_sha256"],"Windows hosted outer artifact bytes differ")
+
+
+def ordinary_zip_member(info):
+    mode=info.external_attr>>16
+    return (not info.is_dir() and not info.external_attr&0x10 and stat.S_IFMT(mode) in (0,stat.S_IFREG) and not info.flag_bits&1
+            and info.compress_type in (0,8) and 0<=info.file_size<=package.MAX_ZIP)
+
+
+def unpack_outer(outer,output,version,t):
+    """Only copy exact fixed regular top-level files, never generic extraction."""
+    base=f"rillframe-media-windows-x64-{version}"
+    allowed={base+".zip","package-set.json",*(base+f"-source-{n:02d}.zip" for n in range(1,17))}
+    output.mkdir()
+    with ZipFile(outer) as z:
+        rows=z.infolist();names=[r.filename for r in rows]
+        p.need(3<=len(rows)<=18 and len(names)==len(set(names)) and set(names)<=allowed
+               and {base+".zip","package-set.json",base+"-source-01.zip"}<=set(names)
+               and all(ordinary_zip_member(r) and r.file_size>0 for r in rows)
+               and sum(r.file_size for r in rows)<=MAX_OUTER,"Windows outer candidate member set/size")
+        meta=z.getinfo("package-set.json")
+        p.need(meta.file_size<=64*1024 and whole.sha(z.read(meta))==t["package_set_sha256"],"Windows reviewed package-set digest differs")
+        for info in rows:
+            with z.open(info) as src,(output/info.filename).open("xb") as dest:
+                total=0
+                while block:=src.read(1024**2):
+                    total+=len(block);p.need(total<=info.file_size,"Windows outer asset size exceeded")
+                    dest.write(block)
+                p.need(total==info.file_size,"Windows outer asset truncated")
+
+
+def identity_env(run,version):
+    return {"GITHUB_ACTIONS":"true","GITHUB_REPOSITORY":REPO,"GITHUB_WORKFLOW_REF":whole.WORKFLOW,
+            "GITHUB_REF":"refs/heads/main","GITHUB_EVENT_NAME":"workflow_dispatch","GITHUB_RUN_ATTEMPT":"1",
+            "GITHUB_SHA":run["head_sha"],"GITHUB_RUN_ID":str(run["id"]),"RILLFRAME_CANDIDATE_VERSION":version}
+
+
+def verify_inner_members(z,checksums_sha):
+    infos=z.infolist();names=[i.filename for i in infos]
+    p.need(1<=len(infos)<=whole.MAX_ROWS and len(set(n.casefold() for n in names))==len(names)
+           and all(ordinary_zip_member(i) for i in infos) and sum(i.file_size for i in infos)<=package.MAX_ZIP,
+           "Windows inner ZIP members unsafe or excessive")
+    for name in names:handoff.relative(name)
+    info=z.getinfo("SHA256SUMS");p.need(info.file_size<=MAX_META,"Windows inner checksum manifest cap")
+    raw=z.read(info);p.need(whole.sha(raw)==checksums_sha,"Windows inner checksum digest differs")
+    checks={}
+    for line in raw.decode("ascii").splitlines():
+        m=re.fullmatch(r"([0-9a-f]{64})  \./(.+)",line)
+        p.need(m is not None and m[2] not in checks,"Windows malformed or duplicate checksum row")
+        checks[m[2]]=m[1]
+    p.need(set(checks)==set(names)-{"SHA256SUMS"},"Windows inner checksum member coverage")
+    for name,sha in checks.items():
+        with z.open(name) as src:
+            actual=package.digest_zip_member(src)
+        p.need(actual=={"bytes":z.getinfo(name).file_size,"sha256":sha},"Windows inner checksum/member bytes differ")
+    return {name:{"bytes":z.getinfo(name).file_size,"sha256":sha} for name,sha in checks.items()}
+
+
+def verify_bytes(output,run,version,scope,t):
+    p.need(p.digest(output/"package-set.json")==t["package_set_sha256"],"Windows reviewed package-set bytes changed")
+    env=identity_env(run,version)
+    doc=package.verify_package_set(output,env)
+    identity=handoff.same_run(env,doc["fresh_local_image_id"])
+    with ZipFile(output/doc["runtime"]["name"]) as z:
+        rows=verify_inner_members(z,doc["runtime"]["checksums_sha256"])
+        p.need(rows["runtime/libmpv-2.dll"]["sha256"]==doc["runtime"]["runtime_binary_sha256"],"Windows actual DLL digest differs")
+        with z.open("runtime/libmpv-2.dll") as f:
+            dos=f.read(64);p.need(len(dos)==64 and dos[:2]==b"MZ","Windows runtime PE DOS header")
+            offset=struct.unpack_from("<I",dos,60)[0];p.need(64<=offset<65536,"Windows runtime PE offset")
+            f.seek(offset);p.need(f.read(6)==b"PE\0\0\x64\x86","Windows runtime x64 PE header")
+        p.need(z.getinfo("build/recipe.txt").file_size<=128 and z.read("build/recipe.txt")== (run["head_sha"]+"\n").encode(),"Windows runtime recipe revision")
+        p.need(z.getinfo("build/config.h").file_size<=MAX_META,"Windows config cap")
+        package.check_runtime_config(z.read("build/config.h"))
+        for name in ("licenses/third-party/index.json","licenses/toolchain/same-image.json"):
+            if name in rows:p.need(rows[name]["bytes"]<=MAX_META,"Windows runtime notice metadata cap")
+        p.need(all(row["bytes"]<=256*1024 for name,row in rows.items()
+                   if name.startswith("licenses/third-party/") and name!="licenses/third-party/index.json"),
+               "Windows runtime notice text cap")
+        p.need(z.getinfo("build/consumer-candidate.json").file_size<=64*1024,"Windows runtime receipt cap")
+        receipt=json.loads(z.read("build/consumer-candidate.json"),object_pairs_hook=whole.unique_json_object)
+        p.need(receipt["schema"]=="windows-consumer-package-candidate-v1" and receipt["status"]=="LOCAL_CONSUMER_LAYOUT_ONLY"
+               and all(receipt.get(k)==v for k,v in identity.items()) and all(receipt.get(k) is False for k in handoff.NEGATIVE)
+               and receipt["runtime_binary_sha256"]==doc["runtime"]["runtime_binary_sha256"]
+               and receipt["source_companion_index_sha256"]==doc["source"]["index_sha256"],"Windows runtime/source companion receipt binding")
+    members={};index=None
+    for i,part in enumerate(doc["source"]["parts"]):
+        with ZipFile(output/part["name"]) as z:
+            rows=verify_inner_members(z,part["checksums_sha256"])
+            if i==0:
+                raw=z.read("source-companion-index.json");index=json.loads(raw,object_pairs_hook=whole.unique_json_object)
+                p.need(raw==whole.canonical(index),"Windows source index encoding differs")
+                del rows["source-companion-index.json"]
+            p.need(not set(members)&set(rows),"Windows duplicate source part member")
+            members.update(rows)
+    p.need(index is not None and members==index["members"],"Windows source index actual member identity differs")
+    p.need(review.verify_public_package(output,env,scope,doc) is True,"Windows reviewed source/notice/relink/playback gate failed")
+    return [output/doc["runtime"]["name"],*[output/r["name"] for r in doc["source"]["parts"]],output/"package-set.json"]
+
+
+def promote(args):
+    t=ticket(args)
+    if args.publish:
+        p.need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("GITHUB_REPOSITORY")==REPO
+               and os.environ.get("GITHUB_REF")=="refs/heads/main" and os.environ.get("GITHUB_WORKFLOW_REF")==PROMOTER
+               and os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch" and os.environ.get("GITHUB_RUN_ATTEMPT")=="1",
+               "Windows publication requires the exact main first-attempt promoter workflow")
+    run=hosted_run(args.run_id,t)
+    scope=historical_scope(ROOT,args.version,t)
+    with tempfile.TemporaryDirectory(prefix="media-windows-promotion-") as tmp:
+        out=Path(tmp).resolve();outer=out/"original-actions-artifact.zip";output=out/"packages"
+        download(run,args.version,t,outer)
+        unpack_outer(outer,output,args.version,t)
+        assets=verify_bytes(output,run,args.version,scope,t)
+        print(f"Verified exact original reviewed Windows candidate artifact {t['artifact_id']} and matching package-set/source assets without repacking")
+        p.release(REPO,f"windows-v{args.version}",f"Rillframe Media Runtime windows {args.version}",run,assets,out,args.publish)

@@ -11,7 +11,7 @@ from promotion import entry_digest, need, original_artifact, release, run_metada
 
 REPO = "blastmann/rillframe-media-runtime"
 PLATFORMS = {
-    "windows": ("windows-x64", ".github/workflows/windows.yml", 450532428),
+    "windows": ("windows-x64", ".github/workflows/windows-whole-fresh-prefix.yml", 469218305),
     "android": ("android", ".github/workflows/android.yml", 450733647),
 }
 ABIS = {"arm64-v8a": 183, "armeabi-v7a": 40, "x86_64": 62}
@@ -65,8 +65,8 @@ def check_media(path, platform, revision):
 
 def require_supported_promotion(platform):
     # Do not downgrade the source/notice/relink gate to legacy ZIP checks.
-    # A fresh Windows candidate is intentionally not a distributable release.
-    # Legacy 0.1.0 archival and Android promotion use their existing separate paths.
+    # Windows must use the separately verified ordinary candidate ticket route.
+    # This legacy single-runtime-ZIP check never authorizes Windows.
     need(platform != "windows", "Windows promotion blocked: corresponding sources, notices, actual link closure and relink receipt not yet validated")
 
 
@@ -76,8 +76,17 @@ def main():
     p.add_argument("--version", required=True, help="MAJOR.MINOR.PATCH (no v prefix)")
     p.add_argument("--run-id", required=True)
     p.add_argument("--publish", action="store_true", help="Create a new release (main workflow only)")
+    p.add_argument("--expected-head", default="", help="Exact reviewed Windows producer commit")
+    p.add_argument("--artifact-id", default="", help="Exact reviewed original Windows candidate artifact ID")
+    p.add_argument("--artifact-sha256", default="", help="Exact original Windows outer artifact SHA-256")
+    p.add_argument("--package-set-sha256", default="", help="Exact reviewed Windows package-set.json SHA-256")
+    p.add_argument("--reviewed-scope-sha256", default="", help="Exact historical Windows producer scope SHA-256")
     args = p.parse_args()
     need(re.fullmatch(r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}", args.version), "Invalid release version")
+    if args.platform == "windows":
+        import windows_promotion
+        windows_promotion.promote(args)
+        return
     require_supported_promotion(args.platform)
     flavor, workflow, workflow_id = PLATFORMS[args.platform]
     run = run_metadata(REPO, args.run_id, workflow, "main", "workflow_dispatch", workflow_id)
