@@ -24,6 +24,8 @@ DESCRIPTOR_MOUNT = "/rillframe-stage-descriptor.json"
 ACQUISITION_MOUNT = "/rillframe-stage-acquisition.json"
 RECEIPT_ROOT = "/rillframe-stage-receipts"
 RECEIPT_BUNDLE = "rillframe-observer-receipt-bundle"
+ROOT_COPY_SOURCE_MOUNT = "/rillframe-root-copy-source"
+ROOT_COPY_RECEIPT_DIRS = ("rillframe-root-copy-combine", "rillframe-root-copy-final")
 START_ROOT = "/rillframe-stage-before"
 DESTPREFIX = "/opt/ffdest/opt/ffbuild"
 MAX_CONTEXT_BYTES = 64*1024**2
@@ -58,6 +60,100 @@ def receipt_name(desc):
     return f"{alias_name(desc)}/{ordinal_name(desc)}.json"
 
 
+def scope_name(index):
+    need(type(index) is int and 0 <= index < len(ROOT_COPY_RECEIPT_DIRS), "root copy scope ordinal")
+    return f"{ROOT_COPY_RECEIPT_DIRS[index]}/{index:03d}.json"
+
+
+def expected_receipt_names(plan):
+    names = {receipt_name(d) for d in plan}
+    need(len(names) == len(plan), "duplicate stage receipt")
+    if provenance.root_copy_scope_supported(plan):
+        scopes = {scope_name(i) for i in range(len(ROOT_COPY_RECEIPT_DIRS))}
+        need(not names.intersection(scopes), "root copy scope receipt collision")
+        names.update(scopes)
+    return names
+
+
+def _entry_kind(path):
+    try:
+        mode = path.lstat()
+    except FileNotFoundError:
+        return "absent"
+    except OSError:
+        return "unknown"
+    if stat.S_ISDIR(mode.st_mode) and not stat.S_ISLNK(mode.st_mode) and not getattr(mode,"st_file_attributes",0)&0x400:
+        return "directory"
+    return "non-directory"
+
+
+def _overlay_markers(path, child):
+    """Inspect only potential overlay markers on the relevant directories.
+
+    The source bind is readonly from a fixed BuildKit stage snapshot. No
+    ordinary directory is followed through a visible link or reparse point.
+    Unknown/opaque/redirect/whiteout forms never prove disjointness.
+    """
+    try:
+        ordinary(path, True)
+        marker_kinds = [_entry_kind(path/name) for name in (".wh."+child,".wh..wh..opq")]
+        if "unknown" in marker_kinds: return None
+        if any(kind != "absent" for kind in marker_kinds): return True
+        if not hasattr(os,"listxattr"):
+            return None
+        attrs = os.listxattr(path, follow_symlinks=False)
+        return any(name.startswith(("trusted.overlay.","user.overlay.")) for name in attrs)
+    except (OSError, ValueError):
+        return None
+
+
+def observe_root_copy_shape(source):
+    """Read only /opt/mingw, its opt/ffbuild branch and relevant marker types."""
+    shape = {"source_opt":"unknown", "source_mingw":"unknown", "overlay_opt":"unknown", "overlay_ffbuild":"unknown",
+             "overlay_root_markers":None, "overlay_opt_markers":None}
+    ordinary(source, True)
+    source_opt = source/"opt"; shape["source_opt"] = _entry_kind(source_opt)
+    if shape["source_opt"] != "directory": return shape
+    overlay = source_opt/"mingw"; shape["source_mingw"] = _entry_kind(overlay)
+    if shape["source_mingw"] != "directory": return shape
+    shape["overlay_root_markers"] = _overlay_markers(overlay,"opt")
+    opt = overlay/"opt"; shape["overlay_opt"] = _entry_kind(opt)
+    if shape["overlay_opt"] != "directory": return shape
+    shape["overlay_opt_markers"] = _overlay_markers(opt,"ffbuild")
+    shape["overlay_ffbuild"] = _entry_kind(opt/"ffbuild")
+    return shape
+
+
+def verify_root_copy_mountinfo(raw):
+    """Require the fixed whole-stage source mount readonly and unshadowed."""
+    need(type(raw) is bytes and 0 < len(raw) <= 4*1024**2, "root copy source mount table bound")
+    found = []
+    for line in raw.decode("utf-8").splitlines():
+        fields = line.split()
+        need(len(fields)>=10 and "-" in fields,"invalid root copy source mount table")
+        target = fields[4]
+        if target == ROOT_COPY_SOURCE_MOUNT:
+            opts = set(fields[5].split(",")); need("ro" in opts and "rw" not in opts,"root copy source mount is writable")
+            found.append(target)
+        else:
+            need(not target.startswith(ROOT_COPY_SOURCE_MOUNT+"/"),"root copy source mount is shadowed")
+    need(len(found)==1,"root copy source mount is missing or ambiguous")
+
+
+def root_copy_scope_receipt(index, desc, module_sha, source, module_root):
+    scope_name(index)
+    need(provenance.root_copy_scope_supported([desc]), "unexpected root copy operations")
+    verify_module_mount(module_root,module_sha,desc["recipe_revision"])
+    source_stage,dest_stage,operation = provenance.ROOT_COPY_OPERATIONS[index]
+    shape = observe_root_copy_shape(source)
+    receipt = {"schema":provenance.ROOT_COPY_SCOPE_SCHEMA, "operation_index":index, "source_stage":source_stage,
+               "destination_stage":dest_stage, "operation":operation, "source_root":"/", "copy_source":"/opt/mingw/.",
+               "copy_destination":"/", "descriptor_sha256":provenance.canonical_sha(desc), "module_index_sha256":module_sha,
+               **{k:desc[k] for k in ("recipe_revision","run_id","run_attempt","candidate_version","original_graph_sha256")},
+               "shape":shape, "prefix_disjoint":provenance.root_scope_is_disjoint(shape)}
+    return receipt
+
+
 def instrument(original, pinned_generated, plan, module_index_sha):
     """Transform exact stage RUNs, consolidate receipts outside the final image.
 
@@ -72,9 +168,24 @@ def instrument(original, pinned_generated, plan, module_index_sha):
     need(type(plan) is list and 0 < len(plan) <= provenance.MAX_STAGES and
          {d["recipe"] for d in plan} == set(recipes) and len(plan) == len(recipes), "observer stage coverage")
     need(not any(token.lower() in pinned_generated.lower() for token in (CONTEXT, MODULE_MOUNT, DESCRIPTOR_MOUNT, ACQUISITION_MOUNT,
-                                                        RECEIPT_ROOT, START_ROOT, RECEIPT_BUNDLE, "RILLFRAME_STAGE_BEFORE")),
+                                                        RECEIPT_ROOT, START_ROOT, RECEIPT_BUNDLE, ROOT_COPY_SOURCE_MOUNT,
+                                                        *ROOT_COPY_RECEIPT_DIRS, "RILLFRAME_STAGE_BEFORE")),
          "observer names collide with original graph")
     lines = pinned_generated.splitlines(); out = []; seen = 0; alias = None; final_from = 0
+    scope_enabled = provenance.root_copy_scope_supported(plan)
+    if scope_enabled:
+        # Validate both positions in the original graph, not a caller-provided
+        # source-stage selector. The separate observer stages read the same
+        # immutable source snapshots used by these ordered COPY operations.
+        base_match = re.fullmatch(r"FROM "+re.escape(whole.BASE)+r" AS ([A-Za-z0-9_.+-]+)",lines[0])
+        need(base_match is not None,"unsupported root copy witness base")
+        scope_base=base_match[1]; original_scopes=[]; current=None
+        for line in lines:
+            if line.startswith("FROM "):
+                current = re.fullmatch(r"FROM [A-Za-z0-9_./:+@-]+(?: AS ([A-Za-z0-9_.+-]+))?",line)[1]
+            if current in ("combine-layer",None) and line in [v[2] for v in provenance.ROOT_COPY_OPERATIONS]:
+                original_scopes.append((current or "final",line))
+        need(original_scopes == [(dest,op) for _,dest,op in provenance.ROOT_COPY_OPERATIONS],"unexpected root copy order or destination")
     original_graph_sha = whole.sha(original.encode("utf-8"))
     for line in lines:
         if line.startswith("FROM "):
@@ -89,9 +200,23 @@ def instrument(original, pinned_generated, plan, module_index_sha):
                 # stage; the original anonymous final FROM and its remaining
                 # COPY/ENV directives are emitted unchanged below.
                 need(seen == len(plan), "observer bundle before all stages")
+                if scope_enabled:
+                    # Each witness executes from the original pinned base, not
+                    # a root-overlaid destination that could replace its tools
+                    # or receipt. Bind the whole source stage readonly, not its
+                    # /opt/mingw child which could silently follow an alias.
+                    for index,(source,_,_) in enumerate(provenance.ROOT_COPY_OPERATIONS):
+                        out.append(f"FROM {scope_base} AS {ROOT_COPY_RECEIPT_DIRS[index]}")
+                        out.append(f"RUN --mount=type=bind,from={source},source=/,target={ROOT_COPY_SOURCE_MOUNT}"
+                                   f" --mount=src={CONTEXT}/modules,dst={MODULE_MOUNT}"
+                                   f" --mount=src={CONTEXT}/stages/000.json,dst={DESCRIPTOR_MOUNT}"
+                                   f" python3 -B -E -s {MODULE_MOUNT}/whole_stage_observer.py root-copy-scope {index} {provenance.canonical_sha(plan[0])} {module_index_sha}")
                 out.append(f"FROM scratch AS {RECEIPT_BUNDLE}")
                 for name in sorted({alias_name(d) for d in plan}):
                     out.append(f"COPY --link --from={name} {RECEIPT_ROOT}/{name}/ {RECEIPT_ROOT}/{name}/")
+                if scope_enabled:
+                    for scope in ROOT_COPY_RECEIPT_DIRS:
+                        out.append(f"COPY --link --from={scope} {RECEIPT_ROOT}/{scope}/ {RECEIPT_ROOT}/{scope}/")
         if "/stage.sh" not in line and "/cache.tar.xz" not in line:
             out.append(line)
             continue
@@ -311,8 +436,8 @@ def collect_receipts(root, plan, context_receipt):
          and type(plan) is list and plan and provenance.canonical_sha(plan) == context_receipt["stage_plan_sha256"]
          and len(plan) == context_receipt["stage_count"] and all(context_receipt[k] == plan[0][k]
              for k in ("recipe_revision", "run_id", "run_attempt", "candidate_version")), "final observer plan differs")
-    expected = {receipt_name(desc) for desc in plan}
-    need(len(expected) == len(plan) and members(root) == expected, "final observer receipt membership differs")
+    expected = expected_receipt_names(plan)
+    need(members(root) == expected, "final observer receipt membership differs")
     receipts = []; rows = {}; total = 0
     for desc in plan:
         name = receipt_name(desc); path = root.joinpath(*PurePosixPath(name).parts)
@@ -322,7 +447,19 @@ def collect_receipts(root, plan, context_receipt):
         need(provenance.canonical_sha(value) == row["sha256"], "final observer receipt changed")
         receipts.append(value); rows[name] = row
     provenance.validate_receipts(plan, receipts)
+    scopes = None
+    if provenance.root_copy_scope_supported(plan):
+        scopes = []
+        for index in range(len(ROOT_COPY_RECEIPT_DIRS)):
+            name = scope_name(index); path = root.joinpath(*PurePosixPath(name).parts)
+            row = file_identity(path, cap=whole.MAX_META); total += row["bytes"]
+            need(total <= provenance.MAX_RECEIPT_METADATA, "final observer receipts cap")
+            value = provenance.load(path)
+            need(provenance.canonical_sha(value) == row["sha256"], "root copy scope receipt changed")
+            scopes.append(value); rows[name] = row
+        provenance.validate_root_copy_scopes(plan, scopes, context_receipt["module_index_sha256"])
     return receipts, {"schema": SCHEMA, "stage_plan_sha256": provenance.canonical_sha(plan),
+                      **({"root_copy_scope_receipts":scopes} if scopes is not None else {}),
                       "context_sha256": provenance.canonical_sha(context_receipt), "stage_receipt_members": rows,
                       "stage_receipt_member_bytes": total, **provenance.NEGATIVE}
 
@@ -333,7 +470,7 @@ def final_inventory(root):
     for name in sorted(members(root)):
         need(re.fullmatch(r"[A-Za-z0-9_.+-]+/[0-9]{3}\.json",name),"unexpected final receipt path")
         row=file_identity(root.joinpath(*PurePosixPath(name).parts),cap=whole.MAX_META)
-        total+=row["bytes"];need(total<=provenance.MAX_RECEIPT_METADATA and len(rows)<provenance.MAX_STAGES,"final receipt inventory cap")
+        total+=row["bytes"];need(total<=provenance.MAX_RECEIPT_METADATA and len(rows)<provenance.MAX_STAGES+len(ROOT_COPY_RECEIPT_DIRS),"final receipt inventory cap")
         rows[name]=row
     need(rows,"empty final receipt inventory")
     return {"members":rows,"member_bytes":total}
@@ -369,7 +506,7 @@ def collect_image(upstream, image, plan, context_receipt, dest):
         state=json.loads(whole.cmd(["docker","inspect",cid],capture=True))[0]["State"]
         need(not state["Running"] and state["ExitCode"]==0,"observer inventory exit")
         rows=value["members"]
-        need(set(value)=={"members","member_bytes"} and type(rows) is dict and set(rows)=={receipt_name(d) for d in plan},"observer inventory exact membership")
+        need(set(value)=={"members","member_bytes"} and type(rows) is dict and set(rows)==expected_receipt_names(plan),"observer inventory exact membership")
         total=0
         for name,row in rows.items():
             need(type(row) is dict and set(row)=={"bytes","sha256"} and type(row["bytes"]) is int
@@ -392,7 +529,8 @@ def review_observation(plan,receipts,context,collection,image,binary_sha,materia
          and collection["stage_plan_sha256"]==provenance.canonical_sha(plan),"observed context binding")
     values=[json.loads(raw,object_pairs_hook=whole.unique_json_object) for raw in (material_raw,base_raw,before_raw,after_raw)]
     need(values[0]["runtime_binary_sha256"]==binary_sha,"observed material DLL identity")
-    resolved=provenance.resolve(plan,receipts,*values[1:],values[0])
+    resolved=provenance.resolve(plan,receipts,*values[1:],values[0],root_copy_scopes=collection.get("root_copy_scope_receipts"),
+                                module_sha=context["module_index_sha256"])
     need(resolved["material_receipt_sha256"]==whole.sha(material_raw) and resolved["base_prefix_sha256"]==whole.sha(base_raw)
          and resolved["before_runtime_prefix_sha256"]==whole.sha(before_raw) and resolved["after_runtime_prefix_sha256"]==whole.sha(after_raw),
          "observed frozen producer receipts differ")
@@ -403,6 +541,8 @@ def review_observation(plan,receipts,context,collection,image,binary_sha,materia
              "ordered_stage_receipt_sha256":resolved["ordered_stage_receipt_sha256"],"stage_count":resolved["stage_count"],
              "stage_receipt_member_bytes":collection["stage_receipt_member_bytes"],"material_status_counts":resolved["material_status_counts"],
              "unverified_prefix_copy_operation_count":len(resolved["unverified_prefix_copy_operations"]),
+             **({"root_copy_scope_receipts_sha256":resolved["root_copy_scope_receipts_sha256"],
+                 "observed_disjoint_root_copy_count":resolved["observed_disjoint_root_copy_count"]} if "root_copy_scope_receipts_sha256" in resolved else {}),
              "link_material_receipt_sha256":whole.sha(material_raw),"base_prefix_sha256":whole.sha(base_raw),
              "before_runtime_prefix_sha256":whole.sha(before_raw),"after_runtime_prefix_sha256":whole.sha(after_raw),
              "raw_bytes_uploaded":False,**provenance.NEGATIVE}
@@ -416,6 +556,17 @@ def main(argv):
         need(whole.SHA.fullmatch(argv[1]) and whole.HEX.fullmatch(argv[2]),"final observer inventory arguments")
         verify_module_mount(Path(MODULE_MOUNT),argv[1],argv[2])
         sys.stdout.buffer.write(whole.canonical(final_inventory(Path(RECEIPT_ROOT))))
+        return
+    if os.name=="posix" and len(argv)==4 and argv[0]=="root-copy-scope":
+        _, index, desc_sha, module_sha = argv
+        need(index in ("0","1") and whole.SHA.fullmatch(desc_sha) and whole.SHA.fullmatch(module_sha), "root copy scope arguments")
+        desc = provenance.load(Path(DESCRIPTOR_MOUNT))
+        need(provenance.canonical_sha(desc)==desc_sha, "root copy scope descriptor changed")
+        with Path("/proc/self/mountinfo").open("rb") as stream:
+            verify_root_copy_mountinfo(stream.read(4*1024**2+1))
+        receipt = root_copy_scope_receipt(int(index),desc,module_sha,Path(ROOT_COPY_SOURCE_MOUNT),Path(MODULE_MOUNT))
+        path = Path(RECEIPT_ROOT).joinpath(*PurePosixPath(scope_name(int(index))).parts)
+        path.parent.mkdir(parents=True,exist_ok=True); ordinary(path.parent,True); whole.write(path,receipt)
         return
     need(os.name == "posix" and len(argv) in (3,4) and argv[0] in ("before", "after")
          and (argv[0] == "before") == (len(argv) == 3), "unsupported stage observer operation")

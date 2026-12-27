@@ -22,6 +22,13 @@ MAX_FILES = 16384
 MAX_PAYLOAD = 8 * whole.GIB
 MAX_CACHE = 6 * whole.GIB
 MAX_RECEIPT_METADATA = 64*1024**2
+ROOT_COPY_SCOPE_SCHEMA = "windows-whole-root-copy-scope-v1"
+ROOT_COPY_OPERATIONS = (
+    ("mingw", "combine-layer", "COPY --link --from=mingw /opt/mingw/. /"),
+    ("combine-layer", "final", "COPY --link --from=combine-layer /opt/mingw/. /"),
+)
+ROOT_COPY_KINDS = {"absent", "directory", "non-directory", "unknown"}
+
 MATERIAL_SUFFIXES = (".a", ".o", ".obj", ".lib", ".dll", ".res", ".def", ".ld", ".syms")
 NEGATIVE = {"complete_corresponding_source_verified": False,
             "notice_completeness_verified": False, "actual_link_closure_verified": False,
@@ -52,6 +59,51 @@ def artifact_identity(row):
     need(type(row) is dict and type(row.get("bytes")) is int and 0 <= row["bytes"] <= 2 * whole.GIB
          and type(row.get("sha256")) is str and whole.SHA.fullmatch(row["sha256"]), "invalid material identity")
     return {"bytes": row["bytes"], "sha256": row["sha256"]}
+
+
+def root_copy_scope_supported(plan):
+    """Only the exact two observed ordered root-copy operations are supported."""
+    return (type(plan) is list and bool(plan) and
+            all(d["unverified_prefix_copy_operations"] == [v[2] for v in ROOT_COPY_OPERATIONS]
+                for d in plan))
+
+
+def root_scope_is_disjoint(shape):
+    """Prove only absence of a path capable of replacing /opt/ffbuild.
+
+    Unrelated symbols/files inside the overlay are irrelevant. Any unavailable
+    observation, alias/special ancestor, possible whiteout/opaque marker or
+    present prefix retains the unresolved classification.
+    """
+    need(type(shape) is dict and set(shape) == {"source_opt", "source_mingw", "overlay_opt", "overlay_ffbuild",
+         "overlay_root_markers", "overlay_opt_markers"}, "root copy scope shape")
+    need(all(type(shape[k]) is str and shape[k] in ROOT_COPY_KINDS for k in ("source_opt", "source_mingw", "overlay_opt", "overlay_ffbuild"))
+         and all(shape[k] is None or type(shape[k]) is bool for k in ("overlay_root_markers", "overlay_opt_markers")),
+         "root copy scope observation kinds")
+    if (shape["source_opt"], shape["source_mingw"], shape["overlay_root_markers"]) != ("directory", "directory", False):
+        return False
+    if shape["overlay_opt"] == "absent":
+        return shape["overlay_ffbuild"] == "unknown" and shape["overlay_opt_markers"] is None
+    return (shape["overlay_opt"], shape["overlay_ffbuild"], shape["overlay_opt_markers"]) == ("directory", "absent", False)
+
+
+def validate_root_copy_scopes(plan, receipts, module_sha):
+    """Bind fixed scope receipts to the exact same-run graph descriptor."""
+    need(root_copy_scope_supported(plan) and type(receipts) is list and len(receipts) == len(ROOT_COPY_OPERATIONS)
+         and type(module_sha) is str and whole.SHA.fullmatch(module_sha), "unsupported root copy scope evidence")
+    desc = plan[0]; unresolved = []
+    for index, (receipt, spec) in enumerate(zip(receipts, ROOT_COPY_OPERATIONS, strict=True)):
+        source, dest, operation = spec
+        expected = {"schema":ROOT_COPY_SCOPE_SCHEMA, "operation_index":index, "source_stage":source,
+                    "destination_stage":dest, "operation":operation, "source_root":"/", "copy_source":"/opt/mingw/.",
+                    "copy_destination":"/", "descriptor_sha256":canonical_sha(desc), "module_index_sha256":module_sha,
+                    **{k:desc[k] for k in ("recipe_revision","run_id","run_attempt","candidate_version","original_graph_sha256")}}
+        need(type(receipt) is dict and set(receipt) == set(expected)|{"shape","prefix_disjoint"}
+             and all(type(receipt[k]) is type(v) and receipt[k] == v for k,v in expected.items())
+             and type(receipt["prefix_disjoint"]) is bool
+             and receipt["prefix_disjoint"] == root_scope_is_disjoint(receipt["shape"]), "root copy scope receipt identity")
+        if not receipt["prefix_disjoint"]: unresolved.append(operation)
+    return unresolved
 
 
 def material_name(path):
@@ -281,7 +333,7 @@ def prefix_file(prefix, relative):
     return artifact_identity(row)
 
 
-def resolve(plan, receipts, base, before_runtime, after_runtime, material_receipt):
+def resolve(plan, receipts, base, before_runtime, after_runtime, material_receipt, *, root_copy_scopes=None, module_sha=None):
     """Bind actual resolved prefix material bytes to observed stage ownership.
 
     Base/overlay and other domains retain explicit unresolved classifications.
@@ -292,6 +344,11 @@ def resolve(plan, receipts, base, before_runtime, after_runtime, material_receip
     combined_aliases = {d["stage_alias"] for d in plan if d["canonical_final_prefix_copy"]}
     unverified_copies = plan[0]["unverified_prefix_copy_operations"]
     need(all(d["unverified_prefix_copy_operations"] == unverified_copies for d in plan), "copy scope mismatch")
+    original_unverified_copies = unverified_copies
+    scope_digest = None
+    if root_copy_scopes is not None:
+        unverified_copies = validate_root_copy_scopes(plan, root_copy_scopes, module_sha)
+        scope_digest = canonical_sha(root_copy_scopes)
     need(material_receipt.get("post_test_resolved_input_bytes_match_link_observation") is True
          and material_receipt.get("release_authorized") is False and all(
              type(material_receipt.get(k)) is type(plan[0][k]) and material_receipt[k] == plan[0][k]
@@ -347,6 +404,9 @@ def resolve(plan, receipts, base, before_runtime, after_runtime, material_receip
     return {"schema": SCHEMA, "status": "OBSERVED_INSTALL_DELTA_MAPPING_ONLY", "stage_plan_sha256": canonical_sha(plan),
             "ordered_stage_receipt_sha256": canonical_sha(ordered), "stage_count": len(plan),
             "unverified_prefix_copy_operations": unverified_copies,
+            **({"root_copy_scope_receipts_sha256":scope_digest,
+                "original_unverified_prefix_copy_operations":original_unverified_copies,
+                "observed_disjoint_root_copy_count":len(original_unverified_copies)-len(unverified_copies)} if scope_digest is not None else {}),
             "material_receipt_sha256": canonical_sha(material_receipt), "base_prefix_sha256": canonical_sha(base),
             "before_runtime_prefix_sha256": canonical_sha(before_runtime), "after_runtime_prefix_sha256": canonical_sha(after_runtime),
             "material_status_counts": counts, "materials": rows, **NEGATIVE}
