@@ -19,15 +19,23 @@ on:
         type: boolean
         default: false
       expected_head:
-        description: Exact unified candidate source revision (review only)
+        description: Exact candidate source revision (required for ordinary Windows promotion or unified inspection)
         type: string
         required: false
       artifact_id:
-        description: Exact original runtime artifact ID (review only)
+        description: Exact original candidate artifact ID (required for ordinary Windows promotion or unified inspection)
         type: string
         required: false
       artifact_sha256:
-        description: Exact runtime artifact SHA-256 without prefix (review only)
+        description: Exact original candidate artifact SHA-256 without prefix (required for ordinary Windows promotion or unified inspection)
+        type: string
+        required: false
+      package_set_sha256:
+        description: Exact reviewed Windows ordinary package-set.json SHA-256 (required for Windows promotion)
+        type: string
+        required: false
+      reviewed_scope_sha256:
+        description: Exact historical reviewed Windows producer scope SHA-256 (required for Windows promotion)
         type: string
         required: false
       link_artifact_id:
@@ -80,7 +88,7 @@ jobs:
   validate:
     if: github.ref == 'refs/heads/main' && !inputs.publish && !inputs.review_unified_candidate
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: ${{ inputs.platform == 'windows' && 60 || 15 }}
     permissions:
       actions: read
       contents: read
@@ -93,11 +101,16 @@ jobs:
           PLATFORM: ${{ inputs.platform }}
           VERSION: ${{ inputs.version }}
           RUN_ID: ${{ inputs.run_id }}
-        run: python3 -B release-tools/release-runtime.py --platform "$PLATFORM" --version "$VERSION" --run-id "$RUN_ID"
+          HEAD: ${{ inputs.expected_head }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          ARTIFACT_SHA: ${{ inputs.artifact_sha256 }}
+          PACKAGE_SET_SHA: ${{ inputs.package_set_sha256 }}
+          REVIEWED_SCOPE_SHA: ${{ inputs.reviewed_scope_sha256 }}
+        run: python3 -B release-tools/release-runtime.py --platform "$PLATFORM" --version "$VERSION" --run-id "$RUN_ID" --expected-head "$HEAD" --artifact-id "$ARTIFACT_ID" --artifact-sha256 "$ARTIFACT_SHA" --package-set-sha256 "$PACKAGE_SET_SHA" --reviewed-scope-sha256 "$REVIEWED_SCOPE_SHA"
   publish:
     if: github.ref == 'refs/heads/main' && inputs.publish && !inputs.review_unified_candidate
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: ${{ inputs.platform == 'windows' && 60 || 15 }}
     permissions:
       actions: read
       contents: write
@@ -110,4 +123,9 @@ jobs:
           PLATFORM: ${{ inputs.platform }}
           VERSION: ${{ inputs.version }}
           RUN_ID: ${{ inputs.run_id }}
-        run: python3 -B release-tools/release-runtime.py --platform "$PLATFORM" --version "$VERSION" --run-id "$RUN_ID" --publish
+          HEAD: ${{ inputs.expected_head }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          ARTIFACT_SHA: ${{ inputs.artifact_sha256 }}
+          PACKAGE_SET_SHA: ${{ inputs.package_set_sha256 }}
+          REVIEWED_SCOPE_SHA: ${{ inputs.reviewed_scope_sha256 }}
+        run: python3 -B release-tools/release-runtime.py --platform "$PLATFORM" --version "$VERSION" --run-id "$RUN_ID" --expected-head "$HEAD" --artifact-id "$ARTIFACT_ID" --artifact-sha256 "$ARTIFACT_SHA" --package-set-sha256 "$PACKAGE_SET_SHA" --reviewed-scope-sha256 "$REVIEWED_SCOPE_SHA" --publish

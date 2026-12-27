@@ -1,0 +1,246 @@
+import argparse
+import hashlib
+import io
+import json
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile, ZipInfo
+
+import windows_promotion as w
+
+HEAD="a"*40
+RUN={"id":42,"head_sha":HEAD,"run_attempt":1}
+VERSION="0.6.0"
+BASE=f"rillframe-media-windows-x64-{VERSION}"
+IMAGE="sha256:"+"b"*64
+
+
+def raw_zip(files):
+    out=io.BytesIO()
+    with ZipFile(out,"w") as z:
+        for name,raw in files.items():z.writestr(name,raw)
+    return out.getvalue()
+
+
+def sums(files):
+    return "".join(f"{w.whole.sha(raw)}  ./{name}\n" for name,raw in sorted(files.items())).encode("ascii")
+
+
+def identity(raw):return {"bytes":len(raw),"sha256":w.whole.sha(raw)}
+
+
+def build_files(*, source_drift=False, runtime_drift=False, complete=False, bad_smoke=False):
+    run=w.handoff.same_run(w.identity_env(RUN,VERSION),IMAGE)
+    src_files={"rebuild/relink-smoke.json":b"{}\n","sources/fixture.tar.xz":b"source"}
+
+    config=b"#define CONFIG_GPL 0\n#define CONFIG_NONFREE 0\n#define CONFIG_VERSION3 1\n#define CONFIG_LCMS2 1\n#define CONFIG_VULKAN 1\n"
+    dll=bytearray(70);dll[:2]=b"MZ";struct.pack_into("<I",dll,60,64);dll[64:]=b"PE\0\0\x64\x86"
+    files={n:n.encode() for n in w.package.RUNTIME_ALLOWED}
+    files.update({"build/recipe.txt":(HEAD+"\n").encode(),"build/config.h":config,"runtime/libmpv-2.dll":bytes(dll)})
+    digest=w.whole.sha(bytes(dll))
+    extra_index={}
+    if complete:
+        # Synthetic exact receipt shape exercises the real composite consumer
+        # validator; this is not native build/playback evidence.
+        import relink_smoke as relink
+        stages=[f"{i:02d}-fixture" for i in range(89)]+["50-libopus"]
+        selected={};notices={}
+        locator={"origin":"https://example.invalid/fixture","kind":"git","revision":"c"*40}
+        for stage in stages:
+            name=f"source-cache/{stage}_"+"d"*64+".tar.xz";src_files[name]=b"synthetic selected source"
+            selected[name]={"unknown_payload_member_count":0,"omission_dispositions":[],
+                **({"unused_model_profile":{"omitted_member_count":30}} if stage=="50-libopus" else {})}
+            notice=f"licenses/third-party/{stage}/0001-LICENSE";raw=b"synthetic fixture license"
+            files[notice]=src_files[notice]=raw
+            notices[stage]={"source_roots":{".":locator},"notices":[{"source_root":".","source":locator,"path":notice,**identity(raw)}]}
+        notice_index=w.whole.canonical({**run,"stages":notices,"complete_notices_verified":False})
+        files["licenses/third-party/index.json"]=src_files["licenses/third-party/index.json"]=notice_index
+        files["licenses/toolchain/same-image.json"]=w.whole.canonical({**run,"verified":{"linked_toolchain_inputs":[]}})
+        libs={};plan_inputs={}
+        for lib in sorted(relink.FFMPEG_ARCHIVES):
+            key="inputs/prefix/lib/"+lib;name="rebuild/sdk/"+key;raw=("synthetic archive "+lib).encode()
+            src_files[name]=raw;plan_inputs[key]=identity(raw);libs[lib]={"path":name,**identity(raw)}
+        sdk_plan={**run,"inputs":plan_inputs,"toolchain":{}};sdk_index={**run,"members":{}}
+        src_files["rebuild/sdk/relink-plan.json"]=w.whole.canonical(sdk_plan)
+        src_files["rebuild/sdk/sdk-index.json"]=w.whole.canonical(sdk_index)
+        common={"api_version":2,"synthetic_pcm_decoded":True,"eof":True}
+        smoke={**run,"schema":"windows-libavutil-relink-smoke-v1","original_runtime_sha256":digest,
+            "baseline":{**common,"modified_marker":False},"replacement":{**common,"modified_marker":not bad_smoke},
+            "served_source_member_verified":True,"full_companion_only_rebuild_verified":False,"test_dll_uploaded":False,
+            "original_archive_sha256":libs["libavutil.a"]["sha256"],"sdk_plan_sha256":w.whole.sha(w.whole.canonical(sdk_plan)),
+            "sdk_export_index_sha256":w.whole.sha(w.whole.canonical(sdk_index)),"clean_sdk_relink_verified":True,
+            "original_prefix_and_work_hidden_during_link":True,"served_source_archive_sha256":w.whole.sha(files["sources/ffmpeg.tar.gz"])}
+        src_files["rebuild/relink-smoke.json"]=w.whole.canonical(smoke)
+        src_files["rebuild/uncombined/index.json"]=w.whole.canonical({**run,"libraries":libs})
+        src_files["rebuild/gme-lgpl-profile.json"]=w.whole.canonical({**run,"verified":{"gpl_mame_member_absent":True}})
+        extra_index={"source_cache_selection":selected,"unresolved_source_policy":[],
+            "actual_linked_component_roles":[{"role_id":"e"*64,"source_role":"stage:00-fixture","required_source_status":"observed_stage_public_source_selection_review_required"}]}
+    idx={"schema":"windows-source-companion-candidate-v1",**run,**w.handoff.NEGATIVE,**extra_index,
+         "members":{n:identity(b) for n,b in src_files.items()}}
+    index=w.whole.canonical(idx)
+    if source_drift:src_files["sources/fixture.tar.xz"]=b"changed"
+    src_files["source-companion-index.json"]=index
+    if runtime_drift:files["runtime/libmpv-2.dll"]=bytes(dll)+b"tamper"
+    receipt={"schema":"windows-consumer-package-candidate-v1",**run,**w.handoff.NEGATIVE,"status":"LOCAL_CONSUMER_LAYOUT_ONLY",
+             "runtime_binary_sha256":digest,"source_companion_index_sha256":w.whole.sha(index)}
+    files["build/consumer-candidate.json"]=w.whole.canonical(receipt)
+    def asset(name,contents):
+        manifest=sums(contents);zip_raw=raw_zip({**contents,"SHA256SUMS":manifest})
+        return {"name":name,**identity(zip_raw),"checksums_sha256":w.whole.sha(manifest)},zip_raw
+    runtime,rt=asset(BASE+".zip",files);runtime["runtime_binary_sha256"]=digest
+    source,st=asset(BASE+"-source-01.zip",src_files)
+    doc={"schema":"windows-consumer-candidate-package-set-v1",**run,**w.handoff.NEGATIVE,"status":"LOCAL_CONSUMER_LAYOUT_AND_FILTERED_SOURCE_ONLY",
+         "runtime":runtime,"source":{"index_sha256":w.whole.sha(index),"parts":[source]},"bytes_uploaded":False,
+         "base_toolchain_full_source_verified":False,"public_source_policy_complete":False}
+    return {runtime["name"]:rt,source["name"]:st,"package-set.json":w.whole.canonical(doc)}
+
+
+class WindowsOrdinaryPromotion(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.root=Path(tmp.name).resolve()
+
+    def write_outer(self,files,name="outer.zip"):
+        path=self.root/name;path.write_bytes(raw_zip(files));return path
+
+    def args(self,**overrides):
+        return argparse.Namespace(expected_head=HEAD,artifact_id="123",artifact_sha256="a"*64,
+              package_set_sha256="b"*64,reviewed_scope_sha256="c"*64,version=VERSION,run_id="42",publish=False,**overrides)
+
+    def test_missing_ticket_rejected_before_network(self):
+        for key in ("expected_head","artifact_id","artifact_sha256","package_set_sha256","reviewed_scope_sha256"):
+            a=self.args();setattr(a,key,"")
+            with self.subTest(key=key),patch.object(w,"hosted_run") as run,patch.object(w.p,"release") as release:
+                with self.assertRaisesRegex(ValueError,"exact reviewed ordinary candidate ticket"):w.promote(a)
+                run.assert_not_called();release.assert_not_called()
+        a=self.args();a.publish=True
+        with patch.object(w,"hosted_run") as run,patch.dict(w.os.environ,{},clear=True):
+            with self.assertRaisesRegex(ValueError,"exact main first-attempt promoter"):w.promote(a)
+            run.assert_not_called()
+
+    def test_exact_run_requires_successful_actual_gate_steps(self):
+        job={"name":"build","run_id":42,"head_sha":HEAD,"run_attempt":1,"status":"completed","conclusion":"success",
+             "steps":[{"name":n,"status":"completed","conclusion":"success"} for n in sorted(w.REQUIRED_STEPS)]}
+        with patch.object(w.p,"run_metadata",return_value=RUN) as metadata,patch.object(w.p,"api",return_value={"total_count":1,"jobs":[job]}):
+            self.assertEqual(w.hosted_run("42",w.ticket(self.args())),RUN)
+            metadata.assert_called_once_with(w.REPO,"42",w.WORKFLOW,"main","workflow_dispatch",469218305)
+        for name in sorted(w.REQUIRED_STEPS):
+            altered={**job,"steps":[{**r,"conclusion":"skipped"} if r["name"]==name else r for r in job["steps"]]}
+            with patch.object(w.p,"run_metadata",return_value=RUN),patch.object(w.p,"api",return_value={"total_count":1,"jobs":[altered]}):
+                with self.assertRaisesRegex(ValueError,"required actual gate steps"):w.hosted_run("42",w.ticket(self.args()))
+        with patch.object(w.p,"run_metadata",return_value={**RUN,"run_attempt":2}):
+            with self.assertRaisesRegex(ValueError,"head/attempt"):w.hosted_run("42",w.ticket(self.args()))
+
+    def test_original_artifact_id_digest_and_exact_run_binding(self):
+        content=raw_zip(build_files());a=self.args();a.artifact_sha256=w.whole.sha(content);t=w.ticket(a)
+        row={"id":123,"name":f"windows-reviewed-consumer-candidate-{VERSION}-{HEAD}","digest":"sha256:"+a.artifact_sha256,
+             "expired":False,"size_in_bytes":len(content)}
+        listing={"total_count":1,"artifacts":[row]};detail={**row,"workflow_run":{"id":42,"head_sha":HEAD}}
+        def transfer(*args,stdout,**kwargs):stdout.write(content)
+        with patch.object(w.p,"api",side_effect=[listing,detail]),patch.object(w.subprocess,"run",side_effect=transfer) as fetch:
+            target=self.root/"hosted.zip";w.download(RUN,VERSION,t,target);self.assertEqual(target.read_bytes(),content)
+            fetch.assert_called_once()
+        for changed in ({**row,"id":999},{**row,"digest":"sha256:"+"0"*64},{**row,"expired":True}):
+            with patch.object(w.p,"api",return_value={"total_count":1,"artifacts":[changed]}),patch.object(w.subprocess,"run") as fetch:
+                with self.assertRaisesRegex(ValueError,"artifact differs from reviewed ticket"):w.download(RUN,VERSION,t,self.root/"wrong.zip")
+                fetch.assert_not_called()
+        with patch.object(w.p,"api",side_effect=[listing,{**detail,"workflow_run":{"id":43,"head_sha":HEAD}}]),patch.object(w.subprocess,"run") as fetch:
+            with self.assertRaisesRegex(ValueError,"original artifact/run identity"):w.download(RUN,VERSION,t,self.root/"wrong-run.zip")
+            fetch.assert_not_called()
+
+    def test_historical_scope_exact_commit_not_current_checkout(self):
+        root=self.root/"git";root.mkdir()
+        def git(*args):return subprocess.check_output(["git","-C",str(root),*args],stderr=subprocess.DEVNULL).decode().strip()
+        git("init","-q");git("config","user.name","Fixture");git("config","user.email","fixture@example.invalid")
+        pin=root/w.review.PINS_PATH;pin.parent.mkdir();pin.write_bytes(b"{}")
+        (root/"producer.py").write_bytes(b"reviewed exact code")
+        git("add",".");git("commit","-qm","producer")
+        first=git("rev-parse","HEAD");tree=w.review.reviewed_tree_sha(root,first)
+        scope={"schema":w.review.SCHEMA,"candidate_version":VERSION,"source_pins_sha256":w.whole.sha(pin.read_bytes()),
+                "reviewed_producer_tree_sha256":tree,"review_status":"INDEPENDENT_SCOPE_REVIEWED",
+                "source_and_notice_scope_reviewed":True,"required_corresponding_source_reviewed":True,"replacement_or_relink_route_reviewed":True,
+                "source_replacement_route":"fixture exact reviewed required public source and relink route",
+                "reviewed_omission_categories":{},"reviewed_exact_omissions":{},"reviewed_notice_absence_roots":[],
+                "reviewed_linked_source_roles":["stage:fixture"]}
+        path=root/w.review.SCOPE_PATH;path.write_bytes(w.whole.canonical(scope));git("add",".");git("commit","-qm","scope")
+        head=git("rev-parse","HEAD");t={"head":head,"reviewed_scope_sha256":w.whole.sha(path.read_bytes())}
+        # The current promoter can be a later commit: verify the exact historical
+        # producer tree/bytes without checking out or running its code.
+        (root/"producer.py").write_bytes(b"later unreviewed code");git("add",".");git("commit","-qm","later change")
+        self.assertEqual(w.historical_scope(root,VERSION,t),scope)
+        with self.assertRaisesRegex(ValueError,"distribution scope"):
+            w.historical_scope(root,VERSION,{**t,"head":git("rev-parse","HEAD")})
+        with self.assertRaisesRegex(ValueError,"scope differs from ticket"):
+            w.historical_scope(root,VERSION,{**t,"reviewed_scope_sha256":"0"*64})
+
+    def test_outer_archive_exact_ticket_and_no_extra_or_link(self):
+        files=build_files();outer=self.write_outer(files);t={"package_set_sha256":w.whole.sha(files["package-set.json"])}
+        dest=self.root/"valid";w.unpack_outer(outer,dest,VERSION,t)
+        self.assertEqual({p.name:p.read_bytes() for p in dest.iterdir()},files)
+        for i,name in enumerate(("../outside.zip","raw-map.txt",BASE+"-source-17.zip")):
+            with self.assertRaisesRegex(ValueError,"outer candidate member"):
+                w.unpack_outer(self.write_outer({**files,name:b"unreviewed"},f"bad-{i}.zip"),self.root/f"bad-{i}",VERSION,t)
+        with self.assertRaisesRegex(ValueError,"package-set digest"):
+            w.unpack_outer(outer,self.root/"wrong-hash",VERSION,{"package_set_sha256":"0"*64})
+        linked=self.root/"linked.zip"
+        with ZipFile(linked,"w") as z:
+            for name,raw in files.items():
+                info=ZipInfo(name);info.external_attr=(0o120777 if name==BASE+".zip" else 0o100644)<<16;z.writestr(info,raw)
+        with self.assertRaisesRegex(ValueError,"outer candidate member"):w.unpack_outer(linked,self.root/"link",VERSION,t)
+
+    def test_actual_structural_and_per_member_gates_then_mandatory_review_verifier(self):
+        files=build_files();outer=self.write_outer(files);t={"package_set_sha256":w.whole.sha(files["package-set.json"])}
+        dest=self.root/"valid";w.unpack_outer(outer,dest,VERSION,t)
+        # Structural fixture alone is NOT a valid released source/relink package.
+        with self.assertRaises((ValueError,KeyError)):
+            w.verify_bytes(dest,RUN,VERSION,{},t)
+        # Exact routing test: only a positive mandatory complete existing verifier
+        # can reach asset return, and all original asset bytes remain unchanged.
+        with patch.object(w.review,"verify_public_package",return_value=True) as gate:
+            assets=w.verify_bytes(dest,RUN,VERSION,{"reviewed":"fixture"},t)
+            gate.assert_called_once();self.assertEqual({p.name:p.read_bytes() for p in assets},files)
+        with patch.object(w.review,"verify_public_package",return_value=False):
+            with self.assertRaisesRegex(ValueError,"source/notice/relink/playback"):
+                w.verify_bytes(dest,RUN,VERSION,{},t)
+        for key,reason in (("source_drift","source index actual member"),("runtime_drift","actual DLL digest")):
+            changed=build_files(**{key:True});out=self.root/key;out.mkdir()
+            for name,raw in changed.items():(out/name).write_bytes(raw)
+            with patch.object(w.review,"verify_public_package") as gate:
+                with self.assertRaisesRegex(ValueError,reason):
+                    w.verify_bytes(out,RUN,VERSION,{}, {"package_set_sha256":w.whole.sha(changed["package-set.json"])})
+                gate.assert_not_called()
+
+    def test_real_composite_scope_sdk_notice_and_playback_fixture(self):
+        scope={"reviewed_omission_categories":{},"reviewed_exact_omissions":{},"reviewed_notice_absence_roots":[],
+               "reviewed_linked_source_roles":["stage:00-fixture"]}
+        for bad in (True,False):
+            files=build_files(complete=True,bad_smoke=bad);out=self.root/f"complete-{bad}";out.mkdir()
+            for name,raw in files.items():(out/name).write_bytes(raw)
+            t={"package_set_sha256":w.whole.sha(files["package-set.json"])}
+            if bad:
+                with self.assertRaisesRegex(ValueError,"representative replacement/GME"):
+                    w.verify_bytes(out,RUN,VERSION,scope,t)
+            else:
+                assets=w.verify_bytes(out,RUN,VERSION,scope,t)
+                self.assertEqual({p.name:p.read_bytes() for p in assets},files)
+                with self.assertRaisesRegex(ValueError,"unreviewed actual linked source role"):
+                    w.verify_bytes(out,RUN,VERSION,{**scope,"reviewed_linked_source_roles":[]},t)
+
+    def test_release_never_called_after_required_gate_failure(self):
+        args=self.args()
+        with patch.object(w,"hosted_run",return_value=RUN),patch.object(w,"historical_scope",return_value={}), \
+             patch.object(w,"download"),patch.object(w,"unpack_outer"),patch.object(w,"verify_bytes",side_effect=ValueError("required source missing")), \
+             patch.object(w.p,"release") as release:
+            with self.assertRaisesRegex(ValueError,"required source missing"):w.promote(args)
+            release.assert_not_called()
+        with patch.object(w,"hosted_run",return_value=RUN),patch.object(w,"historical_scope",return_value={}), \
+             patch.object(w,"download"),patch.object(w,"unpack_outer"),patch.object(w,"verify_bytes",return_value=[self.root/BASE]), \
+             patch.object(w.p,"release") as release:
+            w.promote(args)
+            release.assert_called_once();self.assertFalse(release.call_args.args[-1])
+
+
+if __name__=="__main__":unittest.main()
