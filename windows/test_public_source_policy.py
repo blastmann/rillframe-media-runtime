@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import public_source_policy as p
 
@@ -24,6 +25,41 @@ class PublicSourceTests(unittest.TestCase):
         self.assertEqual(librsvg["git_repositories"][0]["gitlink_count"],2)
         self.assertEqual([x["update"] for x in librsvg["known_unacquired_gitlinks"]],["none","none"])
         self.assertEqual(librsvg["vendor_receipt"]["vendor"]["registry_packages"],350)
+
+    def test_exact_libffi_crlf_checkout_transform(self):
+        pins=p.public_pins(Path(__file__).with_name("public-source-origin-pins.json"))
+        pin=pins["ordinary_git"]["45-libffi"]
+        name="msvc_build/aarch64/Ffi_staticLib.vcxproj.user"
+        oid,sha=p.LIBFFI_CRLF[name]
+        # Exact pinned public blob: empty MSVC property group (UTF-8 BOM),
+        # not an untracked local user configuration.
+        raw=b'\xef\xbb\xbf<?xml version="1.0" encoding="utf-8"?>\n<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">\n  <PropertyGroup />\n</Project>'
+        self.assertEqual(hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest(),oid)
+        listing=b"100644 blob "+p.LIBFFI_ATTRIBUTES_BLOB.encode()+b"\t.gitattributes\0"+b"".join(
+            b"100644 blob "+blob.encode()+b"\t"+path.encode()+b"\0" for path,(blob,_) in p.LIBFFI_CRLF.items())
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t).resolve();(root/".gitattributes").write_bytes(p.LIBFFI_ATTRIBUTES)
+            p.libffi_checkout_scope(root,pin,listing)
+            with self.assertRaisesRegex(ValueError,"source"):
+                p.libffi_checkout_scope(root,{**pin,"public_origin":"https://example.invalid"},listing)
+            with self.assertRaisesRegex(ValueError,"attributes scope"):
+                p.libffi_checkout_scope(root,pin,listing+b"100644 blob "+b"a"*40+b"\tother/.gitattributes\0")
+            path=root/name;path.parent.mkdir(parents=True);path.write_bytes(raw.replace(b"\n",b"\r\n"))
+            with self.assertRaisesRegex(ValueError,"blob differs"):p.tracked_record(root,name,"100644",oid)
+            with patch.object(p.subprocess,"check_output",return_value=raw):
+                row,reason=p.libffi_checkout_record(root,name,"100644",oid)
+                self.assertIsNone(reason);self.assertEqual(row["content_sha256"],sha);self.assertEqual(row["bytes"],165)
+                for wrong in ("msvc_build/unknown.vcxproj.user",name+".tmp"):
+                    with self.assertRaisesRegex(ValueError,"unreviewed libffi"):p.libffi_checkout_record(root,wrong,"100644",oid)
+                with self.assertRaisesRegex(ValueError,"unreviewed libffi"):p.libffi_checkout_record(root,name,"100644","a"*40)
+                path.write_bytes(raw)
+                with self.assertRaisesRegex(ValueError,"checksum changed"):p.libffi_checkout_record(root,name,"100644",oid)
+                path.write_bytes(raw.replace(b"\n",b"\r\n")+b"tampered")
+                with self.assertRaisesRegex(ValueError,"checksum changed"):p.libffi_checkout_record(root,name,"100644",oid)
+            with patch.object(p.subprocess,"check_output",return_value=raw+b"changed"):
+                with self.assertRaisesRegex(ValueError,"source blob changed"):p.libffi_checkout_record(root,name,"100644",oid)
+            (root/".gitattributes").write_bytes(b"unknown")
+            with self.assertRaisesRegex(ValueError,"blob differs"):p.libffi_checkout_scope(root,pin,listing)
 
     @unittest.skipUnless(shutil.which("git"),"Git fixture")
     def test_actual_git_blob_witness_excludes_untracked_sensitive_nested(self):
