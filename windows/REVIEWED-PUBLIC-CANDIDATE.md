@@ -88,7 +88,12 @@ repeat the exact ticket with `publish=true`. The main first-attempt promoter
 creates the version tag at the original producer commit and a draft release
 with the unchanged runtime ZIP, all numbered source ZIPs, `package-set.json`
 and release `SHA256SUMS`. It publishes the draft only after verifying every
-remote asset identity. Existing tags/drafts are never overwritten. This is a
+remote asset identity. An interrupted Windows upload can resume only by a new
+first-attempt promoter dispatch with the exact same reviewed ticket, tag,
+draft metadata and already uploaded asset hashes. Each large upload has a
+30-minute bound; unexpected, partial or mismatched draft assets are never
+clobbered or deleted. A fully matching already-published release is verified
+read-only. Existing unrelated tags/drafts are never overwritten. This is a
 repository dependency package and representative verified replacement route,
 not a claim that every library was rebuilt from the companion alone, nor
 commercial/Store/patent-rights approval or Rillframe consumer lock acceptance.
