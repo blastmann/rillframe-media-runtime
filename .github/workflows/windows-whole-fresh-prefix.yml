@@ -67,6 +67,8 @@ jobs:
           python3 -B windows/test_toolchain_notices.py
           python3 -B windows/test_public_source_notices.py
           python3 -B windows/test_relink_smoke.py
+          python3 -B windows/test_relink_sdk.py
+          python3 -B windows/test_candidate_source_scope_report.py
           python3 -B windows/test_reviewed_candidate_scope.py
       - name: Verify reviewed public candidate scope request before expensive build
         if: inputs.upload_reviewed_candidate_package == true
@@ -123,6 +125,15 @@ jobs:
             ${{ runner.temp }}/rillframe-windows-consumer-${{ inputs.candidate_version }}-${{ github.sha }}/rillframe-media-windows-x64-${{ inputs.candidate_version }}-source-*.zip
             ${{ runner.temp }}/rillframe-windows-consumer-${{ inputs.candidate_version }}-${{ github.sha }}/package-set.json
           if-no-files-found: error
+          retention-days: 14
+          overwrite: false
+      - name: Upload bounded source scope gaps only if actual reviewed package attempt fails
+        if: failure() && inputs.upload_reviewed_candidate_package == true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-actual-candidate-scope-gaps-${{ inputs.candidate_version }}-${{ github.sha }}
+          path: ${{ runner.temp }}/candidate-source-scope-review.json
+          if-no-files-found: ignore
           retention-days: 14
           overwrite: false
       - name: Upload only bounded candidate quarantine metadata

@@ -928,7 +928,7 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
                     "opaque_ffbuild_prefix":Path("/opt/ffbuild"),"cross_toolchain":Path("/opt/ct-ng")},
                 original_recipe_archive,tree,producer_recipe_archive,producer_tree,direct_runtime_receipt=direct_runtime_receipt,
                 stage_observation=(observer_bundle,observer_summary) if observe_stages else None,
-                public_source_witnesses=public_witnesses if stage_consumer else None,opus_profile_proof=opus_proof,toolchain_probe=toolchain_probe,gme_profile=gme_profile)
+                public_source_witnesses=public_witnesses if stage_consumer else None,opus_profile_proof=opus_proof,toolchain_probe=toolchain_probe,gme_profile=gme_profile,sdk_export_root=top/"relink-sdk-export" if stage_consumer else None)
             # The hook receives the local byte tree before scratch cleanup.
             # Only the fixed reviewed callback can contribute uploaded metadata.
             # This module does not transfer underlying staged bytes.

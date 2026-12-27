@@ -409,6 +409,14 @@ def run(work,temp,top,image, *, handoff_root=None, consumer_relink=False):
                 if consumer_relink:
                     from relink_smoke import verify_receipt
                     verify_receipt(result["relink_smoke"],runtime)
+                    import relink_sdk as sdk
+                    export=top/"relink-sdk-export"
+                    need(not export.exists(),"SDK export host scratch already exists")
+                    whole.cmd(["docker","cp",cid+":/work/relink-smoke/sdk-export",str(export)],timeout=120)
+                    smoke=result["relink_smoke"]
+                    _,sdk_plan=sdk.verify_export(export,{"bytes":smoke["sdk_export_index_bytes"],"sha256":smoke["sdk_export_index_sha256"]})
+                    sdk.verify_portable_plan(sdk_plan,runtime)
+                    need(whole.sha(whole.canonical(sdk_plan))==smoke["sdk_plan_sha256"],"SDK plan differs after guest copyout")
                 else:need(result["relink_smoke"] is None,"unexpected replacement smoke")
             finally:whole.cmd(["docker","rm","-f",cid])
             verify();need(review.read_exact_owned(evidence/"input.json",driver.EVIDENCE_CAP)==raw,"direct host input changed")
