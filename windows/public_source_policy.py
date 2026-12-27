@@ -91,7 +91,8 @@ def tracked_record(root,name,mode,oid):
             total+=len(block);need(total<=size,"tracked source grew")
             raw_sha.update(block);git_sha.update(block)
             if not head:head=block[:512]
-    need(total==size and git_sha.hexdigest()==oid and stable_stat(path.lstat())==stable_stat(st),"tracked Git blob differs from checkout")
+    need(total==size and git_sha.hexdigest()==oid and stable_stat(path.lstat())==stable_stat(st),
+         "tracked Git blob differs from checkout (path_sha256="+hashlib.sha256(name.encode("utf-8")).hexdigest()+", blob="+oid+")")
     reason="sensitive_name_unreviewed" if secret_name(name) else "nested_archive_unreviewed" if archive_name(name,head) else None
     return {"path":name,"type":"file","mode":actual_mode,"bytes":size,"content_sha256":raw_sha.hexdigest(),"link_target":None},reason
 
@@ -427,9 +428,9 @@ def verify_shaderc_deps(root,pin):
     need(actual==expected and len(actual)==7,"shaderc DEPS exact fixed dependency scope differs")
 
 
-# The pinned libffi checkout explicitly requests CRLF for four MSVC files.
-# Git's worktree bytes therefore differ from the public LF blob bytes even on
-# the Linux acquisition runner. No other repository/path receives this rule.
+# Pinned public checkout attributes can request CRLF even on the Linux runner.
+# Only exact reviewed stage/root/commit, attribute blob and file OID/byte hashes
+# below receive the deterministic transform. No general normalization fallback.
 LIBFFI_CRLF_COMMIT="720d8f0c4f3f9b22135ab766c47fb5769cfcd41f"
 LIBFFI_ATTRIBUTES_BLOB="f7d3833e78677816b69113970f13020e4507aa1b"
 LIBFFI_ATTRIBUTES=b"*\ttext=auto\n\n*.sln\ttext eol=crlf\n*.vcxproj*\ttext eol=crlf\n"
@@ -441,28 +442,126 @@ LIBFFI_CRLF={
 }
 
 
-def libffi_checkout_scope(root,pin,listing):
-    need(pin["git_repository"]["commit"]==LIBFFI_CRLF_COMMIT and
-         pin["public_origin"]=="https://github.com/libffi/libffi.git", "unexpected libffi checkout transform source")
-    rows=listing.split(b"\0")
-    attrs=b"100644 blob "+LIBFFI_ATTRIBUTES_BLOB.encode()+b"\t.gitattributes"
-    need(rows.count(attrs)==1 and not any(row.endswith(b"/.gitattributes") for row in rows),"libffi checkout attributes scope differs")
-    row,reason=tracked_record(root,".gitattributes","100644",LIBFFI_ATTRIBUTES_BLOB)
-    need(reason is None and row["content_sha256"]==hashlib.sha256(LIBFFI_ATTRIBUTES).hexdigest(),"libffi checkout attributes content drift")
-    for name,(oid,_) in LIBFFI_CRLF.items():
-        need(rows.count(b"100644 blob "+oid.encode()+b"\t"+name.encode())==1,"libffi CRLF tree member drift")
+LIBSAMPLERATE_CRLF_COMMIT="0844c208f683527c08ea8a80acc13b398aa9c8bf"
+LIBSAMPLERATE_ATTRIBUTES_BLOB="9e57d28ecd03acb9d44535f7192fba67a1bffc80"
+LIBSAMPLERATE_CRLF={"Win32/libsamplerate-0.def":("b91d79f5b394fb7797470c6792799ff1b74aadb2",
+    "be5c2d301193247d6841a65ddb2d53f7720006174c93862afb31078a712851cc")}
+PINNED_CRLF_CHECKOUTS={
+    ("45-libffi","."):("https://github.com/libffi/libffi.git",LIBFFI_CRLF_COMMIT,
+        {".gitattributes":(LIBFFI_ATTRIBUTES_BLOB,hashlib.sha256(LIBFFI_ATTRIBUTES).hexdigest())},LIBFFI_CRLF),
+    ("45-libsamplerate","."):("https://github.com/libsndfile/libsamplerate.git",LIBSAMPLERATE_CRLF_COMMIT,
+        {".gitattributes":(LIBSAMPLERATE_ATTRIBUTES_BLOB,"f88c2e94a4ff4febe4c5a0f34833f3adb43cf6fc32345506fb75b9c6387dc672")},LIBSAMPLERATE_CRLF),
+}
 
 
-def libffi_checkout_record(root,name,mode,oid):
-    need(name in LIBFFI_CRLF and mode=="100644" and oid==LIBFFI_CRLF[name][0],"unreviewed libffi CRLF checkout member")
+# These additional exact ordinary roots were reviewed against their pinned
+# public tree listings and checked-in eol attributes after the samplerate
+# failure. All named files are retained, with actual checkout bytes bound.
+PINNED_CRLF_CHECKOUTS.update({
+    ("45-xxhash","."):("https://github.com/Cyan4973/xxHash.git","2ec67caeb18ec15ae60c0853174331089acddfc0",
+        {".gitattributes":("ba40db806ef73596310b969289671389845726ff","71a4e5c731b80709bf8ab16897ae6a84ee5c0e8e19d8d739869cd77fab53ab26")}, {
+            "tests/windows/00-test-all.bat":("5107cc2c894bc0d63733f0fb0c0b7913a97c6f9d","d97bcbef3f62c6df0969e6a9612fe6219b5760daf283550c792e221a479aedfd"),
+            "tests/windows/build-with-cmake.bat":("eb4f4152651e256731ccbcc765a968006ed76015","43b976a32fa778ae202a46db34885986bb5fa197b4fd6b5de10550cf826c7c6f"),
+            "tests/windows/test-long-path.bat":("2d382b23cb87126b2a6fab04ee8e6b27b23fb9aa","190015c523c1f603c5d8ff2fd3e32f24e5fde8bb3e18c76f755132a3068a072b"),
+            "tests/windows/test-reserved-names.bat":("126c5ad58f0d8d87f9475da413bbf04a91a309e1","82787d7af014d6610cfd8a7fac681b618ee8e5b9fd788ca6e4c9fa71247996cb"),
+            "tests/windows/test-trailing-char.bat":("b541ec1473e7b094533f0c607fbc2d639f19ed84","53192b0334999d941c4d21eac04223c97fe48d79ca2017c3b875f5963eb66328"),
+        }),
+    ("45-zstd","."):("https://github.com/facebook/zstd.git","9943ea1f2693dc150750b9b90ab728544431091d",
+        {".gitattributes":("6212bd405b4a952331871f838c3b878609403e0c","0ee157945a4a1cc81ac5bd2f9d6a985363516201f50cda9602f4a6a16fb778bb")}, {
+            "build/VS2008/fullbench/fullbench.vcproj":("5e349dce95644ff02f7bf4177ef0c5cd29e0e2c5","98bb09f34b4c017c8cca9adfc11d24758ae5cd0dbbf1c9895a6e049e21b44e1e"),
+            "build/VS2008/fuzzer/fuzzer.vcproj":("32f284684737150e41a2115368f54d52857f6b45","6aad63c0f1f94c90bafb73c823acacb76cafd04599f9a173717bc64e53cbdafa"),
+            "build/VS2008/zstd.sln":("97b88c8d02078443fdee2895e6e1804894a6d215","0c2f51b30d8a1a742f0fc3250bae1dd6f546f826bf536e12c6f68a70ee0ce423"),
+            "build/VS2008/zstd/zstd.vcproj":("fc87625a950507e7cc9337fd981a95f0feb92a84","19731c5d0830cd3403c67deaaff57c830c0b693c93ab71509e93750ce4f82e47"),
+            "build/VS2008/zstdlib/zstdlib.vcproj":("61c88f5bcb4f900526bd1df3ba7a30f0e59eb26b","596059f52a7a53776afe4fa4c4e8e2c2e1dda1bd096956da06c641a747cd3774"),
+            "build/VS2010/datagen/datagen.vcxproj":("aaba4788b9c62c3faad156d7d84d838f79871af8","50969a7c0dbe2115310fbc04af07f397885ac58a337346c31b969d7ae3d8d482"),
+            "build/VS2010/fullbench/fullbench.vcxproj":("c78a72eccddda16a6ba776be8f2c989f30ad82cc","f83fab321ad7b671d1d3b21c6f55ac67bcbb84bbd5f3bcf10ddf889282e3457c"),
+            "build/VS2010/fuzzer/fuzzer.vcxproj":("ccbd2517de9ec52a1441f533667a68e83290ac5a","cce300946c63b356e20097668e5a3d7113eb21576afb17d8db788b88b332df62"),
+            "build/VS2010/libzstd-dll/libzstd-dll.rc":("13e8746ffb5bed68a685ff39ca696ef22ce6d08e","c5fdd8b7fcd01f11e3d24617fb3f4119f142e33e11676a118b4607c594a337da"),
+            "build/VS2010/libzstd-dll/libzstd-dll.vcxproj":("ddb8e3216f5028b92f1ca544d2cec9e2a27a0ea1","420d5998ba3a82e400252e9fce9f1b283e515d73b1c165bd187a30ef1702ebde"),
+            "build/VS2010/libzstd/libzstd.vcxproj":("09ead245a64d3370fe63a7e25fe1abfa4927dd1a","10e9d6ed1186a42e2614fc605de76d47825c1d3cb9aaad50648316bf4d0e5c32"),
+            "build/VS2010/zstd.sln":("528aae8aa01c1e90df746cdc54df292fdcd2ef18","dcf6470e57e9bbdb0df0c9084c56bacd88964a72f77d0a8916af2a6e7f90788c"),
+            "build/VS2010/zstd/zstd.rc":("a2118c2df1009239048b6e4d701a987ffce1e66b","00e18d6b05ebccfb6e0eb7649c8e19341193e8fbff73a175c3b0d39354bba6f0"),
+            "build/VS2010/zstd/zstd.vcxproj":("230fd7d09e71e01fda88816a5c43ece6a67a2de0","02fc9c7d5ce58aa9183da739eaa29c3f6e0cec54cc75d1e8ed953acb16e4c9b2"),
+            "build/VS_scripts/build.VS2010.cmd":("c3bc1763e265ef6d6e938ba0bb721435b1c4366a","99385fe13bf132c2c30639a8372b4fbcd34e21322a8de374a6731a3c91184f99"),
+            "build/VS_scripts/build.VS2012.cmd":("d7399a9d677a744529230d550a1d866ae0526c4c","43ec66eb99d7389afeb0b03c1863f751648c10b2f08ce1f5bfcf66c89be02220"),
+            "build/VS_scripts/build.VS2013.cmd":("486ba6cf0a57007f60c207b8f6fe04c74623a66c","3e6e170dfc54d05071e6aaa00d653648f83f5d44007954d908dbefca8cae9f8b"),
+            "build/VS_scripts/build.VS2015.cmd":("abc41c9a0080570165ee0aebee755a3cf411de49","420a6d81afffccd80f71e44a3d63e0d335a6f01a5098f6ea06def319f614252e"),
+            "build/VS_scripts/build.VS2017.cmd":("a810faa532e7dc3ca0cd357433b3ff5956d79e6e","ffca4b2a7e2b8241c858620205eea2fdcec2f79c8dc956ee1fc41b80a2a2f391"),
+            "build/VS_scripts/build.VS2017Community.cmd":("133e1b4565d5f92551304c487c321070964defbd","0c0c878a0a9674d1c779fcd26390af46570eede0e3ae3086f735c200b7f48d54"),
+            "build/VS_scripts/build.VS2017Enterprise.cmd":("6a70932052bc2f90b021dd8c7a7b879caf42f332","7967e51b6628940ec5ff01fdfe84b141fd017975794d011bf91f194d74517937"),
+            "build/VS_scripts/build.VS2017Professional.cmd":("d183519dff275ded399466bafab8af42c8a70264","eb88d7128808d4c8040357e5dca6726619e9da336d50f254bb759cf5bc9e1d21"),
+            "build/VS_scripts/build.VSPreview.cmd":("c594bb12c2b338cc4cf4d62491d66243432b47a5","f83b67df6f0e55351a7820c1e0c72a73da62b54a91ad48800c4aec5805255fc4"),
+            "build/VS_scripts/build.generic.cmd":("0912d2347a8e91ef07dda64be487ec616e8ca583","584c19064e1a43cbfa3547dc26959581a6f5abc8b0d68bea6224d9289db64207"),
+            "contrib/VS2005/fullbench/fullbench.vcproj":("98f8593769a93fa9c4e5a6e5ae1ba1fadeac4c80","3fb6770b780241d07b9a2098355ead61b8a49e21d6c4dcc5aed628ad4d1eee50"),
+            "contrib/VS2005/fuzzer/fuzzer.vcproj":("d182535fe2d7a1585aa8ed7e61e2851f21447589","48e345992e0a90b5f8d8b49867e03f42ded95217b932126494271cf78a7673e9"),
+            "contrib/VS2005/zstd.sln":("0c31ae126c01ab01a33cb7e88f29f35004c6d59d","1095bb9942dbd88434174043b5c83bb031f7f4b42c7e35974040804492cccbb5"),
+            "contrib/VS2005/zstd/zstd.vcproj":("979a7f70e4e5367bf599a1c90d0893c256ddec33","8f6cb46fc18bcf66c8cf156bba30e37b1f93439e6e53d4a2edd6cd0cbf4ab575"),
+            "contrib/VS2005/zstdlib/zstdlib.vcproj":("e5e98d14f0e3debf86eb7b190a867e23d711aef6","14150a87851c34e9a522e5937732d93e9d119452c48acd923f12bf4736c7bbd5"),
+            "lib/dll/example/build_package.bat":("b0a2859e1ef69f8d098b4367cda151a80f789a63","6ff97d7aacd41a0726306c0bd55112c9ff40c8f1ef5997fac506b903844cf396"),
+            "lib/dll/example/fullbench-dll.sln":("72e302e7f5d4dcbffa24b8495fd4eab1c712b11b","af0c9152e1109cea3e7a997e59dc435f032526c238e95681741e2a2f12ad0a74"),
+            "lib/dll/example/fullbench-dll.vcxproj":("9a3dc2d8538cb32e9024d4dab21a27e9c79fd159","38a9e5d8a2659d7213dbb754ed8d7835220e2008bf002ac27df4cfdeef400aa9"),
+            "programs/windres/zstd.rc":("a2118c2df1009239048b6e4d701a987ffce1e66b","00e18d6b05ebccfb6e0eb7649c8e19341193e8fbff73a175c3b0d39354bba6f0"),
+        }),
+    ("50-libcurl","."):("https://github.com/curl/curl.git","94d770a2381180ae43a2e9a747a513a36face97d",
+        {".gitattributes":("fc4480fb721d3be29a45eba4ade142878484f5c8","162cabfac38546d8805b75294af8b7850e87783a7132fd71c75ad8f3c720a0c6"),
+         "projects/Windows/tmpl/.gitattributes":("e6cf9357447f0db891bcbb52d22f087b5ea4fa31","bf874bc40c51efd61d8c714036892d52333cbdff9eaa5890ab9c30d8bf15e38d")}, {
+            "projects/Windows/generate.bat":("f0a78f25132997b153aeb8e3ba346f4d1616c329","999b27b05e0f6b9aa2bc1338c3a8d9e1568b0442708baed8defaf2fd99baf061"),
+            "projects/Windows/tmpl/curl-all.sln":("8f6afd4e132fa4bbfcbf9970801f8f55d7eda2f0","26f059893df723c76c7b3216632a054434135fdefc31336f6bbe04ffde952a76"),
+            "projects/Windows/tmpl/curl.sln":("7e50eed99d3b6d7af885374c4405b63e134ea802","e61fdaccd089f440cb2d27594445305fd1fadbd26146ce715f6f088eef828709"),
+            "projects/Windows/tmpl/libcurl.sln":("2eeb679dbc1450a4329102e8deb49ba7151a836f","e21ba3e697ecab3b74f0671c6da34356bbdf197b386a712d8aa58445a93e7d8b"),
+        }),
+    ("50-libwebp","."):("https://chromium.googlesource.com/webm/libwebp","7dbad401961690e1803006f638add386ac38e6c4",
+        {".gitattributes":("fa5a76cf9728a2bfd83cc37828c6520326cef436","b337e9fab9dcb0885c426441d5f6f8a63fdff8c04f4ee1044e3361991bfef39a")}, {
+            "gradlew.bat":("9618d8d9607cd91a0efb866bcac4810064ba6fac","0dc553fa66b53404638a5cc51a2fbfbc4f00b661fdc00b52da3acb5ed6868342"),
+        }),
+    ("50-onevpl","."):("https://github.com/intel/libvpl.git","ec718e8ede859f16d29c3cdeba3a3025031bc83d",
+        {".gitattributes":("de7d68d556a8b66a4440562f8c032137c17c7308","fcb880e23c02600acb2257a68499ca23cd9eb3e109f507a4714e97bf14d4ade2")}, {
+            "env/cmd/vars.bat":("6ec11938d89b2c1733b2ff73979e2db62a2aa65b","b1851f943ca25d5770ea2f6a80bb94f5cd10ab5ee4e3a097a5596f63080d07a9"),
+            "script/bootstrap.bat":("bf4040813a283c40887093e79d518af1080f9e4c","0b372203ddc83be263ca6322e91a173f6bb44ac637319c434562182dc309302c"),
+            "script/build.bat":("bae6621dd456b886f1a4d09c4f54c2c4347262aa","280bc01d13d366e151bfcffc23974ad28966c8a287f910709200ff72c6ce7fc2"),
+            "script/install.bat":("e1e83b123cf2e5da5513584510d21c39bff8b57d","5a4903b8718cb662ead7084790da453d7c95e8c1baf51f71406434c863188045"),
+            "script/lint.bat":("f5cb6997f555ebcc03b7a3323cf6381d59dc44d7","50458a2d06474ad004991ecddff807006c809d167238dd6afcbcbc32d3596b00"),
+            "script/test.bat":("0ce9c2bc877d5d160d7f9c459bc7a8e95f03fc60","fcfc41b7ade14f025a1870fc1a249c62ab52ae758e77f25021c177e8a8488ec0"),
+        }),
+})
+
+
+def pinned_checkout_scope(root,stage,relative,origin,commit,entries):
+    descriptor=PINNED_CRLF_CHECKOUTS.get((stage,relative))
+    if descriptor is None:return None
+    public_origin,revision,attributes,files=descriptor
+    need(origin==public_origin and commit==revision,"unexpected pinned checkout transform source")
+    need({path for path in entries if path==".gitattributes" or path.endswith("/.gitattributes")}==set(attributes),
+         "pinned checkout attributes scope differs")
+    for path,(attrs_oid,attrs_sha) in attributes.items():
+        need(entries.get(path)==("100644","blob",attrs_oid),"pinned checkout attributes scope differs")
+        row,reason=tracked_record(root,path,"100644",attrs_oid)
+        need(reason is None and row["content_sha256"]==attrs_sha,"pinned checkout attributes content drift")
+    for name,(oid,_) in files.items():
+        need(entries.get(name)==("100644","blob",oid),"pinned CRLF tree member drift")
+    return files
+
+
+def pinned_checkout_record(root,files,name,mode,oid):
+    need(name in files and mode=="100644" and oid==files[name][0],"unreviewed pinned CRLF checkout member")
     raw=subprocess.check_output(["git","-c","core.hooksPath="+os.devnull,"-C",str(root),"cat-file","blob",oid],timeout=60)
     need(len(raw)<=64*1024 and b"\r" not in raw and hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()==oid,
-         "libffi public CRLF source blob changed")
+         "pinned public CRLF source blob changed")
     transformed=raw.replace(b"\n",b"\r\n");digest=hashlib.sha256(transformed).hexdigest()
-    need(digest==LIBFFI_CRLF[name][1],"libffi pinned checkout transform digest differs")
+    need(digest==files[name][1],"pinned checkout transform digest differs")
     row,reason=generated_record(root,name,digest)
-    need(row["bytes"]==len(transformed) and row["mode"]&0o111==0,"libffi CRLF checkout mode or length drift")
+    need(row["bytes"]==len(transformed) and row["mode"]&0o111==0,"pinned CRLF checkout mode or length drift")
     return row,reason
+
+
+def pinned_checkout_entries(listing):
+    entries={}
+    for row in listing.split(b"\0"):
+        if not row:continue
+        meta,sep,name=row.partition(b"\t");need(sep,"pinned checkout tree member row")
+        path=name.decode("utf-8",errors="strict");need(path not in entries,"pinned checkout tree member duplicate")
+        entries[path]=tuple(meta.decode("ascii").split(" "))
+    return entries
 
 
 def witness(root,name,dh,repos,pins,rust=None):
@@ -485,8 +584,9 @@ def witness(root,name,dh,repos,pins,rust=None):
     need(pin["public_origin"].startswith("https://") and "@" not in pin["public_origin"] and "?" not in pin["public_origin"],"public origin URL scope")
     listing=subprocess.check_output(["git","-c","core.hooksPath="+os.devnull,"-C",str(root),"ls-tree","-r","-z","--full-tree",pin["git_repository"]["commit"]],timeout=60)
     need(len(listing)<=16*1024**2 and hashlib.sha256(listing).hexdigest()==pin["git_repository"]["git_tree_listing_sha256"],"pinned public Git tree listing drift")
-    libffi=name=="45-libffi"
-    if libffi:libffi_checkout_scope(root,pin,listing)
+    checkout_files=None
+    if (name,".") in PINNED_CRLF_CHECKOUTS:
+        checkout_files=pinned_checkout_scope(root,name,".",pin["public_origin"],pin["git_repository"]["commit"],pinned_checkout_entries(listing))
     selected=[];excluded=[];total=0;seen=set()
     def add(row,reason):
         nonlocal total
@@ -503,7 +603,7 @@ def witness(root,name,dh,repos,pins,rust=None):
         if vendor and name_text=="Cargo.lock":
             need(rust is not None and oid==rust["tracked_lock_git_blob"],"vendor source tracked lock blob")
             add(*generated_record(root,name_text,rust["effective_lock_sha256"]))
-        elif libffi and name_text in LIBFFI_CRLF:add(*libffi_checkout_record(root,name_text,mode,oid))
+        elif checkout_files is not None and name_text in checkout_files:add(*pinned_checkout_record(root,checkout_files,name_text,mode,oid))
         else:add(*tracked_record(root,name_text,mode,oid))
     if vendor:
         need(rust is not None,"missing reviewed vendor observation")
