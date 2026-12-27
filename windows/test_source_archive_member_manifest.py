@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import lzma
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -125,6 +126,84 @@ class ManifestTests(unittest.TestCase):
             self.scan([regular("a",b"x",pax={"path":"../unsafe"})],tarfile.PAX_FORMAT)
         with self.assertRaisesRegex(ValueError,"duplicate TAR path"):
             self.scan([regular("./a",b"x"),regular("a",b"y")])
+
+    def test_raw_directory_aliases_rejected_before_stdlib_normalization(self):
+        for name in ("dir///","./dir///","././","./.","C:/name","./C:/name"):
+            with self.subTest(name=name),self.assertRaisesRegex(ValueError,"TAR member path"):
+                self.scan([directory(name)])
+        # The exact effective GNU/PAX name controls logical path; raw fallback
+        # fields must not hide a malformed effective override.
+        long_name="long/"+"a"*110+"///"
+        with self.assertRaisesRegex(ValueError,"TAR member path"):
+            self.scan([directory(long_name)])
+        item,data=directory("safe")
+        item.pax_headers={"path":"bad///"}
+        with self.assertRaisesRegex(ValueError,"TAR member path"):
+            self.scan([(item,data)],tarfile.PAX_FORMAT)
+
+    def test_ustar_prefix_and_explicit_areg_type(self):
+        name="prefix/" + "a"*100
+        result=self.scan([regular(name,b"data")],tarfile.USTAR_FORMAT)
+        self.assertEqual(result["members"][0]["path"],name)
+        item,data=regular("legacy",b"content")
+        item.type=tarfile.AREGTYPE
+        self.assertEqual(self.scan([(item,data)],tarfile.USTAR_FORMAT)["members"][0]["type"],"file")
+        item,data=regular("legacy/",b"")
+        item.type=tarfile.AREGTYPE
+        with self.assertRaisesRegex(ValueError,"implicit TAR type"):
+            self.scan([(item,data)],tarfile.USTAR_FORMAT)
+
+    @staticmethod
+    def retag(first, edits):
+        block=bytearray(first[:512])
+        for start,raw in edits:
+            block[start:start+len(raw)]=raw
+        block[148:156]=b" "*8
+        block[148:156]=("%06o" % sum(block)).encode("ascii")+b"\x00 "
+        return bytes(block)+first[512:]
+
+    def test_gnu_raw_timestamps_are_not_ustar_name_prefix(self):
+        original=tar([regular("a.txt",b"x")])
+        atime=b"00000000123\0";ctime=b"00000000456\0"
+        changed=self.retag(original,[(345,atime),(357,ctime)])
+        left=m.checked_manifest(*self.put(original))
+        right=m.checked_manifest(*self.put(changed))
+        self.assertEqual(right["members"][0]["path"],"a.txt")
+        self.assertEqual(left["member_manifest_sha256"],right["member_manifest_sha256"])
+        self.assertNotEqual(left["ordered_raw_header_and_padding_sha256"],right["ordered_raw_header_and_padding_sha256"])
+        for edit in [(369,b"00000000001\0"),(386,b"x"),(482,b"1")]:
+            with self.subTest(edit=edit),self.assertRaisesRegex(ValueError,"unsupported GNU continuation"):
+                m.checked_manifest(*self.put(self.retag(original,[edit])))
+        # USTAR, unlike old GNU, does join the raw prefix and raw name. It
+        # must reject aliases introduced at that exact join.
+        ustar=tar([regular("a.txt",b"x")],tarfile.USTAR_FORMAT)
+        with self.assertRaisesRegex(ValueError,"TAR member path"):
+            m.checked_manifest(*self.put(self.retag(ustar,[(345,b"prefix/\0")])))
+
+    def test_reference_gnu_tar_list_agrees_with_logical_manifest(self):
+        git=shutil.which("git")
+        candidates=[shutil.which("gtar"),shutil.which("tar")]
+        if git:
+            candidates.append(str(Path(git).resolve().parents[1]/"usr"/"bin"/"tar.exe"))
+        gnu=None
+        for candidate in candidates:
+            if candidate and Path(candidate).is_file():
+                version=subprocess.run([candidate,"--version"],capture_output=True)
+                if version.returncode==0 and b"GNU tar" in version.stdout:
+                    gnu=candidate;break
+        if not gnu:
+            self.skipTest("reference GNU tar unavailable")
+        (self.root/"a.txt").write_bytes(b"x")
+        subprocess.run([gnu,"--format=gnu","-cf","reference.tar","a.txt"],cwd=self.root,check=True,capture_output=True)
+        original=(self.root/"reference.tar").read_bytes()
+        changed=self.retag(original,[(345,b"00000000123\0"),(357,b"00000000456\0")])
+        (self.root/"timestamp.tar").write_bytes(changed)
+        for data,name in ((original,"reference.tar"),(changed,"timestamp.tar")):
+            listing=subprocess.run([gnu,"-tf",name],cwd=self.root,check=True,capture_output=True)
+            actual=listing.stdout.decode("utf-8").splitlines()
+            result=m.checked_manifest(*self.put(data))
+            self.assertEqual(actual,[r["path"] for r in result["members"]])
+            self.assertEqual(actual,["a.txt"])
 
     def test_reject_unsupported_member_type(self):
         fifo=tarfile.TarInfo("fifo");fifo.type=tarfile.FIFOTYPE

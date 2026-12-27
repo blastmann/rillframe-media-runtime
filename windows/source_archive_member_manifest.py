@@ -96,15 +96,64 @@ def normalize_path(name, *, directory=False):
     need(not name.startswith("/") and "\\" not in name, "unsafe TAR member path")
     # GNU tar normally emits ./ prefixes and trailing directory slashes.
     # Normalize those exact conventions, not arbitrary path aliases.
+    if directory and name in (".","./"):
+        return "."
     if name.startswith("./"):
         name = name[2:]
     if directory and name.endswith("/"):
         name = name[:-1]
-    if directory and name in ("", "."):
-        return "."
-    need(bool(name) and all(part not in ("", ".", "..") for part in name.split("/")),
+    need(bool(name) and not re.match(r"^[A-Za-z]:",name)
+         and all(part not in ("", ".", "..") for part in name.split("/")),
          "noncanonical or unsafe TAR member path")
     return name
+
+
+def tar_text(field):
+    """Decode raw string fields without stdlib directory name normalization."""
+    text, sep, rest = field.partition(b"\0")
+    need(not sep or not any(rest), "nonzero TAR string field padding")
+    return text.decode("utf-8",errors="strict")
+
+
+def tar_number(field):
+    # GNU base-256 integers use the explicit 0x80 or 0xff marker.
+    if field[0] in (0x80,0xff):
+        return tarfile.nti(field)
+    text, sep, rest = field.partition(b"\0")
+    need(not sep or all(c in (0,32) for c in rest), "invalid TAR numeric padding")
+    text = text.strip(b" ")
+    need(not text or re.fullmatch(rb"[0-7]+",text), "invalid TAR octal field")
+    return int(text,8) if text else 0
+
+
+def tar_header(block):
+    """Read exactly the supported raw GNU/USTAR name and numeric fields.
+
+    TarInfo.frombuf strips all trailing directory slashes and, for GNU
+    ordinary members, can misinterpret GNU atime/ctime as a USTAR prefix.
+    Validate the original checksum and use raw type/path/link fields instead.
+    """
+    check = block[:148] + b" "*8 + block[156:]
+    if tar_number(block[148:156]) not in (sum(check),sum(b if b<128 else b-256 for b in check)):
+        raise tarfile.InvalidHeaderError("bad TAR header checksum")
+    magic = block[257:265]; kind = block[156:157]
+    need(magic in (b"ustar\0"+b"00",b"ustar  \0"), "unsupported TAR header format")
+    name = tar_text(block[:100]); target = tar_text(block[157:257])
+    if magic == b"ustar\0"+b"00":
+        prefix = tar_text(block[345:500])
+        need(not any(block[500:512]), "unsupported USTAR reserved bytes")
+        if prefix:
+            name = prefix + "/" + name
+    else:
+        # GNU oldgnu uses these offsets for atime, ctime and the multi-volume
+        # offset, not a name prefix. Raw bytes are part of header identity.
+        tar_number(block[345:357]); tar_number(block[357:369])
+        need(tar_number(block[369:381]) == 0 and not any(block[381:512]),
+             "unsupported GNU continuation/sparse extension fields")
+    # Validate numeric metadata even when it is separate from member semantics.
+    for start,end in ((108,116),(116,124),(136,148),(329,337),(337,345)):
+        tar_number(block[start:end])
+    return kind,name,target,tar_number(block[100:108]),tar_number(block[124:136])
 
 
 def pax_records(raw, *, glob=False):
@@ -175,20 +224,19 @@ def checked_manifest(path, expected_sha256):
                 break
             header_count += 1
             need(header_count <= 2*MAX_ENTRIES, "TAR header count bound")
-            need(block[257:265] in (b"ustar\0" + b"00", b"ustar  \0"), "unsupported TAR header format")
-            info = tarfile.TarInfo.frombuf(block, "utf-8", "strict")
-            need(type(info.size) is int and 0 <= info.size <= MAX_EXPANDED, "TAR member size bound")
-            if info.type in (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK):
-                data = extension(stream, header_hash, info.size)
-                if info.type == tarfile.XGLTYPE:
+            raw_type, raw_name, raw_target, mode, raw_size = tar_header(block)
+            need(0 <= raw_size <= MAX_EXPANDED, "TAR member size bound")
+            if raw_type in (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK):
+                data = extension(stream, header_hash, raw_size)
+                if raw_type == tarfile.XGLTYPE:
                     need(local is None and name_override is None and link_override is None, "global PAX within local member extensions")
                     # Only ownership/time metadata is accepted globally; raw bytes
                     # and ordering are retained in header identity, never silently ignored.
                     pax_records(data,glob=True)
-                elif info.type == tarfile.XHDTYPE:
+                elif raw_type == tarfile.XHDTYPE:
                     need(local is None, "duplicate local PAX extension")
                     local = pax_records(data)
-                elif info.type == tarfile.GNUTYPE_LONGNAME:
+                elif raw_type == tarfile.GNUTYPE_LONGNAME:
                     need(name_override is None, "duplicate GNU name extension")
                     name_override = long_text(data)
                 else:
@@ -198,18 +246,20 @@ def checked_manifest(path, expected_sha256):
             local = {} if local is None else local
             need(not ("path" in local and name_override is not None)
                  and not ("linkpath" in local and link_override is not None), "ambiguous TAR name or link extension")
-            mode = info.mode
-            need(type(mode) is int and 0 <= mode <= 0o7777 and not info.issparse(), "unsupported TAR mode or sparse member")
+            need(type(mode) is int and 0 <= mode <= 0o7777, "unsupported TAR mode")
             kinds = {tarfile.REGTYPE:"file", tarfile.AREGTYPE:"file", tarfile.DIRTYPE:"directory",
                      tarfile.SYMTYPE:"symlink", tarfile.LNKTYPE:"hardlink"}
-            need(info.type in kinds, "unsupported TAR member type")
-            kind = kinds[info.type]
-            name = normalize_path(local.get("path", name_override if name_override is not None else info.name),
-                                  directory=kind=="directory")
-            size = int(local["size"]) if "size" in local else info.size
+            need(raw_type in kinds, "unsupported TAR member type")
+            kind = kinds[raw_type]
+            effective_name = local.get("path", name_override if name_override is not None else raw_name)
+            # AREG (NUL) is only an ordinary file in this GNU/USTAR profile.
+            # Do not silently recognize old V7 directory-by-suffix semantics.
+            need(raw_type != tarfile.AREGTYPE or not effective_name.endswith("/"), "unsupported implicit TAR type")
+            name = normalize_path(effective_name,directory=kind=="directory")
+            size = int(local["size"]) if "size" in local else raw_size
             need(0 <= size <= MAX_EXPANDED and (kind=="file" or size==0), "invalid TAR payload size")
             need(name not in rows and len(rows) < MAX_ENTRIES, "duplicate TAR path or member count bound")
-            target = local.get("linkpath",link_override if link_override is not None else info.linkname)
+            target = local.get("linkpath",link_override if link_override is not None else raw_target)
             digest = None
             if kind == "file":
                 need(not target, "unexpected regular TAR member link")
