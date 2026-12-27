@@ -117,7 +117,7 @@ def verify(root, pin):
              "glib extracted member mode or disposition drift")
         selected.append(row)
     return {"selected":selected,
-            "excluded":omitted,"verified_regenerated_omissions":regenerated,
+            "excluded":omitted,"verified_meson_wrap_markers":regenerated,
             "wrap_origin":pin["wrap_source_url"],"wrap_git_blob":pin["wrap_git_blob"],
             "wrap_archive_sha256":digest,"wrap_archive_bytes":len(compressed)}
 
@@ -135,7 +135,7 @@ def combine(base, evidence):
     return {**base,
             "selected":sorted(selected,key=lambda x:x["path"]),
             "excluded":sorted(excluded,key=lambda x:x["path"]),
-            "verified_regenerated_omissions":base.get("verified_regenerated_omissions",[])+evidence["verified_regenerated_omissions"],
+            "verified_meson_wrap_markers":evidence["verified_meson_wrap_markers"],
             "wrap_origin":evidence["wrap_origin"],"wrap_git_blob":evidence["wrap_git_blob"],
             "wrap_archive_sha256":evidence["wrap_archive_sha256"],
             "wrap_archive_bytes":evidence["wrap_archive_bytes"]}
