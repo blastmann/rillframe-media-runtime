@@ -514,6 +514,11 @@ PINNED_CRLF_CHECKOUTS.update({
         {".gitattributes":("fa5a76cf9728a2bfd83cc37828c6520326cef436","b337e9fab9dcb0885c426441d5f6f8a63fdff8c04f4ee1044e3361991bfef39a")}, {
             "gradlew.bat":("9618d8d9607cd91a0efb866bcac4810064ba6fac","0dc553fa66b53404638a5cc51a2fbfbc4f00b661fdc00b52da3acb5ed6868342"),
         }),
+    ("50-libopus","."):("https://github.com/xiph/opus.git","02ba31e11009478dfde4a0604f2e56a8cefd7548",
+        {".gitattributes":("649c810055f8fe0647ca4ac60852fa8af376b8ab","8849b586b02d3be0144ce83a5fdcb6fefb6825a85b1dbcb8b660acb8db5e6bd2")}, {
+            "autogen.bat":("b7c735b1e6eec97fde785fee89c13f0ba91b0dd8","8e5832cadb90219c1f99d016b5628ac87af887f52a99270d431e65db71fa20f5"),
+            "dnn/download_model.bat":("f49eaa59d0587d00c044d1b57d2329dab1a603b8","7f2874aa77c786341920422ca40977028b159264db0c0e76220bc22a6f8fac05"),
+        }),
     ("50-onevpl","."):("https://github.com/intel/libvpl.git","ec718e8ede859f16d29c3cdeba3a3025031bc83d",
         {".gitattributes":("de7d68d556a8b66a4440562f8c032137c17c7308","fcb880e23c02600acb2257a68499ca23cd9eb3e109f507a4714e97bf14d4ade2")}, {
             "env/cmd/vars.bat":("6ec11938d89b2c1733b2ff73979e2db62a2aa65b","b1851f943ca25d5770ea2f6a80bb94f5cd10ab5ee4e3a097a5596f63080d07a9"),

@@ -29,12 +29,17 @@ class PublicSourceTests(unittest.TestCase):
     def test_finite_reviewed_checkout_stage_descriptors(self):
         pins=p.public_pins(Path(__file__).with_name("public-source-origin-pins.json"))["ordinary_git"]
         counts={"45-libffi":4,"45-libsamplerate":1,"45-xxhash":5,"45-zstd":33,
-                "50-libcurl":4,"50-libwebp":1,"50-onevpl":6}
+                "50-libcurl":4,"50-libwebp":1,"50-onevpl":6,"50-libopus":2}
         self.assertEqual(set(p.PINNED_CRLF_CHECKOUTS),{(stage,".") for stage in counts})
-        self.assertEqual(sum(counts.values()),54)
+        self.assertEqual(sum(counts.values()),56)
         for (stage,relative),(origin,commit,attrs,files) in p.PINNED_CRLF_CHECKOUTS.items():
-            self.assertEqual(origin,pins[stage]["public_origin"])
-            self.assertEqual(commit,pins[stage]["git_repository"]["commit"])
+            if stage=="50-libopus":
+                import opus_model_policy as opus
+                self.assertEqual(origin,"https://github.com/xiph/opus.git")
+                self.assertEqual(commit,opus.COMMIT)
+            else:
+                self.assertEqual(origin,pins[stage]["public_origin"])
+                self.assertEqual(commit,pins[stage]["git_repository"]["commit"])
             self.assertEqual(len(files),counts[stage])
             self.assertEqual(set(attrs),{".gitattributes","projects/Windows/tmpl/.gitattributes"}
                 if stage=="50-libcurl" else {".gitattributes"})

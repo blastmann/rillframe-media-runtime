@@ -64,7 +64,15 @@ class ModelSourceChecks(unittest.TestCase):
 
     def test_exact_model_selected_checkpoint_and_consumer_tar_binding(self):
         with tempfile.TemporaryDirectory() as d:
-            top=Path(d);root=top/"acquisition";root.mkdir();commit,tree=create(root)
+            top=Path(d);root=top/"acquisition";root.mkdir();create(root)
+            attrs=b"*.txt eol=crlf\n";(root/".gitattributes").write_bytes(attrs)
+            batch=b"@echo off\necho fixture\n";(root/"fixture-win.txt").write_bytes(batch)
+            git(root,"add",".gitattributes","fixture-win.txt");git(root,"commit","-q","-m","explicit checkout fixture")
+            commit,tree=git(root,"rev-parse","HEAD"),git(root,"rev-parse","HEAD^{tree}")
+            (root/"fixture-win.txt").write_bytes(batch.replace(b"\n",b"\r\n"))
+            checkout=("https://example.invalid/opus",commit,
+                {".gitattributes":(git(root,"rev-parse","HEAD:.gitattributes"),hashlib.sha256(attrs).hexdigest())},
+                {"fixture-win.txt":(git(root,"rev-parse","HEAD:fixture-win.txt"),hashlib.sha256((root/"fixture-win.txt").read_bytes()).hexdigest())})
             sha,size,members=model_fixture(root)
             (root/"package_version").write_bytes(opus.version_bytes("unknown"))
             (root/"configure").write_bytes(b"known generated output")
@@ -77,7 +85,8 @@ class ModelSourceChecks(unittest.TestCase):
                  "model_source_url":"https://media.xiph.org/opus/models/opus_data-"+sha+".tar.gz"}
             pins={"explicit_origin_candidates":{opus.STAGE:pin}}
             with patch.multiple(opus,COMMIT=commit,TREE=tree,MODEL_ARCHIVE_SHA=sha,
-                                MODEL_ARCHIVE_BYTES=size,MODEL_MEMBERS=members):
+                                MODEL_ARCHIVE_BYTES=size,MODEL_MEMBERS=members), \
+                 patch.dict(policy.PINNED_CRLF_CHECKOUTS,{(opus.STAGE,"."):checkout}):
                 proof=opus.witness(root,opus.STAGE,opus.DOWNLOAD_SHA,[repo],pins)
                 self.assertFalse(proof["tracked_selection_complete"])
                 self.assertFalse(proof["public_model_checkpoint_terms_reviewed"])
@@ -91,12 +100,17 @@ class ModelSourceChecks(unittest.TestCase):
                 self.assertNotIn("arbitrary-generated.txt",excluded)
                 self.assertIn("package_version",selected)
                 self.assertIn("COPYING",selected)
+                self.assertIn("fixture-win.txt",selected)
+                batch_record=next(x for x in proof["selected"] if x["path"]=="fixture-win.txt")
+                self.assertEqual(batch_record["content_sha256"],checkout[3]["fixture-win.txt"][1])
+                self.assertNotIn("fixture-win.txt",excluded)
                 source=top/"source.tar.xz";archive_selected(root,source)
                 dest=top/"filtered.tar.xz"
                 result=package.source_without_git(source,handoff.file_identity(source),dest,proof)
                 self.assertEqual(result["unknown_payload_member_count"],2)
                 with tarfile.open(dest,"r:xz") as t:
                     self.assertEqual(set(t.getnames()),selected)
+                    self.assertEqual(t.extractfile("fixture-win.txt").read(),batch.replace(b"\n",b"\r\n"))
                     self.assertNotIn("opus_data-"+sha+".tar.gz",t.getnames())
                     checkpoint=next(x for x in members if x.endswith(".pth"))
                     self.assertEqual(hashlib.sha256(t.extractfile(checkpoint).read()).hexdigest(),members[checkpoint][1])

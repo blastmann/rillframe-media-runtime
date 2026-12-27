@@ -98,9 +98,15 @@ def identity(root, commit, *, tree=None, relative="."):
     return repo, listing
 
 
-def selection(root, commit, *, tree=None, prefix="", removed=None):
+def selection(root, commit, *, tree=None, prefix="", removed=None, checkout_stage=None, checkout_origin=None):
     """Derive only exact tracked retained members; prefix applies to archive paths."""
     repo, listing = identity(root, commit, tree=tree, relative=prefix or ".")
+    need((checkout_stage is None)==(checkout_origin is None),"incomplete special pinned checkout transform identity")
+    checkout_files=None
+    if checkout_stage is not None:
+        checkout_files=policy.pinned_checkout_scope(root,checkout_stage,prefix or ".",checkout_origin,commit,
+                                                   policy.pinned_checkout_entries(listing))
+        need(checkout_files is not None,"unreviewed special checkout transform stage/root")
     selected, excluded, seen = [], [], set()
     total = 0
     for line in listing.split(b"\0"):
@@ -123,7 +129,9 @@ def selection(root, commit, *, tree=None, prefix="", removed=None):
             excluded.append({"path": path, "reason": "unresolved_gitlink"})
             continue
         need(kind == "blob", "unexpected special Git object")
-        record, reason = policy.tracked_record(root, name, mode, oid)
+        if checkout_files is not None and name in checkout_files:
+            record, reason = policy.pinned_checkout_record(root,checkout_files,name,mode,oid)
+        else:record, reason = policy.tracked_record(root, name, mode, oid)
         record["path"] = path
         total += record["bytes"]
         need(total <= policy.MAX_BYTES, "special source byte cap")
