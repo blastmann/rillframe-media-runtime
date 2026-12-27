@@ -6,6 +6,7 @@ untracked file or unknown nested archive becomes selectable merely by being
 present in a source-cache TAR. No Git admin content or remote credentials read.
 """
 from __future__ import annotations
+import ast
 import hashlib
 import json
 import os
@@ -41,7 +42,7 @@ def public_pins(path):
          and data.get("upstream_recipe_commit")=="a205323295fe2ab7b3b7c459c73cd5b025fdce48"
          and len(data.get("ordinary_git",{}))==58 and len(data.get("unresolved_stages",{}))==32
          and len(data.get("recursive_git",{}))==18 and set(data["recursive_git"])<=set(data["unresolved_stages"])
-         and len(data.get("custom_git",{}))==8 and set(data["custom_git"])<=set(data["unresolved_stages"])
+         and len(data.get("custom_git",{}))==9 and set(data["custom_git"])<=set(data["unresolved_stages"])
          and not (set(data["custom_git"])&set(data["recursive_git"]))
          and data.get("public_origin_scope_reviewed") is False and data.get("distribution_rights_reviewed") is False,
          "unexpected ordinary public origin pin set")
@@ -370,11 +371,69 @@ def recursive_witness(root,name,dh,repos,pin,rust=None,*,archive_cwd=None):
             "tracked_selection_complete":not excluded and not missing,"locked_vendor_members_verified":vendor}
 
 
+def shaderc_deps_roots(raw):
+    """Read the exact pinned declaration without executing its Python syntax."""
+    need(type(raw) is bytes and 0<len(raw)<=64*1024,"shaderc DEPS byte bound")
+    try:module=ast.parse(raw.decode("utf-8",errors="strict"))
+    except (SyntaxError,UnicodeError) as exc:raise ValueError("shaderc DEPS syntax") from exc
+    need(sum(1 for _ in ast.walk(module))<=2048,"shaderc DEPS syntax node bound")
+    assignments={}
+    for stmt in module.body:
+        need(isinstance(stmt,ast.Assign) and len(stmt.targets)==1 and isinstance(stmt.targets[0],ast.Name),"shaderc DEPS only fixed assignments")
+        name=stmt.targets[0].id;need(name in ("use_relative_paths","vars","deps") and name not in assignments,"shaderc DEPS assignment set")
+        assignments[name]=stmt.value
+    need(set(assignments)=={"use_relative_paths","vars","deps"} and isinstance(assignments["use_relative_paths"],ast.Constant)
+         and assignments["use_relative_paths"].value is True,"shaderc DEPS relative source declarations")
+    def pairs(node):
+        need(isinstance(node,ast.Dict),"shaderc DEPS literal dictionary")
+        rows={}
+        for key,value in zip(node.keys,node.values):
+            need(isinstance(key,ast.Constant) and type(key.value) is str and key.value not in rows,"shaderc DEPS unique string keys")
+            rows[key.value]=value
+        return rows
+    variables={}
+    for key,value in pairs(assignments["vars"]).items():
+        need(isinstance(value,ast.Constant) and type(value.value) is str and len(value.value)<=2048,"shaderc DEPS literal variable")
+        variables[key]=value.value
+    def expression(node,depth=0):
+        need(depth<=12,"shaderc DEPS expression depth")
+        if isinstance(node,ast.Constant) and type(node.value) is str:result=node.value
+        elif isinstance(node,ast.BinOp) and isinstance(node.op,ast.Add):result=expression(node.left,depth+1)+expression(node.right,depth+1)
+        elif isinstance(node,ast.Call) and isinstance(node.func,ast.Name) and node.func.id=="Var" and len(node.args)==1 and not node.keywords and isinstance(node.args[0],ast.Constant) and type(node.args[0].value) is str:
+            need(node.args[0].value in variables,"shaderc DEPS undefined variable");result=variables[node.args[0].value]
+        else:raise ValueError("shaderc DEPS unsupported expression")
+        need(len(result)<=4096,"shaderc DEPS expression bound");return result
+    result={}
+    for path,value in pairs(assignments["deps"]).items():
+        path_parts(path);need(path.startswith("third_party/"),"shaderc DEPS source root scope")
+        url,sep,revision=expression(value).rpartition("@")
+        need(bool(sep) and re.fullmatch(r"[0-9a-f]{40}",revision) and exact_public_git_url(url,url)==url,"shaderc DEPS exact public checkout")
+        result[path]={"public_origin":url,"recipe_revision":revision,"actual_commit":revision}
+    need(result,"shaderc DEPS empty public source selection")
+    return result
+
+
+def verify_shaderc_deps(root,pin):
+    """Bind source acquisition recipe's exact DEPS and driver Git blobs."""
+    root_pin=next(r for r in pin["git_repositories"] if r["relative_repository"]==".")
+    entries=git_tree(root,root_pin)
+    for path,key in (("DEPS","shaderc_deps_git_blob"),("utils/git-sync-deps","shaderc_driver_git_blob")):
+        mode,kind,oid=entries[path]
+        need(kind=="blob" and oid==pin[key] and mode in ("100644","100755"),"shaderc DEPS/driver pinned Git blob")
+        record,reason=tracked_record(root,path,mode,oid)
+        need(reason is None and record["bytes"]<=128*1024,"shaderc DEPS/driver source bound")
+    actual=shaderc_deps_roots((root/"DEPS").read_bytes())
+    expected={k:v for k,v in pin["root_origins"].items() if k!="."}
+    need(actual==expected and len(actual)==7,"shaderc DEPS exact fixed dependency scope differs")
+
+
 def witness(root,name,dh,repos,pins,rust=None):
     base={"schema":SCHEMA,"stage":name,"download_command_sha256":dh,"source_rights_reviewed":False,
           "complete_corresponding_source_verified":False,"public_origin_scope_reviewed":False}
     custom=pins.get("custom_git",{}).get(name)
-    if custom is not None:return recursive_witness(root,name,dh,repos,custom,rust,archive_cwd=Path.cwd().resolve(strict=True))
+    if custom is not None:
+        if name=="50-shaderc":verify_shaderc_deps(root,custom)
+        return recursive_witness(root,name,dh,repos,custom,rust,archive_cwd=Path.cwd().resolve(strict=True))
     recursive=pins.get("recursive_git",{}).get(name)
     if recursive is not None and not recursive.get("special_non_git_pending"):
         return recursive_witness(root,name,dh,repos,recursive,rust)

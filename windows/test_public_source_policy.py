@@ -84,8 +84,8 @@ class PublicSourceTests(unittest.TestCase):
 
     def test_exact_custom_recipe_pins_and_two_parent_gitlink_overrides(self):
         pins=p.public_pins(Path(__file__).with_name("public-source-origin-pins.json"))["custom_git"]
-        self.assertEqual(set(pins),{"10-mingw","40-libpsl","45-opencl","45-vulkan-loader","50-ffnvcodec","50-openapv","50-svtav1","50-uavs3d"})
-        self.assertEqual(sum(len(pin["git_repositories"]) for pin in pins.values()),13)
+        self.assertEqual(set(pins),{"10-mingw","40-libpsl","45-opencl","45-vulkan-loader","50-ffnvcodec","50-openapv","50-svtav1","50-uavs3d","50-shaderc"})
+        self.assertEqual(sum(len(pin["git_repositories"]) for pin in pins.values()),21)
         self.assertEqual(pins["40-libpsl"]["gitlink_overrides"]["list"]["parent_commit"],"e1b8015c3b2f0f4f8c18659c2480fc1a22c07b20")
         self.assertEqual(pins["40-libpsl"]["root_origins"]["list"]["actual_commit"],"fb7b2f6c14cfb03225337305b59adbc9a0fadc1e")
         self.assertEqual(pins["45-vulkan-loader"]["gitlink_overrides"]["Vulkan-Headers"]["parent_commit"],"b5c8f996196ba4aa6d8f97e52b5d3b6e70f7e4e2")
@@ -137,6 +137,35 @@ class PublicSourceTests(unittest.TestCase):
             self.assertEqual(selected["archive_root_relative"],"headers")
             with self.assertRaisesRegex(ValueError,"archive root differs"):
                 p.recursive_witness(outer,"nested","a"*64,[multi_repos[0]],nested,archive_cwd=outer)
+
+    def test_shaderc_fixed_deps_parser_does_not_execute_expressions(self):
+        raw=b"use_relative_paths = True\nvars = {'org':'https://github.com/example', 'rev':'"+b"a"*40+b"'}\ndeps = {'third_party/dep': Var('org') + '/dep.git@' + Var('rev')}\n"
+        actual=p.shaderc_deps_roots(raw)
+        self.assertEqual(actual,{"third_party/dep":{"public_origin":"https://github.com/example/dep.git","recipe_revision":"a"*40,"actual_commit":"a"*40}})
+        for bad in (raw.replace(b"Var('org')",b"__import__('os').system('not executed')"),
+                    raw.replace(b"'third_party/dep'",b"'../outside'"),raw.replace(b"https://github.com/example",b"https://user@github.com/example"),
+                    raw+b"deps = {}\n",raw.replace(b"Var('rev')",b"Var('unknown')")):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):p.shaderc_deps_roots(bad)
+
+    @unittest.skipUnless(shutil.which("git"),"Git fixture")
+    def test_shaderc_deps_and_acquisition_driver_bound_to_root_git_tree(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t).resolve();(root/"utils").mkdir()
+            def git(*args):return subprocess.check_output(["git","-C",str(root),*args],stderr=subprocess.DEVNULL)
+            git("init","-q");git("config","user.email","fixture@example.invalid");git("config","user.name","Fixture")
+            origins={f"third_party/dep{i}":{"public_origin":f"https://github.com/example/dep{i}.git","recipe_revision":"a"*40,"actual_commit":"a"*40} for i in range(7)}
+            raw=("use_relative_paths = True\nvars = {}\ndeps = "+repr({n:r["public_origin"]+"@"+r["actual_commit"] for n,r in origins.items()})+"\n").encode()
+            (root/"DEPS").write_bytes(raw);(root/"utils"/"git-sync-deps").write_bytes(b"public fixture driver\n")
+            git("add","--all");git("commit","-qm","fixture")
+            head=git("rev-parse","HEAD").decode().strip();tree=git("rev-parse","HEAD^{tree}").decode().strip();listing=git("ls-tree","-r","-z","--full-tree",head)
+            pin={"git_repositories":[{"relative_repository":".","commit":head,"tree":tree,"git_tree_listing_sha256":hashlib.sha256(listing).hexdigest(),"gitlink_count":0}],
+                 "shaderc_deps_git_blob":git("hash-object","DEPS").decode().strip(),"shaderc_driver_git_blob":git("hash-object","utils/git-sync-deps").decode().strip(),
+                 "root_origins":{".":{"public_origin":"https://github.com/example/root.git","recipe_revision":head,"actual_commit":head},**origins}}
+            p.verify_shaderc_deps(root,pin)
+            with self.assertRaisesRegex(ValueError,"exact fixed dependency scope differs"):
+                p.verify_shaderc_deps(root,{**pin,"root_origins":{".":pin["root_origins"]["."]}})
+            (root/"utils"/"git-sync-deps").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError,"blob differs"):p.verify_shaderc_deps(root,pin)
 
     def test_source_witness_excludes_symlink_chain_escape_without_copying_target(self):
         rows=[{"path":"dir/ln","type":"symlink","link_target":".."},

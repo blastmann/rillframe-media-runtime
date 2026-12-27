@@ -225,6 +225,123 @@
         }
       }
     },
+    "50-shaderc": {
+      "archive_root_relative": ".",
+      "download_command_sha256": "83083ab785dd2ad2e0c05317cd5292c21068803e5515d49c880f89b2005b2da7",
+      "git_repositories": [
+        {
+          "commit": "3a6c74a0bd91523d55f9b7a134a5e87a353743c1",
+          "git_tree_listing_sha256": "67b7e78f65a6f5ef7e96f452c3f198093def0de5e7fc9eaf4ba4ae0ae85b8f60",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "a8a185e9a0730141ef62993c08de923c47ee381dc5547e464df276370014cde6",
+          "relative_repository": ".",
+          "tree": "707bb5fcbefd825addc6f85db39b5e6abeddaa13"
+        },
+        {
+          "commit": "dbf88f932096c7f7714356e919f04749eb87c3e9",
+          "git_tree_listing_sha256": "711a36c3bdcc2419a519872ad6f18716c600abcddb251250db3522d6e93263e8",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "ed98204e2123a46babfd1a284c643ba6937d2f88371edccfc30e3e2463e20b24",
+          "relative_repository": "third_party/abseil_cpp",
+          "tree": "613b7c77ee4095f65c6de594cd69cc9bd997ef19"
+        },
+        {
+          "commit": "9c2d5b0294c02eea0868392463b96ab92c438e68",
+          "git_tree_listing_sha256": "4d2ba4bec0389b9f9c6d0de8cb5fc1c6e697605b26ecdd3c88289803be34e6b6",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "af81ada2b6ee03ba576cc1a6e88dea9fce1ed72629c4ce7b6ef7824ce621e200",
+          "relative_repository": "third_party/effcee",
+          "tree": "946e7bd1398acdb301a285d24acbc80058bb6ec8"
+        },
+        {
+          "commit": "09a3ada069909a4d14d9a52567fff79a36237400",
+          "git_tree_listing_sha256": "e8d86b6e75cfbace3641524afafafbed1336fa42cfc52a3a045d33a98f4945dc",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "ac18dd270655c50fd17706e9281fe3c1bdb3a707e8837b0f93ff50c33f730bb2",
+          "relative_repository": "third_party/glslang",
+          "tree": "ec5956ed9670ae0c463268f12d2bd77f3ee0cbb2"
+        },
+        {
+          "commit": "52eb8108c5bdec04579160ae17225d66034bd723",
+          "git_tree_listing_sha256": "9509b139e84b358fd3ee9e1db27ea242e456c39a9fcc4373efaef86dc329cc71",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "fd234fefa6b34aaa8cb368f22bd506177e3349df3facf98ed8b5c2b2dc93416f",
+          "relative_repository": "third_party/googletest",
+          "tree": "ad23b2ceac4a6eef2278c48545b62ffc1f0c134a"
+        },
+        {
+          "commit": "2da0056814cf180480a19f5cf811e7e1c054bf6d",
+          "git_tree_listing_sha256": "b0905106f016bdbb7152c996f5723bd25c40e5108865b0c05a308473e52b0aba",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "779d91fc2a4f3228a0b69e544516bfafaddb11b40f0aa43b3be03e86775901fa",
+          "relative_repository": "third_party/re2",
+          "tree": "8c0c541d04b2d57c3e3455b6f56db53d905d020e"
+        },
+        {
+          "commit": "ce4f29cd5a7b810166292fcf2bb0f7fb9918c60e",
+          "git_tree_listing_sha256": "762b6f5ccb4068fe6af194cd20302481d5dc5b87faa0be6b46df5f7d5fabe23b",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "5caf9df6b00d851e8095bb245a8a0e61d0940b71817ea426e62cf54f9a187354",
+          "relative_repository": "third_party/spirv-headers",
+          "tree": "afb0297ca7ac942422feea2930c6787b7e112ffe"
+        },
+        {
+          "commit": "893d515ff6a15780e0e08702984e839fe3833ddc",
+          "git_tree_listing_sha256": "4e2b5bbdcd52791028d5a985f5c26c20c792f34f4346aa960d9329f840afdbbe",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "95dcbd66e08cc9deabb2df09e095aad43c328bb6dce5d85ef01cc312f0b18501",
+          "relative_repository": "third_party/spirv-tools",
+          "tree": "a9b61983a64a42e0900cdfda9eab4c3664b4f536"
+        }
+      ],
+      "gitlink_overrides": {},
+      "recipe": "scripts.d/47-vulkan/50-shaderc.sh",
+      "recipe_git_blob": "c9c9ecff86301dbb2f790830caa383c424323383",
+      "root_origins": {
+        ".": {
+          "actual_commit": "3a6c74a0bd91523d55f9b7a134a5e87a353743c1",
+          "public_origin": "https://github.com/google/shaderc.git",
+          "recipe_revision": "3a6c74a0bd91523d55f9b7a134a5e87a353743c1"
+        },
+        "third_party/abseil_cpp": {
+          "actual_commit": "dbf88f932096c7f7714356e919f04749eb87c3e9",
+          "public_origin": "https://github.com/abseil/abseil-cpp.git",
+          "recipe_revision": "dbf88f932096c7f7714356e919f04749eb87c3e9"
+        },
+        "third_party/effcee": {
+          "actual_commit": "9c2d5b0294c02eea0868392463b96ab92c438e68",
+          "public_origin": "https://github.com/google/effcee.git",
+          "recipe_revision": "9c2d5b0294c02eea0868392463b96ab92c438e68"
+        },
+        "third_party/glslang": {
+          "actual_commit": "09a3ada069909a4d14d9a52567fff79a36237400",
+          "public_origin": "https://github.com/KhronosGroup/glslang.git",
+          "recipe_revision": "09a3ada069909a4d14d9a52567fff79a36237400"
+        },
+        "third_party/googletest": {
+          "actual_commit": "52eb8108c5bdec04579160ae17225d66034bd723",
+          "public_origin": "https://github.com/google/googletest.git",
+          "recipe_revision": "52eb8108c5bdec04579160ae17225d66034bd723"
+        },
+        "third_party/re2": {
+          "actual_commit": "2da0056814cf180480a19f5cf811e7e1c054bf6d",
+          "public_origin": "https://github.com/google/re2.git",
+          "recipe_revision": "2da0056814cf180480a19f5cf811e7e1c054bf6d"
+        },
+        "third_party/spirv-headers": {
+          "actual_commit": "ce4f29cd5a7b810166292fcf2bb0f7fb9918c60e",
+          "public_origin": "https://github.com/KhronosGroup/SPIRV-Headers.git",
+          "recipe_revision": "ce4f29cd5a7b810166292fcf2bb0f7fb9918c60e"
+        },
+        "third_party/spirv-tools": {
+          "actual_commit": "893d515ff6a15780e0e08702984e839fe3833ddc",
+          "public_origin": "https://github.com/KhronosGroup/SPIRV-Tools.git",
+          "recipe_revision": "893d515ff6a15780e0e08702984e839fe3833ddc"
+        }
+      },
+      "shaderc_deps_git_blob": "2af69007118207968399b02842038ba5cfeb4904",
+      "shaderc_driver_git_blob": "14b069aa446e51fcf9d9b6e6bc96c33b003be8db"
+    },
     "50-svtav1": {
       "archive_root_relative": ".",
       "download_command_sha256": "cace5af3be68c482f50280069cf1614eb275761f67ee91ffe6f1e05721835aa6",
