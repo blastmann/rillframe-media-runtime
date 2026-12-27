@@ -215,6 +215,7 @@ def final_witness(root, stage, dh, repos, pins, snapshot, *, archive_cwd):
         excluded.extend(outer_excluded)
         origins = [{"repository":outer,"public_origin":pin["origin"]},
                    {"repository":pre_repo,"public_origin":pin["gnulib_origin"]}]
+    for row in selected+excluded:policy.path_parts(row["path"])
     verify_retained(root, selected)
     archive_relative="." if stage==AMF else "iconv"
     expected_cwd=root if archive_relative=="." else root/archive_relative
@@ -227,6 +228,7 @@ def final_witness(root, stage, dh, repos, pins, snapshot, *, archive_cwd):
         selected=[{**row,"path":row["path"][len(prefix):]} for row in selected]
         excluded=[{**row,"path":row["path"][len(prefix):]} for row in excluded]
     paths = [r["path"] for r in selected+excluded]
+    for path in paths:policy.path_parts(path)
     need(len(paths) == len(set(paths)), "overlapping special source membership")
     return {"schema":policy.SCHEMA, "stage":stage, "download_command_sha256":dh,
             "source_rights_reviewed":False, "complete_corresponding_source_verified":False,
