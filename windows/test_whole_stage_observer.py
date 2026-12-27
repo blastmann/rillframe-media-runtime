@@ -135,7 +135,10 @@ class ObserverTests(unittest.TestCase):
         # A root copy in an ordinary dependency stage is not either final-scope
         # operation and must not get a false witness or confuse the ordering.
         self.original = self.original.replace("FROM base AS missing-source\n","FROM base AS missing-source\nCOPY --link --from=mingw /opt/mingw/. /\n")
-        self.generated=whole.graph(self.original)[0]; graph,plan,fact=self.prepare(); lines=graph.splitlines()
+        self.generated=whole.graph(self.original)[0]
+        graph_pin=patch.object(p,"ROOT_COPY_GRAPH_SHA256",whole.sha(self.original.encode()))
+        graph_pin.start(); self.addCleanup(graph_pin.stop)
+        graph,plan,fact=self.prepare(); lines=graph.splitlines()
         observed=[line for line in lines if " root-copy-scope " in line]
         self.assertEqual(len(observed),2)
         for i,source in enumerate(("mingw","combine-layer")):
@@ -170,6 +173,21 @@ class ObserverTests(unittest.TestCase):
         (self.receipts/observer.scope_name(1)).write_bytes(whole.canonical(wrong))
         with self.assertRaisesRegex(ValueError,"root copy scope receipt identity"):
             observer.collect_receipts(self.receipts,plan,fact)
+
+    def test_unreviewed_graph_root_copies_never_enable_scope_witnesses(self):
+        known=self.original.replace("FROM base AS other","FROM base AS mingw").replace("--from=other ","--from=mingw ")
+        known=known.replace("FROM base AS combine-layer\n","FROM base AS combine-layer\nCOPY --link --from=mingw /opt/mingw/. /\n")
+        known=known.replace("COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX\n",
+            "COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX\nCOPY --link --from=combine-layer /opt/mingw/. /\n")
+        known+='ENV FF_CONFIGURE="--fixture"\n'
+        with patch.object(p,"ROOT_COPY_GRAPH_SHA256",whole.sha(known.encode())):
+            for original in (known,known.replace("FROM base AS combine-layer\n","FROM base AS combine-layer\nRUN touch /opt/ffbuild/extra.a\n"),
+                             known.replace("FF_CONFIGURE=","FFBUILD_PREFIX=")):
+                plan=p.stage_plan(original,self.recipes,self.sources,self.run)
+                for desc in plan: desc["observed_patch_tree"]=None
+                graph=observer.instrument(original,whole.graph(original)[0],plan,"a"*64)
+                self.assertEqual(graph.count(" root-copy-scope "),2 if original==known else 0)
+                self.assertEqual(len(observer.expected_receipt_names(plan)),len(plan)+(2 if original==known else 0))
 
     def test_scope_observation_checks_only_relevant_ancestors_prefix_and_markers(self):
         source=self.root/"overlay-source"; overlay=source/"opt/mingw"; overlay.mkdir(parents=True)

@@ -2,6 +2,7 @@ import copy
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import fresh_whole_prefix as whole
 import whole_stage_provenance as p
@@ -183,6 +184,9 @@ class ProvenanceTests(unittest.TestCase):
         self.original = self.original.replace("FROM base AS combine-layer\n", "FROM base AS combine-layer\nCOPY --link --from=mingw /opt/mingw/. /\n")
         self.original = self.original.replace("COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX\n",
             "COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX\nCOPY --link --from=combine-layer /opt/mingw/. /\n")
+        self.original += 'ENV \\\n    FF_CONFIGURE="--fixture" \\\n    FF_CFLAGS="" \\\n    FF_CXXFLAGS="" \\\n    FF_LDFLAGS="" \\\n    FF_LDEXEFLAGS="" \\\n    FF_LIBS=""\n'
+        graph_pin=patch.object(p, 'ROOT_COPY_GRAPH_SHA256', whole.sha(self.original.encode()))
+        graph_pin.start(); self.addCleanup(graph_pin.stop)
         self.plan = p.stage_plan(self.original,self.recipes,self.sources,RUN)
         receipts=self.build_receipts(); values=self.material_inputs(); desc=self.plan[0]; module="f"*64
         shape={"source_opt":"directory","source_mingw":"directory","overlay_opt":"directory","overlay_ffbuild":"absent",
@@ -213,6 +217,25 @@ class ProvenanceTests(unittest.TestCase):
                     [scopes[0],dict(scopes[1],prefix_disjoint=True)],[dict(scopes[0],source_stage="other"),scopes[1]]):
             with self.assertRaisesRegex(ValueError,"root copy scope"):
                 p.resolve(self.plan,receipts,*values,root_copy_scopes=bad,module_sha=module)
+
+    def test_root_copy_scope_rejects_unreviewed_mutating_graph(self):
+        known = self.original.replace("FROM base AS other", "FROM base AS mingw").replace("--from=other ", "--from=mingw ")
+        known = known.replace("FROM base AS combine-layer\n", "FROM base AS combine-layer\nCOPY --link --from=mingw /opt/mingw/. /\n")
+        known = known.replace("COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX\n",
+                              "COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX\nCOPY --link --from=combine-layer /opt/mingw/. /\n")
+        known += 'ENV \\\n    FF_CONFIGURE="--fixture" \\\n    FF_CFLAGS="" \\\n    FF_CXXFLAGS="" \\\n    FF_LDFLAGS="" \\\n    FF_LDEXEFLAGS="" \\\n    FF_LIBS=""\n'
+        with patch.object(p, "ROOT_COPY_GRAPH_SHA256", whole.sha(known.encode())):
+            self.assertTrue(p.root_copy_scope_supported(p.stage_plan(known,self.recipes,self.sources,RUN)))
+            for bad in (known.replace("FROM base AS combine-layer\n","FROM base AS combine-layer\nRUN rm -rf /opt/ffbuild\n"),
+                        known + "RUN rm -rf /opt/ffbuild\n",
+                        known.replace("FF_CONFIGURE=","FFBUILD_PREFIX="),
+                        known.replace("FROM base AS combine-layer\n","FROM base AS combine-layer\nENV FFBUILD_DESTPREFIX=/wrong\n")):
+                with self.subTest(graph=whole.sha(bad.encode())):
+                    plan=p.stage_plan(bad,self.recipes,self.sources,RUN)
+                    self.assertEqual(plan[0]["unverified_prefix_copy_operations"],[x[2] for x in p.ROOT_COPY_OPERATIONS])
+                    self.assertFalse(p.root_copy_scope_supported(plan))
+                    with self.assertRaisesRegex(ValueError,"unsupported root copy scope"):
+                        p.validate_root_copy_scopes(plan,[{},{}],"f"*64)
 
     def build_receipts(self):
         first = self.observe(0, {"lib/one.a": b"one", "lib/changed.a": b"before", "lib/deleted.o": b"deleted",
