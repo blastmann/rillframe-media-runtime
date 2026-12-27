@@ -6,6 +6,9 @@ import tempfile
 import unittest
 
 import glib_wrap_policy as wrap
+import consumer_package as package
+import whole_candidate_handoff as handoff
+import public_source_policy as policy
 
 
 def fixture(root, extra=False, duplicate=False, link=False):
@@ -45,6 +48,34 @@ class WrapChecks(unittest.TestCase):
             self.assertEqual(len(combined["selected"]),5)
             with self.assertRaises(ValueError):
                 wrap.combine(combined,proof)
+
+    def test_consumer_source_cache_binds_members_but_never_raw_nested_archive(self):
+        with tempfile.TemporaryDirectory() as d:
+            top=Path(d);root=top/"acq";root.mkdir();pin=fixture(root);proof=wrap.verify(root,pin)
+            digest=hashlib.sha256((root/wrap.WRAP).read_bytes()).hexdigest()
+            record,reason=policy.generated_record(root,wrap.WRAP,digest)
+            self.assertIsNone(reason)
+            base={"schema":policy.SCHEMA,"stage":wrap.STAGE,"status":"PINNED_PUBLIC_GIT_TRACKED_SELECTION",
+                  "complete_corresponding_source_verified":False,"source_rights_reviewed":False,
+                  "tracked_selection_complete":True,"selected":[record],"excluded":[]}
+            witness=wrap.combine(base,proof)
+            source=top/"raw-acquisition.tar.xz"
+            with tarfile.open(source,"w:xz") as t:
+                for path in sorted(root.rglob("*")):
+                    if path.is_file():t.add(path,arcname=path.relative_to(root).as_posix(),recursive=False)
+            dest=top/"source.tar.xz"
+            result=package.source_without_git(source,handoff.file_identity(source),dest,witness)
+            self.assertEqual(result["unknown_payload_member_count"],0)
+            with tarfile.open(dest,"r:xz") as t:
+                self.assertEqual(set(t.getnames()),{wrap.WRAP}|{wrap.PREFIX+"/"+x for x in wrap.FILES})
+                self.assertNotIn(wrap.CACHE,t.getnames())
+            (root/wrap.PREFIX/"libintl.c").write_bytes(b"tamper")
+            second=top/"changed.tar.xz"
+            with tarfile.open(second,"w:xz") as t:
+                for path in sorted(root.rglob("*")):
+                    if path.is_file():t.add(path,arcname=path.relative_to(root).as_posix(),recursive=False)
+            with self.assertRaises(ValueError):
+                package.source_without_git(second,handoff.file_identity(second),top/"changed-clean.tar.xz",witness)
 
     def test_bad_archive_membership(self):
         for kwargs in ({"extra":True},{"duplicate":True},{"link":True}):

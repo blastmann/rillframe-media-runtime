@@ -544,7 +544,7 @@ def acquisition_script(raw, *, track_public_sources=False):
         s=replace_once(s,'\t\teval "set -e; \\$STG"',
             '\t\tSTG="\\$(python3 -B /special_source_policy.py instrument "\\$DLNAME" "\\$DLHASH" "\\$STG")"\n\t\teval "set -e; \\$STG"')
         s=replace_once(s,'-v "${RILLFRAME_OBSERVER}":/rillframe-fresh.py:ro ',
-            '-v "${RILLFRAME_OBSERVER}":/rillframe-fresh.py:ro -v "${RILLFRAME_PUBLIC_SOURCE_OBSERVER}":/public_source_policy.py:ro -v "${RILLFRAME_PUBLIC_SOURCE_PINS}":/public-source-origin-pins.json:ro -v "${RILLFRAME_SPECIAL_SOURCE_OBSERVER}":/special_source_policy.py:ro ')
+            '-v "${RILLFRAME_OBSERVER}":/rillframe-fresh.py:ro -v "${RILLFRAME_PUBLIC_SOURCE_OBSERVER}":/public_source_policy.py:ro -v "${RILLFRAME_PUBLIC_SOURCE_PINS}":/public-source-origin-pins.json:ro -v "${RILLFRAME_SPECIAL_SOURCE_OBSERVER}":/special_source_policy.py:ro -v "${RILLFRAME_GLIB_WRAP_OBSERVER}":/glib_wrap_policy.py:ro ')
     return s
 
 
@@ -582,6 +582,10 @@ def source_observation(root,name,dh, *, public_policy=False):
         if name in special.SPECIAL:
             selected=special.final_witness(root,name,dh,repos,pins,
                 special.read_snapshot(Path("/dldir")/special.snapshot_name(name,dh)))
+        elif name=="10-glib":
+            import glib_wrap_policy as wrap
+            selected=wrap.combine(policy.recursive_witness(root,name,dh,repos,pins["recursive_git"][name],rust=rust),
+                wrap.verify(root,pins["explicit_origin_candidates"][name]))
         else:
             selected=policy.witness(root,name,dh,repos,pins,rust=rust)
         write(Path("/dldir")/f"rillframe-public-source-{name}_{dh}.json",selected)
@@ -732,7 +736,7 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
         base_raw=read(base_evidence/"base-prefix.json");base_inventory=json.loads(base_raw)
         acq_env={**gen_env,"RILLFRAME_STAGE_NAMES":str(names),"RILLFRAME_OBSERVER":str(here)}
         if stage_consumer:
-            for public_file in ("windows/public_source_policy.py","windows/public-source-origin-pins.json","windows/special_source_policy.py"):
+            for public_file in ("windows/public_source_policy.py","windows/public-source-origin-pins.json","windows/special_source_policy.py","windows/glib_wrap_policy.py"):
                 need(read(work/public_file)==cmd(["git","-C",str(work),"show","HEAD:"+public_file],capture=True),"public source policy checkout drift")
             import public_source_policy as policy
             origin_pins=policy.public_pins(work/"windows/public-source-origin-pins.json")
@@ -742,7 +746,8 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
                 need(cache_names[name]==pin["download_command_sha256"] and recipe_records[pin["recipe"]]["git_blob"]==pin["recipe_git_blob"],"public ordinary/recursive recipe source pin drift")
             acq_env.update(RILLFRAME_PUBLIC_SOURCE_OBSERVER=str(work/"windows/public_source_policy.py"),
                            RILLFRAME_PUBLIC_SOURCE_PINS=str(work/"windows/public-source-origin-pins.json"),
-                           RILLFRAME_SPECIAL_SOURCE_OBSERVER=str(work/"windows/special_source_policy.py"))
+                           RILLFRAME_SPECIAL_SOURCE_OBSERVER=str(work/"windows/special_source_policy.py"),
+                           RILLFRAME_GLIB_WRAP_OBSERVER=str(work/"windows/glib_wrap_policy.py"))
         cmd(["bash","download.sh"],cwd=up,env=acq_env,timeout=7200)
         cache_root=up/".cache/downloads";sources=[];total=0;public_witnesses={}
         for name,dh in caches:
