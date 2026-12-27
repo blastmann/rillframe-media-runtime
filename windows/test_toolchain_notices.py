@@ -17,7 +17,7 @@ class ToolchainNoticeTest(unittest.TestCase):
     def test_pinned_public_license_texts(self):
         rows=t.notice_rows(Path(__file__).parent/"toolchain-notices")
         self.assertEqual(set(rows),set(t.PINS))
-        self.assertEqual(len(rows),6)
+        self.assertEqual(len(rows),7)
         self.assertEqual(rows["gcc/COPYING.RUNTIME"]["git_blob"],"e1b3c69c179dfaff5744ea4bf853e6b0d90c9ef9")
 
     def test_exact_same_image_version_target_and_material(self):

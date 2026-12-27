@@ -24,6 +24,8 @@ import opus_model_policy as opus_policy
 import lame_svn_policy as lame_policy
 import opus_default_off as opus_profile
 import toolchain_notices as tc
+import public_source_notices as notice_policy
+import relink_smoke as relink
 
 MANDATORY={"runtime/libmpv-2.dll","runtime/LICENSE.LGPL","runtime/build-details.md",
            "sources/mpv.tar.gz","sources/ffmpeg.tar.gz","build/recipe.txt",
@@ -87,7 +89,7 @@ def write_zip(dest, entries, extra):
     return h.file_identity(dest),expected
 
 
-def stage_runtime_zip(root, runtime, run, companion_sha, output, toolchain_entries=None):
+def stage_runtime_zip(root, runtime, run, companion_sha, output, toolchain_entries=None, public_notice_entries=None):
     rows=runtime["members"]
     h.need(h.file_identity(root/"out/build/config.h")==rows["out/build/config.h"],"staged FFmpeg config identity")
     check_runtime_config(whole.read(root/"out/build/config.h"))
@@ -99,6 +101,10 @@ def stage_runtime_zip(root, runtime, run, companion_sha, output, toolchain_entri
         h.need(set(toolchain_entries)=={"licenses/toolchain/"+n for n in (*tc.PINS,"same-image.json")} and not set(entries)&set(toolchain_entries),
                "toolchain notice entry coverage")
         entries.update(toolchain_entries)
+    if public_notice_entries is not None:
+        h.need("licenses/third-party/index.json" in public_notice_entries and all(n.startswith("licenses/third-party/") for n in public_notice_entries)
+               and not set(entries)&set(public_notice_entries),"public source notice entry coverage")
+        entries.update(public_notice_entries)
     manifest=whole.canonical({"schema":"windows-consumer-package-candidate-v1",**run,**h.NEGATIVE,
              "runtime_binary_sha256":runtime["runtime_binary_sha256"],"source_companion_index_sha256":companion_sha,
              "status":"LOCAL_CONSUMER_LAYOUT_ONLY","original_runtime_stage_sha256":h.file_identity(root/h.RUNTIME_RECEIPT)["sha256"]})
@@ -149,7 +155,7 @@ def safe_source_link(row, rows):
             h.need(item is not None or name in implicit_dirs,"unresolved source archive link")
 
 
-def source_without_git(source,row,dest,witness):
+def source_without_git(source,row,dest,witness, notice_capture=None):
     """Emit only exact acquisition-authenticated tracked source members."""
     verified_svn=lame_policy.valid_svn_witness(witness)
     h.need((verified_svn or (witness.get("schema")==public_policy.SCHEMA and witness.get("status")=="PINNED_PUBLIC_GIT_TRACKED_SELECTION"))
@@ -166,11 +172,16 @@ def source_without_git(source,row,dest,witness):
     with lzma.open(dest,"xb",preset=1) as filtered:
         def check_source_content(name,head):
             h.need(not public_policy.archive_name(name,head) or opus_policy.checkpoint_allowed(witness,name,expected[name]),"unreviewed nested archive payload")
-        old=archive.checked_manifest(source,row["sha256"],filtered_tar=filtered,allowed_paths=allowed,validate_content=check_source_content)
+        notices,roots=notice_policy.selected_notices(witness) if notice_capture is not None else ({},{})
+        captured={}
+        old=archive.checked_manifest(source,row["sha256"],filtered_tar=filtered,allowed_paths=allowed,validate_content=check_source_content,
+                                     capture_paths=set(notices) if notice_capture is not None else None,captured=captured if notice_capture is not None else None)
     observed={r["path"]:r for r in old["members"]}
     h.need(all(observed.get(name)==value for name,value in expected.items()),"tracked source acquisition bytes/mode differ from cache")
-    for record in witness.get("verified_unused_models",[]):
-        h.need(observed.get(record["path"])==record,"unused Opus model acquisition bytes differ from cache")
+    for record in witness.get("verified_unused_models",[])+witness.get("verified_regenerated_omissions",[]):
+        h.need(observed.get(record["path"])==record,"omitted verified acquisition bytes differ from cache")
+    if notice_capture is not None:
+        notice_capture.update(source_roots=roots,files={name:(notice_policy.notice_bytes(captured[name],record),record) for name,record in notices.items()})
     actual=h.file_identity(dest);new=archive.checked_manifest(dest,actual["sha256"])
     wanted=[r for r in old["members"] if r["path"] in allowed]
     h.need(wanted and new["members"]==wanted and new["git_admin_member_count"]==0,"filtered source member equivalence differs")
@@ -211,7 +222,7 @@ def direct_source_tar(root, rows, name, dest, run):
         plan=profile.material_plan(lock_raw)
         vendor=next(p for p in plan["partitions"] if p["name"]==profile.VENDOR_PARTITION)
         known_archives={"sources/"+r["name"]+"-"+r["version"]+".crate":r["sha256"] for r in vendor["crates"]}
-    producer_files={"sources/producer/windows/toolchain_notices.py","sources/producer/build.sh","sources/producer/windows/ffmpeg-vulkan-portability-subset.patch",
+    producer_files={"sources/producer/windows/relink_smoke.py","sources/producer/windows/relink_smoke.c","sources/producer/windows/public_source_notices.py","sources/producer/windows/toolchain_notices.py","sources/producer/build.sh","sources/producer/windows/ffmpeg-vulkan-portability-subset.patch",
                     "sources/producer/windows/fresh_whole_prefix.py","sources/producer/windows/direct_media_offline_adapter.py",
                     "sources/producer/windows/public_source_policy.py","sources/producer/windows/public-source-origin-pins.json",
                     "sources/producer/windows/special_source_policy.py","sources/producer/windows/glib_wrap_policy.py",
@@ -220,6 +231,16 @@ def direct_source_tar(root, rows, name, dest, run):
                     "sources/producer/windows/consumer_package.py","sources/producer/windows/source_archive_member_manifest.py",
                     "sources/producer/windows/link_evidence.py","sources/producer/windows/archive_evidence.py",
                     "sources/producer/windows/candidate_manifest.py","sources/producer/windows/link_material_preservation.py"}
+    # Exact executable producer/rebuild module closure; no unrelated scratch,
+    # raw maps, credentials or private application files.
+    producer_files.update({"sources/producer/.github/workflows/windows-whole-fresh-prefix.yml",
+        *{"sources/producer/windows/"+name for name in (
+        "whole_direct_runtime.py","whole_candidate_handoff.py","whole_stage_observer.py","whole_stage_provenance.py",
+        "whole_source_notice_index.py","whole_export_monitor.py","direct_media_retained_driver.py","direct_media_retained_handoff.py",
+        "direct_media_material_review.py","direct_media_profile.py","fresh_ffbuild_source_stage.py","fresh_ffbuild_component_host.py",
+        "fresh_ffbuild_source_consumer.py","zlib_proof_boundary.py","fresh_ffbuild_iconv_guest.py","fresh_ffbuild_iconv_bootstrap.py",
+        "fresh_ffbuild_iconv_recipe.py","fresh_ffbuild_iconv_diagnostics.py","fresh_libiconv_index.py","archive_compare.py",
+        "staged_source_manifest.py","reviewed_candidate_scope.py")}})
     selected=[];selected_paths=set()
     for e in doc["entries"]:
         if e["kind"]!="file" or not (e["path"].startswith("sources/") or (partition==profile.VENDOR_PARTITION and e["path"]=="recipes/Cargo.lock")):continue
@@ -255,8 +276,35 @@ def direct_source_tar(root, rows, name, dest, run):
 def stage_source_companion(root, graph, direct, runtime, output, run):
     """Explicit known public-acquisition roles only; never raw map/scratch/prefix."""
     stage=h.Stage(output)
-    selected={};unresolved=[]
+    selected={};unresolved=[];notice_index={};notice_bytes_total=0
     source_rows=graph["members"]
+    if relink.GME_PROOF in source_rows:
+        role=relink.GME_PROOF;row=source_rows[role];path=root/"graph"/role
+        h.need(h.file_identity(path)==row and source_rows["recipe/"+relink.GME_RECIPE]["sha256"]==relink.GME_EFFECTIVE_RECIPE_SHA,
+               "GME exact profile stage/recipe identity")
+        proof=h.read_json(path);inventories=[]
+        for name in ("prefix-before.json","prefix-after.json"):
+            role="prefix-inventory/"+name;inp=root/"graph"/role
+            h.need(h.file_identity(inp)==source_rows[role],"GME prefix inventory stage identity")
+            inventories.append(h.read_json(inp))
+        h.need(all(proof.get(k)==v for k,v in run.items()) and relink.gme_proof(proof["archive_members"].encode("ascii"),*inventories)==proof["verified"],
+               "GME retained profile differs")
+        stage.add("rebuild/gme-lgpl-profile.json",path,row["sha256"],row["bytes"])
+    if relink.PROOF in source_rows:
+        role=relink.PROOF;row=source_rows[role]
+        proof_path=root/"graph"/role
+        h.need(h.file_identity(proof_path)==row,"replacement smoke stage identity")
+        proof=h.read_json(proof_path)
+        h.need(all(proof.get(k)==v for k,v in run.items()),"replacement smoke same-run identity")
+        relink.verify_receipt({k:v for k,v in proof.items() if k not in run},runtime)
+        stage.add("rebuild/relink-smoke.json",proof_path,row["sha256"],row["bytes"])
+        material=h.read_json(root/"runtime/out/build/link-material-preservation.json")
+        libraries=relink.selected_lgpl_archives(material,runtime["members"])
+        for name,library in sorted(libraries.items()):
+            stage.add("rebuild/uncombined/"+name,root/"runtime"/library["role"],library["sha256"],library["bytes"])
+        h.bytes_member(stage,"rebuild/uncombined/index.json",whole.canonical({"schema":"windows-observed-uncombined-library-archives-v1",**run,
+            "libraries":{name:{k:v for k,v in library.items() if k!="role"} for name,library in sorted(libraries.items())},
+            "complete_relink_rights_reviewed":False}))
     if tc.PROBE in source_rows:
         for role in (*[tc.ROOT+n for n in tc.PINS],tc.PROBE):
             row=source_rows[role]
@@ -274,7 +322,15 @@ def stage_source_companion(root, graph, direct, runtime, output, run):
                 unresolved.append({"source":name,"reason":"explicit_public_source_policy_missing"});continue
             if witness.get("generated_autotools_output_terms_reviewed") is False:
                 h.need(lame_policy.valid_svn_witness(witness),"unexpected generated SVN source terms witness")
-                unresolved.append({"source":name,"reason":"generated_lame_autotools_source_terms_unreviewed"})
+                # Exact regenerated Autotools files are rebuildable from the
+                # pinned pristine SVN tree by the original autoreconf -i recipe.
+                regenerated={r["path"]:(r["actual_bytes"],r["actual_sha256"]) for r in witness["generated_autotools_members"]}
+                removed=[r for r in witness["selected"] if r["path"] in regenerated]
+                h.need(len(removed)==len(regenerated) and all((r["bytes"],r["content_sha256"])==regenerated[r["path"]] for r in removed),
+                       "LAME regenerated output disposition differs")
+                witness={**witness,"selected":[r for r in witness["selected"] if r["path"] not in regenerated],
+                         "excluded":witness["excluded"]+[{"path":r["path"],"reason":"verified_recipe_regenerates_autotools"} for r in removed],
+                         "verified_regenerated_omissions":removed}
             if witness.get("public_model_checkpoint_terms_reviewed") is False:
                 h.need(witness.get("stage")==opus_policy.STAGE and witness.get("model_source_sha256")==opus_policy.MODEL_ARCHIVE_SHA,
                        "unexpected model terms witness")
@@ -299,8 +355,22 @@ def stage_source_companion(root, graph, direct, runtime, output, run):
             if not witness.get("tracked_selection_complete") and witness.get("excluded"):
                 unresolved.append({"source":name,"reason":"tracked_nested_or_sensitive_members_unreviewed"})
             dest=stage.root/name;dest.parent.mkdir(parents=True,exist_ok=True)
-            record=source_without_git(root/"graph"/name,row,dest,witness)
+            captured={}
+            record=source_without_git(root/"graph"/name,row,dest,witness,captured)
+            notices=[]
+            for i,(path,(raw,info)) in enumerate(sorted(captured["files"].items()),1):
+                notice_bytes_total+=len(raw);h.need(notice_bytes_total<=notice_policy.MAX_TOTAL,"aggregate public notices byte cap")
+                target=f"licenses/third-party/{witness['stage']}/{i:04d}-{PurePosixPath(path).name}"
+                h.bytes_member(stage,target,raw)
+                notices.append({"path":target,"source_path":path,"source":info["source"],"source_root":info["root"],
+                                "relative_path":info["relative_path"],"sha256":whole.sha(raw),"bytes":len(raw)})
+            notice_index[witness["stage"]]={"source_roots":captured["source_roots"],"notices":notices}
+            if witness.get("verified_regenerated_omissions"):
+                record["regenerated_autotools_omission"]={"recipe":"autoreconf -i","svn_origin":witness["public_origin"],
+                    "svn_revision":witness["svn_revision"],"members":witness["verified_regenerated_omissions"]}
             record["acquisition_tracked_witness_sha256"]=witness_row["sha256"]
+            record["omission_dispositions"]=[{"reason":r["reason"],"identity_sha256":whole.sha(whole.canonical(r))}
+                                               for r in sorted(witness.get("excluded",[]),key=lambda x:x["path"])]
             if witness.get("verified_unused_models"):
                 record["unused_model_profile"]={"model_source_url":witness["model_source_url"],
                     "model_source_sha256":witness["model_source_sha256"],"model_source_bytes":witness["model_source_bytes"],
@@ -339,6 +409,11 @@ def stage_source_companion(root, graph, direct, runtime, output, run):
     for name,row in sorted(runtime["members"].items()):
         if name.startswith("out/licenses/") or name in {"out/build/build.sh","out/build/config.h","out/build/mpv-build.patch","out/build/ffmpeg-vulkan-portability-subset.patch","out/build/build-offline.sh","out/build/forward-offline.patch","out/build/subrandr-offline.patch","out/runtime/LICENSE.LGPL"}:
             stage.add("producer/"+name[4:],root/"runtime"/name,row["sha256"],row["bytes"])
+    h.bytes_member(stage,"licenses/third-party/index.json",whole.canonical({"schema":"windows-public-source-notice-bundle-v1",**run,"stages":notice_index,
+                    "complete_notices_verified":False,"source_rights_reviewed":False}))
+    if "rebuild/relink-smoke.json" in stage.rows:
+        rebuild=Path(__file__).with_name("REBUILD-WINDOWS-CONSUMER.md").read_bytes()
+        h.bytes_member(stage,"rebuild/README.md",rebuild)
     h.bytes_member(stage,"README.txt",b"""Windows media runtime source companion candidate
 
 Extract all numbered source ZIP parts into one directory (no runtime installation).
@@ -416,9 +491,10 @@ def stage_consumer_candidate(root,result,output,scratch,env):
                        for role in (*[tc.ROOT+n for n in tc.PINS],tc.PROBE)}
     h.ordinary(output.parent,True);output.mkdir();h.ordinary(output,True)
     stage,receipt=stage_source_companion(root,stage_receipts["graph"],stage_receipts["direct"],stage_receipts["runtime"],scratch,run)
+    public_notice_entries={n:(stage.root/n,row) for n,row in stage.rows.items() if n.startswith("licenses/third-party/")}
     source=stage_source_zip_parts(stage,receipt,output,run["candidate_version"])
     runtime=stage_runtime_zip(root/"runtime",stage_receipts["runtime"],run,source["index_sha256"],
-                              output/f"rillframe-media-windows-x64-{run['candidate_version']}.zip",toolchain_entries)
+                              output/f"rillframe-media-windows-x64-{run['candidate_version']}.zip",toolchain_entries,public_notice_entries)
     manifest={"schema":"windows-consumer-candidate-package-set-v1",**run,**h.NEGATIVE,"status":"LOCAL_CONSUMER_LAYOUT_AND_FILTERED_SOURCE_ONLY",
               "runtime":runtime,"source":source,"bytes_uploaded":False,"base_toolchain_full_source_verified":False,"public_source_policy_complete":False}
     whole.write(output/"package-set.json",manifest)
@@ -475,8 +551,18 @@ def verify_package_set(output, env):
 
 
 if __name__=="__main__":
-    if sys.argv[1:]!=["verify-local-package-set"]:raise SystemExit("unsupported candidate package operation")
-    _,temp=whole.hosted(os.environ)
-    output=temp/f"rillframe-windows-consumer-{os.environ['RILLFRAME_CANDIDATE_VERSION']}-{os.environ['GITHUB_SHA']}"
-    verify_package_set(output,os.environ)
-    print("Verified local candidate package assets; public upload is disabled")
+    args=sys.argv[1:];work,temp=whole.hosted(os.environ)
+    if args==["verify-reviewed-scope-request"]:
+        import reviewed_candidate_scope as review
+        review.load_review(work,os.environ)
+        print("Reviewed candidate scope request identity verified; no egress yet")
+    elif args in (["verify-local-package-set"],["verify-reviewed-public-package-set"]):
+        output=temp/f"rillframe-windows-consumer-{os.environ['RILLFRAME_CANDIDATE_VERSION']}-{os.environ['GITHUB_SHA']}"
+        package=verify_package_set(output,os.environ)
+        if args==["verify-reviewed-public-package-set"]:
+            import reviewed_candidate_scope as review
+            scope=review.load_review(work,os.environ)
+            review.verify_public_package(output,os.environ,scope,package)
+            print("Verified exact ordinary candidate assets against reviewed public scope; no formal release claim")
+        else:print("Verified local candidate package assets; no egress performed")
+    else:raise SystemExit("unsupported candidate package operation")

@@ -19,9 +19,14 @@ on:
         type: boolean
         default: false
       upload_reviewed_candidate_package:
-        description: Disabled pending full public source-policy review; must remain false
+        description: Upload only reviewed ordinary runtime/source candidate assets (requires reviewed scope SHA)
         type: boolean
         default: false
+      reviewed_scope_sha256:
+        description: SHA256 of independently reviewed checked-in public candidate scope (required when upload is requested)
+        type: string
+        required: false
+        default: ""
       candidate_version:
         description: New candidate version (MAJOR.MINOR.PATCH)
         type: string
@@ -60,9 +65,16 @@ jobs:
           python3 -B windows/test_lame_svn_policy.py
           python3 -B windows/test_opus_default_off.py
           python3 -B windows/test_toolchain_notices.py
-      - name: Block package egress until full public source policy is reviewed
+          python3 -B windows/test_public_source_notices.py
+          python3 -B windows/test_relink_smoke.py
+          python3 -B windows/test_reviewed_candidate_scope.py
+      - name: Verify reviewed public candidate scope request before expensive build
         if: inputs.upload_reviewed_candidate_package == true
-        run: exit 1
+        env:
+          RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+          RILLFRAME_FRESH_WHOLE_PREFIX: "true"
+          RILLFRAME_REVIEWED_SCOPE_SHA256: ${{ inputs.reviewed_scope_sha256 }}
+        run: python3 -B windows/consumer_package.py verify-reviewed-scope-request
       - name: Require compatible whole observation mode
         if: (inputs.enable_stage_ownership_observation == true && inputs.enable_direct_offline_local_review == false) || (inputs.stage_consumer_package == true && (inputs.enable_stage_ownership_observation == false || inputs.enable_direct_offline_local_review == false)) || (inputs.upload_reviewed_candidate_package == true && inputs.stage_consumer_package == false)
         run: exit 1
@@ -94,7 +106,27 @@ jobs:
           RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
           RILLFRAME_FRESH_WHOLE_PREFIX: "true"
         run: python3 -B windows/fresh_whole_prefix.py run-direct-offline-observed-package
+      - name: Verify reviewed same-run public ordinary package set
+        if: inputs.upload_reviewed_candidate_package == true
+        env:
+          RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+          RILLFRAME_FRESH_WHOLE_PREFIX: "true"
+          RILLFRAME_REVIEWED_SCOPE_SHA256: ${{ inputs.reviewed_scope_sha256 }}
+        run: python3 -B windows/consumer_package.py verify-reviewed-public-package-set
+      - name: Upload only verified ordinary runtime and numbered source ZIPs
+        if: inputs.upload_reviewed_candidate_package == true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-reviewed-consumer-candidate-${{ inputs.candidate_version }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/rillframe-windows-consumer-${{ inputs.candidate_version }}-${{ github.sha }}/rillframe-media-windows-x64-${{ inputs.candidate_version }}.zip
+            ${{ runner.temp }}/rillframe-windows-consumer-${{ inputs.candidate_version }}-${{ github.sha }}/rillframe-media-windows-x64-${{ inputs.candidate_version }}-source-*.zip
+            ${{ runner.temp }}/rillframe-windows-consumer-${{ inputs.candidate_version }}-${{ github.sha }}/package-set.json
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: false
       - name: Upload only bounded candidate quarantine metadata
+        if: inputs.upload_reviewed_candidate_package == false
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows-whole-fresh-prefix-review-${{ inputs.candidate_version }}-${{ github.sha }}

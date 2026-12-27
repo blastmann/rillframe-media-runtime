@@ -544,7 +544,7 @@ def bind_direct_input(root, direct_receipt, runtime, run, expected):
 
 def graph_stage(root, up, sources, recipes, base_path, work, original,
                 generated_sha, acquisition_sha, prefix_shas, env, image, expected, runtime_roots,
-                upstream_recipe_archive, upstream_tree, producer_recipe_archive, producer_tree, *, direct_runtime_receipt=None, stage_observation=None, public_source_witnesses=None, opus_profile_proof=None, toolchain_probe=None):
+                upstream_recipe_archive, upstream_tree, producer_recipe_archive, producer_tree, *, direct_runtime_receipt=None, stage_observation=None, public_source_witnesses=None, opus_profile_proof=None, toolchain_probe=None, gme_profile=None):
     """Run on the host before source-cache scratch disappears; verify both parts."""
     run = same_run(env, image)
     runtime_root = root / "runtime"
@@ -601,6 +601,13 @@ def graph_stage(root, up, sources, recipes, base_path, work, original,
         import opus_default_off as opus_profile
         need(public_source_witnesses is not None,"Opus profile requires source policy")
         bytes_member(stage,opus_profile.PROOF,whole.canonical(opus_profile_proof))
+    if direct_runtime_receipt is not None and direct_runtime_receipt.get("relink_smoke") is not None:
+        import relink_smoke as relink
+        relink.verify_receipt(direct_runtime_receipt["relink_smoke"],runtime)
+        bytes_member(stage,relink.PROOF,whole.canonical({**run,**direct_runtime_receipt["relink_smoke"]}))
+    if gme_profile is not None:
+        import relink_smoke as relink
+        bytes_member(stage,relink.GME_PROOF,whole.canonical({**run,**gme_profile}))
     if toolchain_probe is not None:
         import toolchain_notices as tc
         # Public text from the reviewed producer checkout; only a bounded
