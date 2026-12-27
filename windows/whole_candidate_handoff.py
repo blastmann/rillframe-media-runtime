@@ -544,7 +544,7 @@ def bind_direct_input(root, direct_receipt, runtime, run, expected):
 
 def graph_stage(root, up, sources, recipes, base_path, work, original,
                 generated_sha, acquisition_sha, prefix_shas, env, image, expected, runtime_roots,
-                upstream_recipe_archive, upstream_tree, producer_recipe_archive, producer_tree, *, direct_runtime_receipt=None, stage_observation=None, public_source_witnesses=None):
+                upstream_recipe_archive, upstream_tree, producer_recipe_archive, producer_tree, *, direct_runtime_receipt=None, stage_observation=None, public_source_witnesses=None, opus_profile_proof=None):
     """Run on the host before source-cache scratch disappears; verify both parts."""
     run = same_run(env, image)
     runtime_root = root / "runtime"
@@ -597,6 +597,10 @@ def graph_stage(root, up, sources, recipes, base_path, work, original,
             expected_name="rillframe-public-source-"+source.removesuffix(".tar.xz")+".json"
             need(set(record)=={"path","sha256","bytes"} and record["path"]==expected_name,"public source witness name")
             stage.add("source-policy/"+source+".json",up/".cache/downloads"/expected_name,record["sha256"],record["bytes"])
+    if opus_profile_proof is not None:
+        import opus_default_off as opus_profile
+        need(public_source_witnesses is not None,"Opus profile requires source policy")
+        bytes_member(stage,opus_profile.PROOF,whole.canonical(opus_profile_proof))
     for name, row in sorted(recipes.items()):
         need(whole.STAGE.fullmatch(name) is not None, "unknown effective stage recipe")
         stage.add("recipe/" + name, up.joinpath(*relative(name).parts), row.get("effective_sha256", row["sha256"]))

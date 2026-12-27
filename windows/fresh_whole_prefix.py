@@ -731,6 +731,13 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
         need(sha(effective)==LCMS2_LGPL_RECIPE_SHA,"reviewed LGPL lcms2 recipe identity")
         (up/LCMS2_RECIPE).write_bytes(effective)
         recipe_records[LCMS2_RECIPE]["effective_sha256"]=sha(effective)
+        if stage_consumer:
+            import opus_default_off as opus_profile
+            import opus_model_policy as opus
+            effective=opus_profile.effective_recipe(read(up/opus.RECIPE))
+            need(sha(effective)==opus_profile.EFFECTIVE_RECIPE_SHA,"reviewed default-off Opus recipe identity")
+            (up/opus.RECIPE).write_bytes(effective)
+            recipe_records[opus.RECIPE]["effective_sha256"]=sha(effective)
         (up/"Dockerfile").write_bytes(generated.encode())
         names=top/"selected-stages.txt";names.write_text("".join(n+"\n" for n,_ in caches),encoding="ascii")
         acquisition=acquisition_script(read(up/"download.sh"),track_public_sources=stage_consumer);(up/"download.sh").write_bytes(acquisition.encode())
@@ -744,7 +751,7 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
         base_raw=read(base_evidence/"base-prefix.json");base_inventory=json.loads(base_raw)
         acq_env={**gen_env,"RILLFRAME_STAGE_NAMES":str(names),"RILLFRAME_OBSERVER":str(here)}
         if stage_consumer:
-            for public_file in ("windows/public_source_policy.py","windows/public-source-origin-pins.json","windows/special_source_policy.py","windows/glib_wrap_policy.py","windows/opus_model_policy.py","windows/lame_svn_policy.py","windows/lame-svn-source-pins.json"):
+            for public_file in ("windows/public_source_policy.py","windows/public-source-origin-pins.json","windows/special_source_policy.py","windows/glib_wrap_policy.py","windows/opus_model_policy.py","windows/opus_default_off.py","windows/lame_svn_policy.py","windows/lame-svn-source-pins.json"):
                 need(read(work/public_file)==cmd(["git","-C",str(work),"show","HEAD:"+public_file],capture=True),"public source policy checkout drift")
             import public_source_policy as policy
             origin_pins=policy.public_pins(work/"windows/public-source-origin-pins.json")
@@ -754,7 +761,7 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
                 need(cache_names[name]==pin["download_command_sha256"] and recipe_records[pin["recipe"]]["git_blob"]==pin["recipe_git_blob"],"public ordinary/recursive/custom recipe source pin drift")
             import opus_model_policy as opus
             need(cache_names[opus.STAGE]==opus.DOWNLOAD_SHA and recipe_records[opus.RECIPE]["git_blob"]==opus.RECIPE_BLOB
-                 and "effective_sha256" not in recipe_records[opus.RECIPE],"Opus pinned regeneration recipe drift")
+                 and recipe_records[opus.RECIPE].get("effective_sha256")==opus_profile.EFFECTIVE_RECIPE_SHA,"Opus pinned regeneration/default-off recipe drift")
             import lame_svn_policy as lame
             need(cache_names[lame.STAGE]==lame.DOWNLOAD_SHA and recipe_records[lame.RECIPE]["git_blob"]==lame.RECIPE_BLOB
                  and "effective_sha256" not in recipe_records[lame.RECIPE],"LAME pinned SVN regeneration recipe drift")
@@ -849,6 +856,16 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
         before_raw=read(runtime_work/"prefix-before.json");after_raw=read(runtime_work/"prefix-after.json")
         before=json.loads(before_raw);after=json.loads(after_raw)
         require_lcms2_core_only(before);require_lcms2_core_only(after)
+        opus_proof=None
+        if stage_consumer:
+            # Inspect the exact final immutable image, no host mount or network.
+            run_image=["docker","run","--rm","--network","none",image]
+            marker=cmd([*run_image,"cat","/opt/ffbuild/"+opus_profile.MARKER],capture=True)
+            members=cmd([*run_image,"bash","-ce",'"${AR:-${FFBUILD_CROSS_PREFIX}ar}" t /opt/ffbuild/lib/libopus.a'],capture=True)
+            archive_sha=cmd([*run_image,"sha256sum","/opt/ffbuild/"+opus_profile.ARCHIVE],capture=True).decode("ascii").split()[0]
+            checked=opus_profile.verify(marker,members,archive_sha,before,after)
+            opus_proof={"marker":marker.decode("ascii"),"archive_members":members.decode("ascii"),"verified":checked}
+
         out=runtime_work/"out";link=runtime_work/"review-evidence"
         candidate=json.loads(read(out/"build/fresh-candidate.json"))
         material_raw=read(out/"build/link-material-preservation.json");material=json.loads(material_raw)
@@ -892,7 +909,7 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
                     "opaque_ffbuild_prefix":Path("/opt/ffbuild"),"cross_toolchain":Path("/opt/ct-ng")},
                 original_recipe_archive,tree,producer_recipe_archive,producer_tree,direct_runtime_receipt=direct_runtime_receipt,
                 stage_observation=(observer_bundle,observer_summary) if observe_stages else None,
-                public_source_witnesses=public_witnesses if stage_consumer else None)
+                public_source_witnesses=public_witnesses if stage_consumer else None,opus_profile_proof=opus_proof)
             # The hook receives the local byte tree before scratch cleanup.
             # Only the fixed reviewed callback can contribute uploaded metadata.
             # This module does not transfer underlying staged bytes.
