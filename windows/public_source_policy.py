@@ -133,12 +133,12 @@ def witness(root,name,dh,repos,pins,rust=None):
     base={"schema":SCHEMA,"stage":name,"download_command_sha256":dh,"source_rights_reviewed":False,
           "complete_corresponding_source_verified":False,"public_origin_scope_reviewed":False}
     pin=pins["ordinary_git"].get(name);vendor=False
-    if pin is None and name in ("50-rav1e","99-librsvg"):
+    if pin is None and name=="50-rav1e":
         pin=pins["explicit_origin_candidates"][name];vendor=True
     if pin is None:
         need(name in pins["unresolved_stages"],"unexpected source stage outside reviewed cohort")
         return {**base,"status":"UNRESOLVED_SOURCE_ACQUISITION","selected":[],"excluded":[],"tracked_selection_complete":False}
-    need(dh==pin["download_command_sha256"] and repos==[pin["git_repository"]],"public origin pinned Git source drift")
+    need(dh==pin["download_command_sha256"] and repos==[pin["git_repository"]] and pin["git_repository"].get("gitlink_count",0)==0,"public origin pinned Git source drift or unresolved Gitlinks")
     need(pin["public_origin"].startswith("https://") and "@" not in pin["public_origin"] and "?" not in pin["public_origin"],"public origin URL scope")
     listing=subprocess.check_output(["git","-c","core.hooksPath="+os.devnull,"-C",str(root),"ls-tree","-r","-z","--full-tree",pin["git_repository"]["commit"]],timeout=60)
     need(len(listing)<=16*1024**2 and hashlib.sha256(listing).hexdigest()==pin["git_repository"]["git_tree_listing_sha256"],"pinned public Git tree listing drift")

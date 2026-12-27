@@ -194,14 +194,17 @@ names and unknown nested archive signatures/filenames are withheld. Link
 chains must resolve within the selected archive (including `..` *after*
 symlink expansion); escapes, cycles and unresolved targets fail closed.
 
-Two explicit vendor exceptions (rav1e and librsvg) additionally bind the
+One explicit vendor exception (rav1e) additionally binds the
 already verified historical effective Cargo.lock and registry/file manifest
 inventory. Selected vendor contents must originate in that lock/checksum
 set; `.cargo/config.toml` is the exact validated offline vendor configuration.
+The pinned librsvg source has two Gitlink rows and no acquired submodule
+repository observations in the historical run: it remains unresolved even
+though the lock/vendor inventory pins are recorded.
 Unknown nested material or secret-looking names remain excluded. This is
 source identity, not a review of every crate's license or test-data rights.
 
-Remaining 30 stage strategies are unresolved, not blindly copied. The
+Remaining 31 stage strategies are unresolved, not blindly copied. The
 highest priority known fixed identities are AMF `57ee0cfb...` tree
 `4161712c...` (source acquisition deletes `.git`/Thirdparty), gnulib
 `8682727b...` tree `a1939b31...` (deleted Git admin after clone), LAME SVN

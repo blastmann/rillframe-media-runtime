@@ -19,6 +19,11 @@ class PublicSourceTests(unittest.TestCase):
         self.assertFalse(policy["distribution_rights_reviewed"])
         unknown=p.witness(Path("."),"50-amf","a"*64,[],policy)
         self.assertEqual(unknown["status"],"UNRESOLVED_SOURCE_ACQUISITION");self.assertFalse(unknown["selected"])
+        librsvg=policy["explicit_origin_candidates"]["99-librsvg"]
+        self.assertEqual(librsvg["git_repository"]["gitlink_count"],2)
+        unresolved=p.witness(Path("."),"99-librsvg",librsvg["download_command_sha256"],[librsvg["git_repository"]],policy,rust=librsvg["vendor_receipt"])
+        self.assertEqual(unresolved["status"],"UNRESOLVED_SOURCE_ACQUISITION")
+        self.assertFalse(unresolved["selected"]);self.assertFalse(unresolved["tracked_selection_complete"])
 
     @unittest.skipUnless(shutil.which("git"),"Git fixture")
     def test_actual_git_blob_witness_excludes_untracked_sensitive_nested(self):
