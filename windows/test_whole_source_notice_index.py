@@ -105,7 +105,18 @@ class IndexTests(unittest.TestCase):
             n.index_link_selections(retained,mapped,supp,material,ownership)
 
     def test_staged_review_covers_graph_archive_receipts_and_relink_bytes(self):
+        self._staged_review(False)
+
+    def test_staged_review_reverifies_same_run_root_copy_scope_witnesses(self):
+        self._staged_review(True)
+
+    def _staged_review(self, scope_enabled):
         original,recipes,sources=graph_fixture()
+        if scope_enabled:
+            original = original.replace("FROM base AS other", "FROM base AS mingw").replace("--from=other ", "--from=mingw ")
+            original = original.replace("FROM base AS combine-layer\n", "FROM base AS combine-layer\nCOPY --link --from=mingw /opt/mingw/. /\n")
+            original = original.replace("COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX\n",
+                "COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX\nCOPY --link --from=combine-layer /opt/mingw/. /\n")
         archive=self.root/"actual.tar.xz"
         tar(archive,[("./COPYING",b"notice bytes"),("./src/a.c",b"source")])
         archive_id=handoff.file_identity(archive)
@@ -172,12 +183,23 @@ class IndexTests(unittest.TestCase):
         for name,value in zip(("base-prefix.json","prefix-before.json","prefix-after.json"),
                               (index({}),index({"lib/a.a":b"actual material"}),index({"lib/a.a":b"actual material"}))):
             add(g,"prefix-inventory/"+name,whole.canonical(value))
-        from whole_stage_observer import SCHEMA, receipt_name, collect_receipts, review_observation
+        from whole_stage_observer import SCHEMA, receipt_name, scope_name, collect_receipts, review_observation
         context={"schema":SCHEMA,**RUN,**p.NEGATIVE,"stage_count":len(plan),
                  "stage_plan_sha256":p.canonical_sha(plan),"pinned_generated_graph_sha256":"a"*64,
                  "instrumented_graph_sha256":"b"*64,"module_index_sha256":"c"*64}
         for d,receipt in zip(plan,receipts):
             add(g,"stage-observer/receipts/"+receipt_name(d),whole.canonical(receipt))
+        scopes=None
+        if scope_enabled:
+            scopes=[]; desc=plan[0]
+            for i,(source,dest,operation) in enumerate(p.ROOT_COPY_OPERATIONS):
+                scope={"schema":p.ROOT_COPY_SCOPE_SCHEMA,"operation_index":i,"source_stage":source,"destination_stage":dest,
+                       "operation":operation,"source_root":"/","copy_source":"/opt/mingw/.","copy_destination":"/",
+                       "descriptor_sha256":p.canonical_sha(desc),"module_index_sha256":context["module_index_sha256"],
+                       **{k:desc[k] for k in ("recipe_revision","run_id","run_attempt","candidate_version","original_graph_sha256")},
+                       "shape":{"source_opt":"directory","source_mingw":"directory","overlay_opt":"absent","overlay_ffbuild":"unknown",
+                                "overlay_root_markers":False,"overlay_opt_markers":None},"prefix_disjoint":True}
+                scopes.append(scope); add(g,"stage-observer/receipts/"+scope_name(i),whole.canonical(scope))
         actual,collection=collect_receipts(g.root/"stage-observer/receipts",plan,context)
         self.assertEqual(actual,receipts)
         summary,resolution=review_observation(plan,actual,context,collection,run["fresh_local_image_id"],bin_sha,
@@ -192,7 +214,14 @@ class IndexTests(unittest.TestCase):
                   "runtime_binary_sha256":bin_sha,"runtime_stage_sha256":handoff.file_identity(r.root/handoff.RUNTIME_RECEIPT)["sha256"],
                   "selected_graph_source_archives":len(sources),"effective_graph_recipe_files":len(recipes),
                   "upstream_recipe_commit":whole.COMMIT,"original_recipe_archive_sha256":g.rows["recipe/original-upstream-recipe.tar"]["sha256"]})
-        result=n.review(root,run,plan,receipts)
+        result=n.review(root,run,plan,receipts,root_copy_scopes=scopes,module_sha=context["module_index_sha256"])
+        if scope_enabled:
+            self.assertEqual(collection["root_copy_scope_receipts"],scopes)
+            self.assertEqual(summary["observed_disjoint_root_copy_count"],2)
+            self.assertEqual(summary["root_copy_scope_receipts_sha256"],p.canonical_sha(scopes))
+            self.assertEqual(resolution["unverified_prefix_copy_operations"],[])
+            self.assertEqual(result["ownership"],resolution)
+            self.assertNotIn("custom_prefix_copy_scope_unresolved",result["review_scope"])
         self.assertEqual(result["ownership"]["materials"][0]["candidate_stage_ordinals"],[0])
         self.assertEqual(result["link_selections"][0]["status"],"unique_observed_stage_output")
         self.assertEqual(result["observed_source_archives"]["0"]["source_observation"]["candidate_notices"][0]["sha256"],

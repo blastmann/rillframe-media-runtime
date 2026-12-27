@@ -197,7 +197,7 @@ def index_link_selections(runtime, mapped, supplement, material, ownership, *, o
     return output
 
 
-def review(root, run, plan, receipts):
+def review(root, run, plan, receipts, *, root_copy_scopes=None, module_sha=None):
     """Call only inside the existing exact same-run owned handoff boundary.
 
     Run includes the actual fresh image ID, and the caller has already
@@ -258,7 +258,7 @@ def review(root, run, plan, receipts):
                                     {k:run[k] for k in ("recipe_revision","run_id","run_attempt","candidate_version")})
     need(canonical==[{k:v for k,v in d.items() if k!="observed_patch_tree"} for d in plan],
          "canonical original graph plan differs")
-    ownership = provenance.resolve(plan, receipts, *snapshots, material)
+    ownership = provenance.resolve(plan, receipts, *snapshots, material,root_copy_scopes=root_copy_scopes,module_sha=module_sha)
     direct, adapter = graph.get("direct_input_stage_sha256"), runtime.get("offline_adapter_sha256")
     offline = direct is not None or adapter is not None
     if offline:
@@ -303,7 +303,9 @@ def review(root, run, plan, receipts):
               "link_selections":selections,"observed_source_archives":sources,
               "direct_producer_notice_members":{n:v for n,v in rr.items() if n.startswith("out/licenses/")},
               "review_scope":["direct_build_source_objects_unmapped","cross_toolchain_sources_unmapped",
-                              "base_and_overlay_source_unmapped","custom_prefix_copy_scope_unresolved",
+                              "base_and_overlay_source_unmapped",
+                              *( ["custom_prefix_copy_scope_unresolved"] if ownership["unverified_prefix_copy_operations"] else [] ),
+                              *( ["root_copy_scope_observed_only"] if "root_copy_scope_receipts_sha256" in ownership else [] ),
                               "nested_archives_and_notice_contents_require_review","selected_occurrence_unproved",
                               "actual_link_replay_not_run"],"scan_budget_used":budget,"bytes_uploaded":False}
     need(len(whole.canonical(result)) <= MAX_METADATA, "source notice review metadata cap")
@@ -352,7 +354,10 @@ def review_observed_handoff(root, run, graph, observer_sha, *, staged_bytes):
          "source index scratch budget")
     # This exact helper re-verifies all staged runtime/graph/direct members
     # again before source scanning. No second staging or archive extraction.
-    index = review(root,run,plan,receipts)
+    if "root_copy_scope_receipts" in checked_collection:
+        index = review(root,run,plan,receipts,root_copy_scopes=checked_collection["root_copy_scope_receipts"],module_sha=context["module_index_sha256"])
+    else:
+        index = review(root,run,plan,receipts)
     need(index["ownership"] == resolution
          and index["runtime_stage_sha256"] == graph["runtime_stage_sha256"]
          and index["graph_stage_sha256"] == handoff.file_identity(groot/handoff.FINAL_RECEIPT)["sha256"]

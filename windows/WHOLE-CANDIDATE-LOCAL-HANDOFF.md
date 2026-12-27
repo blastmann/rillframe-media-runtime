@@ -74,3 +74,43 @@ original candidate bytes through an approved distribution mechanism; verify
 native runtime/consumer acceptance; and only then use the existing separate
 formal release and lock-file update process. Current Windows promotion
 remains hard-blocked. No native or real CI run of this new seam has occurred.
+
+## 0.5.8 actual successful candidate and durable handoff gate
+
+Run 52039496252 at producer 8492cb92 completed the offline native build
+(133,820,416-byte DLL, SHA-256
+`39841534ca36e68f2b654b0e5b3e01977f21eac56f8db90fca7558f2ed546a60`).
+The same-run local inventory reverified 3,386,909,526 bytes across graph, runtime
+and direct stages; the sole public metadata ZIP is artifact 17950228994
+(44,708 bytes; digest
+`fbbe58c3d725937a96efb2e1e76dd3b9dd8f06a59e9fe34b4ee69367609d0e13`).
+It does not contain the DLL, original sources, link objects, map, response files,
+raw source notice index or other staged bytes. The owned ephemeral runner
+scratch was removed on exit. These historical receipts verify a successful
+producer invocation, not an available package or independently rehashable raw
+material for later review. Do not update Rillframe's lock to this candidate.
+
+Before another intended release-candidate build, establish an approved durable
+private handoff, not another metadata-only success. Prefer preserving the
+existing independent `rillframe-media-runtime` CI producer and existing
+separately reviewed formal release workflow. Do not create per-library repos,
+add write credentials to this public build by default, or upload actual raw
+materials to its publicly visible Actions artifact. An existing verified
+private candidate storage/release destination (for example a specifically
+authorized restricted project repository) could receive a same-run owned
+quarantine bundle only after its actual audience, access path, retention,
+capacity, immutable digest/membership, transfer authorization and credential
+scope have been confirmed. A GitHub draft release is not assumed private just
+because it is a draft. If no approved destination exists, preserve the current
+metadata-only boundary and report the missing gate instead of publishing.
+
+A future authorized handoff should preserve the exact raw runtime, graph, direct
+input and source-notice-index bytes from that **one** observed producer run,
+bind each receipt and actual byte digest to immutable run/attempt/revision,
+validate exact permitted membership before transmission, and allow a separate
+reviewer to download and independently reverify those original bytes. It must
+not retain tool credentials or arbitrary scratch/workspace contents. No public
+formal release until source/notice/link-correspondence, selected occurrences,
+relink and redistribution review plus consumer acceptance have passed. This
+paragraph is a design recommendation, not authorization or an implemented
+transfer path; the current workflow remains read-only metadata-only.

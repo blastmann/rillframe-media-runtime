@@ -127,6 +127,76 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(sum(line.startswith("COPY ") for line in graph[end:]), 4)
         self.assertTrue(all("COPY --link --from=combine-layer /opt/mingw/. /" in desc["unverified_prefix_copy_operations"] for desc in plan))
 
+    def test_exact_two_root_copy_witnesses_are_bound_to_the_actual_ordered_source_stage(self):
+        self.original = self.original.replace("FROM base AS other", "FROM base AS mingw").replace("--from=other ", "--from=mingw ")
+        self.original = self.original.replace("FROM base AS combine-layer\n", "FROM base AS combine-layer\nCOPY --link --from=mingw /opt/mingw/. /\n")
+        self.original = self.original.replace("COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX\n",
+            "COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX\nCOPY --link --from=combine-layer /opt/mingw/. /\n")
+        # A root copy in an ordinary dependency stage is not either final-scope
+        # operation and must not get a false witness or confuse the ordering.
+        self.original = self.original.replace("FROM base AS missing-source\n","FROM base AS missing-source\nCOPY --link --from=mingw /opt/mingw/. /\n")
+        self.generated=whole.graph(self.original)[0]; graph,plan,fact=self.prepare(); lines=graph.splitlines()
+        observed=[line for line in lines if " root-copy-scope " in line]
+        self.assertEqual(len(observed),2)
+        for i,source in enumerate(("mingw","combine-layer")):
+            witness=observed[i]; pos=lines.index(witness)
+            self.assertIn(f"--mount=type=bind,from={source},source=/,target=/rillframe-root-copy-source",witness)
+            self.assertTrue(witness.endswith(f"root-copy-scope {i} {p.canonical_sha(plan[0])} {fact['module_index_sha256']}"))
+            self.assertEqual(lines[pos-1],f"FROM base AS {observer.ROOT_COPY_RECEIPT_DIRS[i]}")
+        final_index=lines.index("FROM base"); bundle_index=lines.index(f"FROM scratch AS {observer.RECEIPT_BUNDLE}")
+        self.assertTrue(all(lines.index(w)<bundle_index<final_index for w in observed))
+        for scope in observer.ROOT_COPY_RECEIPT_DIRS:
+            self.assertIn(f"COPY --link --from={scope} /rillframe-stage-receipts/{scope}/ /rillframe-stage-receipts/{scope}/",lines)
+        original_final=self.generated.splitlines()[self.generated.splitlines().index("FROM base"):]
+        self.assertEqual(lines[final_index:],original_final+[f"COPY --from={observer.RECEIPT_BUNDLE} {observer.RECEIPT_ROOT}/ {observer.RECEIPT_ROOT}/"])
+        self.assertEqual(sum(x.startswith("COPY ") for x in lines[final_index:]),3)
+        for desc in plan:
+            digest=self.phase("before",desc,fact); root=self.root/"observed-prefix"/desc["stage_alias"]
+            (root/"lib").mkdir(parents=True,exist_ok=True); (root/"lib/one.a").write_bytes(str(desc["ordinal"]).encode())
+            self.phase("after",desc,fact,digest)
+        with self.assertRaisesRegex(ValueError,"membership differs"):
+            observer.collect_receipts(self.receipts,plan,fact)
+        source=self.root/"copy-source"; (source/"opt/mingw/bin").mkdir(parents=True)
+        with patch.object(observer.os,"listxattr",create=True,return_value=[]):
+            scopes=[observer.root_copy_scope_receipt(i,plan[0],fact["module_index_sha256"],source,self.upstream/observer.CONTEXT/"modules") for i in range(2)]
+        for i,scope in enumerate(scopes):
+            path=self.receipts/observer.scope_name(i); path.parent.mkdir(parents=True); whole.write(path,scope)
+        receipts,collection=observer.collect_receipts(self.receipts,plan,fact)
+        self.assertEqual(len(receipts),len(plan))
+        self.assertEqual(collection["root_copy_scope_receipts"],scopes)
+        self.assertEqual(len(collection["stage_receipt_members"]),len(plan)+2)
+        self.assertEqual(observer.final_inventory(self.receipts)["members"],collection["stage_receipt_members"])
+        wrong=dict(scopes[1],descriptor_sha256="0"*64)
+        (self.receipts/observer.scope_name(1)).write_bytes(whole.canonical(wrong))
+        with self.assertRaisesRegex(ValueError,"root copy scope receipt identity"):
+            observer.collect_receipts(self.receipts,plan,fact)
+
+    def test_scope_observation_checks_only_relevant_ancestors_prefix_and_markers(self):
+        source=self.root/"overlay-source"; overlay=source/"opt/mingw"; overlay.mkdir(parents=True)
+        with patch.object(observer.os,"listxattr",create=True,return_value=[]):
+            def disjoint():return p.root_scope_is_disjoint(observer.observe_root_copy_shape(source))
+            self.assertTrue(disjoint()); (overlay/".wh.bin").write_bytes(b"")
+            self.assertTrue(disjoint()) # unrelated whiteout cannot replace /opt/ffbuild
+            (overlay/".wh.opt").write_bytes(b"");self.assertFalse(disjoint());(overlay/".wh.opt").unlink()
+            (overlay/"opt").mkdir();self.assertTrue(disjoint())
+            (overlay/"opt/.wh.ffbuild").write_bytes(b"");self.assertFalse(disjoint());(overlay/"opt/.wh.ffbuild").unlink()
+            (overlay/"opt/.wh..wh..opq").write_bytes(b"");self.assertFalse(disjoint());(overlay/"opt/.wh..wh..opq").unlink()
+            (overlay/"opt/ffbuild").mkdir();self.assertFalse(disjoint());(overlay/"opt/ffbuild").rmdir()
+            (overlay/"opt").rmdir();(overlay/"opt").write_bytes(b"not a directory");self.assertFalse(disjoint());(overlay/"opt").unlink()
+        with patch.object(observer.os,"listxattr",create=True,return_value=["trusted.overlay.opaque"]):
+            self.assertFalse(p.root_scope_is_disjoint(observer.observe_root_copy_shape(source)))
+        with patch.object(observer.os,"listxattr",create=True,side_effect=OSError):
+            self.assertFalse(p.root_scope_is_disjoint(observer.observe_root_copy_shape(source)))
+
+    def test_fixed_whole_source_mount_must_be_readonly_unshadowed(self):
+        base=b"1 0 0:1 / / rw - overlay overlay rw\n"
+        mount=b"2 1 0:2 / /rillframe-root-copy-source ro - ext4 /dev/vda rw\n"
+        observer.verify_root_copy_mountinfo(base+mount)
+        for bad in (base,base+mount.replace(b" ro -",b" rw -"),base+mount+mount,
+                    base+mount+b"3 2 0:3 / /rillframe-root-copy-source/opt ro - tmpfs tmpfs rw\n"):
+            with self.assertRaisesRegex(ValueError,"root copy source mount"):
+                observer.verify_root_copy_mountinfo(bad)
+
     def test_receipt_bundle_reserved_alias_is_case_insensitive(self):
         original = self.original.replace("FROM base AS combine-layer", f"FROM base AS {observer.RECEIPT_BUNDLE.upper()}\nFROM base AS combine-layer")
         generated = whole.graph(original)[0]

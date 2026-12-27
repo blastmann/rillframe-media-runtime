@@ -106,3 +106,46 @@ threshold. Conventions for the Docker filesystem and unavailable values are
 explicit; no host paths, environment variables or raw file contents enter the
 heartbeat. A hard runner termination may prevent a final sample. There is no
 new retry loop, artifact, publication path, or release authorization.
+
+## Actual 0.5.8 and exact root-copy scope witness
+
+The 0.5.8 observed offline run 52039496252 completed the same 93 stages /
+90 source caches and 71 alias receipt directories. Actual final COPY count
+was four; the image export completed in 0.6 seconds and the subsequent
+offline runtime compile exited 0. Metadata artifact 17950228994 is the only
+published artifact. Its observer classified 100 matching fresh prefix
+materials as `unresolved_custom_prefix_copy_scope` because the exact graph
+contains these two ordered root copies:
+
+- `COPY --link --from=mingw /opt/mingw/. /` in `combine-layer`;
+- `COPY --link --from=combine-layer /opt/mingw/. /` in the final image.
+
+Observe both exact source snapshots in the existing graph. Only when the
+original validated graph contains the exact two operations in those ordered
+destinations, create two separate witness stages from the original pinned
+base. Each uses a fixed readonly BuildKit bind of its *entire source stage
+root*, not a bind of the `/opt/mingw` child. This preserves visibility of any
+alias at `/opt` or `/opt/mingw` before observing the copied overlay's `opt`
+ancestor and `ffbuild` leaf. The guest requires the source mount-table entry
+to be readonly, unshadowed and unambiguous. Only literal relevant whiteout
+markers and overlay xattrs are considered; unrelated symlinks are not followed
+or treated as prefix replacement. Unknown/aliased/special ancestors, relevant
+whiteouts, possible opaque/redirect markers and present prefix entries remain
+unresolved. The `/usr/bin/glslc` COPY is lexically disjoint under the original
+`COPY --link` contract, and is unchanged.
+
+Each witness runs outside the source/destination root overlays and binds the
+operation ordinal, exact source/destination, original graph and descriptor
+digest, producer/attempt/version identity and fixed observer module digest.
+Their two tiny receipt files join the existing scratch bundle, so the actual
+final image still has four COPYs and no additional RUNs. Exact final receipt
+membership, readonly image reader, copied bytes, collection digest and staged
+source/notice recomputation include both receipts. A missing/changed witness
+fails the new supported observed path; unknown operations outside the exact
+shape keep their original unresolved classification. When both observations
+prove disjointness the existing stage-delta rule can classify matching bytes;
+if either does not, retain the unresolved override. Both original operations
+and new scope digest/disjoint count remain in the resolution. No source,
+notice, selected occurrence, link closure, relink, redistribution, release or
+consumer lock permission flag changes to true. Actual hosted witness build
+remains NOT_RUN until this revision is reviewed and executed.

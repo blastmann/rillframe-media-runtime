@@ -178,6 +178,42 @@ class ProvenanceTests(unittest.TestCase):
         self.assertEqual(by_path["/opt/ffbuild/lib/base.a"]["observed_status_before_custom_copy_boundary"], "base_inherited")
         self.assertEqual(by_path["/opt/ffbuild/lib/new.a"]["status"], "runtime_overlay_added_or_changed")
 
+    def test_both_exact_root_copy_scopes_required_to_admit_observed_stage_owner(self):
+        self.original = self.original.replace("FROM base AS other", "FROM base AS mingw").replace("--from=other ", "--from=mingw ")
+        self.original = self.original.replace("FROM base AS combine-layer\n", "FROM base AS combine-layer\nCOPY --link --from=mingw /opt/mingw/. /\n")
+        self.original = self.original.replace("COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX\n",
+            "COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX\nCOPY --link --from=combine-layer /opt/mingw/. /\n")
+        self.plan = p.stage_plan(self.original,self.recipes,self.sources,RUN)
+        receipts=self.build_receipts(); values=self.material_inputs(); desc=self.plan[0]; module="f"*64
+        shape={"source_opt":"directory","source_mingw":"directory","overlay_opt":"directory","overlay_ffbuild":"absent",
+               "overlay_root_markers":False,"overlay_opt_markers":False}
+        scopes=[]
+        for i,(source,dest,operation) in enumerate(p.ROOT_COPY_OPERATIONS):
+            scopes.append({"schema":p.ROOT_COPY_SCOPE_SCHEMA,"operation_index":i,"source_stage":source,"destination_stage":dest,
+                           "operation":operation,"source_root":"/","copy_source":"/opt/mingw/.","copy_destination":"/",
+                           "descriptor_sha256":p.canonical_sha(desc),"module_index_sha256":module,
+                           **{k:desc[k] for k in ("recipe_revision","run_id","run_attempt","candidate_version","original_graph_sha256")},
+                           "shape":dict(shape),"prefix_disjoint":True})
+        old=p.resolve(self.plan,receipts,*values)
+        row=lambda result:next(x for x in result["materials"] if x["path"]=="/opt/ffbuild/lib/one.a")
+        self.assertEqual(row(old)["status"],"unresolved_custom_prefix_copy_scope")
+        passed=p.resolve(self.plan,receipts,*values,root_copy_scopes=scopes,module_sha=module)
+        self.assertEqual(row(passed)["status"],"unique_observed_stage_output")
+        self.assertEqual(passed["observed_disjoint_root_copy_count"],2)
+        self.assertEqual(passed["root_copy_scope_receipts_sha256"],p.canonical_sha(scopes))
+        self.assertEqual(passed["original_unverified_prefix_copy_operations"],[x[2] for x in p.ROOT_COPY_OPERATIONS])
+        self.assertEqual(passed["unverified_prefix_copy_operations"],[])
+        self.assertTrue(all(passed[k] is False for k in p.NEGATIVE))
+        scopes[1]["shape"]["overlay_ffbuild"]="directory"; scopes[1]["prefix_disjoint"]=False
+        unresolved=p.resolve(self.plan,receipts,*values,root_copy_scopes=scopes,module_sha=module)
+        self.assertEqual(row(unresolved)["status"],"unresolved_custom_prefix_copy_scope")
+        self.assertEqual(unresolved["unverified_prefix_copy_operations"],[p.ROOT_COPY_OPERATIONS[1][2]])
+        self.assertEqual(unresolved["observed_disjoint_root_copy_count"],1)
+        for bad in ([scopes[0]],list(reversed(scopes)),[dict(scopes[0],run_id=RUN["run_id"]+1),scopes[1]],
+                    [scopes[0],dict(scopes[1],prefix_disjoint=True)],[dict(scopes[0],source_stage="other"),scopes[1]]):
+            with self.assertRaisesRegex(ValueError,"root copy scope"):
+                p.resolve(self.plan,receipts,*values,root_copy_scopes=bad,module_sha=module)
+
     def build_receipts(self):
         first = self.observe(0, {"lib/one.a": b"one", "lib/changed.a": b"before", "lib/deleted.o": b"deleted",
                                  "lib/collision.a": b"same", "lib/baseequal.a": b"baseequal"})
