@@ -61,6 +61,40 @@ class ExportMonitorTests(unittest.TestCase):
             self.assertEqual([r["state"] for r in rows], ["start", state])
             self.assertEqual(rows[-1]["exit_code"], code)
 
+    def test_sampling_or_logging_failure_does_not_replace_command_result(self):
+        sentinel = object()
+        failure = subprocess.CalledProcessError(143, ["private command"])
+        def fail():
+            raise failure
+        for hook in (patch.object(monitor, "resources", side_effect=OSError("private path")),
+                     patch.object(monitor, "print", create=True, side_effect=BrokenPipeError("private path"))):
+            with hook:
+                self.assertIs(monitor.monitor(Path("private"), lambda: sentinel), sentinel)
+                with self.assertRaises(subprocess.CalledProcessError) as caught:
+                    monitor.monitor(Path("private"), fail)
+                self.assertIs(caught.exception, failure)
+        with patch.object(monitor.threading.Thread, "start", side_effect=RuntimeError):
+            self.assertIs(monitor.monitor(Path("private"), lambda: sentinel), sentinel)
+
+    def test_blocked_sampling_does_not_block_command_completion(self):
+        entered = monitor.threading.Event()
+        release = monitor.threading.Event()
+        def sample(path):
+            entered.set()
+            release.wait(5)
+            return {}
+        with patch.object(monitor, "resources", side_effect=sample), patch.object(monitor, "JOIN_SECONDS", 0.01), \
+             contextlib.redirect_stderr(io.StringIO()):
+            try:
+                self.assertTrue(monitor.monitor(Path("private"), lambda: entered.wait(5)))
+                self.assertTrue(any(t.name == "whole-graph-resource-observer" for t in monitor.threading.enumerate()))
+            finally:
+                release.set()
+                for worker in monitor.threading.enumerate():
+                    if worker.name == "whole-graph-resource-observer":
+                        worker.join(timeout=5)
+        self.assertFalse(any(t.name == "whole-graph-resource-observer" for t in monitor.threading.enumerate()))
+
     def test_heartbeat_is_bounded_and_joined(self):
         waiting = monitor.threading.Event()
         calls = [0]

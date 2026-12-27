@@ -15,6 +15,7 @@ import time
 
 INTERVAL_SECONDS = 15
 MAX_HEARTBEATS = 841  # 210-minute graph timeout / interval + one
+JOIN_SECONDS = 1
 MAX_COUNTER = (1 << 64) - 1
 MAX_TEXT = 64 * 1024
 MEM_KEYS = ("MemTotal", "MemAvailable", "SwapFree")
@@ -92,20 +93,34 @@ def monitor(scratch, invoke):
     finished = threading.Event()
 
     def emit(state, code=None):
-        value = {"state": state, "elapsed_seconds": int(time.monotonic() - started),
-                 "exit_code": code, **resources(scratch)}
-        print("RF_WHOLE_GRAPH_RESOURCE " + json.dumps(value, sort_keys=True, separators=(",", ":")),
-              file=sys.stderr, flush=True)
+        try:
+            value = {"state": state, "elapsed_seconds": int(time.monotonic() - started),
+                     "exit_code": code, **resources(scratch)}
+            print("RF_WHOLE_GRAPH_RESOURCE " + json.dumps(value, sort_keys=True, separators=(",", ":")),
+                  file=sys.stderr, flush=True)
+        except Exception:
+            # Best effort only: logging/sampling failures must not replace the
+            # graph result, and raw exception details must not reach public CI.
+            pass
+
+    terminal = ["interrupted", None]
 
     def heartbeat():
+        emit("start")
         for _ in range(MAX_HEARTBEATS):
             if finished.wait(INTERVAL_SECONDS):
-                return
+                break
             emit("running")
+        finished.wait()
+        emit(*terminal)
 
-    emit("start")
     worker = threading.Thread(target=heartbeat, daemon=True, name="whole-graph-resource-observer")
-    worker.start()
+    worker_started = False
+    try:
+        worker.start()
+        worker_started = True
+    except RuntimeError:
+        pass  # host thread creation is not a build gate
     state = "interrupted"
     code = None
     try:
@@ -120,6 +135,11 @@ def monitor(scratch, invoke):
         state = "timeout"
         raise
     finally:
+        terminal[:] = [state, code]
         finished.set()
-        worker.join()
-        emit(state, code)
+        if worker_started:
+            # All sampling including the final sample is off the build path.
+            # A hung kernel/filesystem or stderr cannot extend the command's
+            # completion by more than this small bound. Omission is safer than
+            # claiming a terminal resource sample which wasn't observed.
+            worker.join(timeout=JOIN_SECONDS)
