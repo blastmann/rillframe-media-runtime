@@ -187,9 +187,9 @@ and original upstream recipe commit `a205323295fe2ab7b3b7c459c73cd5b025fdce48`.
 The package mode binds actual checkout policy bytes and exact selected recipe/
 download hashes; after acquisition, witness exact public Git commit/tree and
 Git blob bytes, file modes and symlinks before the cache archive is created.
-Only selected tracked paths plus parent directories enter the new TAR, and
-its actual resulting member identities must match the same-run witness. No
-untracked file is selected even if it is not named `.git`; secret-looking
+Only explicitly selected tracked or verified special-acquisition paths plus
+parent directories enter the new TAR; actual resulting member identities
+must match the same-run witness. No unknown untracked file is selected; secret-looking
 names and unknown nested archive signatures/filenames are withheld. Link
 chains must resolve within the selected archive (including `..` *after*
 symlink expansion); escapes, cycles and unresolved targets fail closed.
@@ -197,8 +197,8 @@ symlink expansion); escapes, cycles and unresolved targets fail closed.
 ### Recursive Gitlink source selection
 
 Seventeen additional pinned Git acquisition strategies now verify the
-actual acquired Gitlink hierarchy, with GLib's separate wrap acquisition
-still pending. Every Gitlink is bound to its parent commit's exact tree
+actual acquired Gitlink hierarchy, with GLib's separately checked wrap
+source also selected. Every Gitlink is bound to its parent commit's exact tree
 listing and tracked `.gitmodules` Git blob, whose public HTTPS URL is
 parsed with Git optional includes disabled. Relative URLs must stay on
 approved public origins; unknown acquired origins, wrong child commit/tree,
@@ -237,14 +237,17 @@ not a complete corresponding-source finding.
 Unresolved or escaping tracked symlinks and any dependents are explicitly
 withheld by the acquisition witness; emitted TARs still re-verify actual
 link-chain containment. Unknown nested material and sensitive-looking names
-remain excluded. Overall 88 of 90 strategies now support selected source members (58
-ordinary Git, rav1e, 17 recursive including librsvg, two joined AMF/gnulib
-pre-deletion capture strategies, GLib's verified wrap, eight explicit
-fixed custom Git strategies, and shaderc DEPS). Ten recursive strategies
-still have missing Gitlinks; two explicit Gitlink overrides record original
-parent commits not acquired. Two whole strategies remain explicitly
-unresolved: LAME SVN and Opus model/autotools source. Never interpret supported
-selection as complete source or public distribution rights.
+remain excluded. Overall 90 of 90 acquisition strategies now have implemented
+selected-source policy (58 ordinary Git, rav1e, 17 recursive including
+librsvg, two AMF/gnulib pre-deletion capture strategies, GLib's verified wrap,
+eight explicit fixed custom Git strategies, shaderc DEPS, and the Opus
+model and LAME SVN source helpers). Ten recursive strategies still have
+missing Gitlinks; two explicit Gitlink overrides record original parent
+commits not acquired. Known generated material, optional/missing
+corresponding-source inputs, nested source archives and applicable terms
+remain separate unresolved release gates. This counts implemented policy
+strategies, not a completed same-run full package or public distribution
+rights.
 
 ### Fixed custom Git root selection
 
@@ -290,10 +293,10 @@ and archive root; no source fetch, build recipe or feature changes are added.
 
 The AMF `57ee0cfb...` and gnulib `8682727b...` pre-deletion witnesses
 are handled by the separate special-source capture (no modification of
-post-deletion build inputs). Remaining fixed identities include LAME SVN
-revision 7175 + autoreconf and Opus model archive SHA `a5177ec6...`. GLib
-proxy-libintl wrap SHA `f7a1cbd7...` is now handled by its separately verified
-source helper. Their exact URLs, full digests and
+post-deletion build inputs). LAME SVN revision 7175 + autoreconf, Opus model archive SHA
+`a5177ec6...`, and GLib proxy-libintl wrap SHA `f7a1cbd7...` now have explicit
+separate source helpers; see LAME-SVN-POLICY.md, OPUS-MODEL-POLICY.md and
+GLIB-WRAP-POLICY.md. Their exact URLs, full digests and
 pending source-policy conditions are recorded in the pin file. No codec or
 HDR feature is removed to avoid source-policy work.
 
