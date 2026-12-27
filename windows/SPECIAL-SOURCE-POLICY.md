@@ -30,7 +30,8 @@ the retained acquisition paths again afterward.
       import special_source_policy as special
       if name in special.SPECIAL:
           selected = special.final_witness(root, name, dh, repos, pins,
-              special.read_snapshot(Path("/dldir")/special.snapshot_name(name, dh)))
+              special.read_snapshot(Path("/dldir")/special.snapshot_name(name, dh)),
+              archive_cwd=Path.cwd())
       else:
           selected = policy.witness(root, name, dh, repos, pins, rust=rust)
 
@@ -48,8 +49,9 @@ The acquisition command identities come from the repository's existing
 and binds its tree; the outer repository identity must also match the normal
 post-download metadata observation. The gnulib child commit/tree is
 `8682727b796eb810e023bcdbe9a92f3ae6089952` /
-`a1939b311e2c67b58ec9259248ad777c3fc05ef1`, with child paths rebased under
-`iconv/gnulib/`. AMF commit/tree is
+`a1939b311e2c67b58ec9259248ad777c3fc05ef1`, with child paths verified under
+`iconv/gnulib/` and then remapped relative to the actual TAR cwd `iconv/`.
+The witness rejects any unexpected inherited cwd; AMF stays at WORKDIR. AMF commit/tree is
 `57ee0cfb0e1a08d9041f77435653794c1b012be0` /
 `4161712c0c5059665d668ba6983e2367ec0edf1a`; only the exact recipe-removed
 Thirdparty subtree is omitted intentionally.

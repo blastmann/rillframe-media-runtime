@@ -581,7 +581,7 @@ def source_observation(root,name,dh, *, public_policy=False):
         import special_source_policy as special
         if name in special.SPECIAL:
             selected=special.final_witness(root,name,dh,repos,pins,
-                special.read_snapshot(Path("/dldir")/special.snapshot_name(name,dh)))
+                special.read_snapshot(Path("/dldir")/special.snapshot_name(name,dh)),archive_cwd=Path.cwd())
         elif name=="10-glib":
             import glib_wrap_policy as wrap
             selected=wrap.combine(policy.recursive_witness(root,name,dh,repos,pins["recursive_git"][name],rust=rust),

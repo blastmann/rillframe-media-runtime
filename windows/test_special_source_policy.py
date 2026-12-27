@@ -4,12 +4,15 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import tarfile
 import unittest
 from unittest.mock import patch
 
 import public_source_policy as ordinary
 import special_source_policy as special
 import fresh_whole_prefix as whole
+import consumer_package as package
+import whole_candidate_handoff as handoff
 
 
 def git(root,*args):
@@ -80,14 +83,14 @@ docker run -v "${DL_SCRIPT_DIR}":/stages -v "${PWD}/scripts.d":/scripts.d -v "${
             (root/".git").rename(Path(d)/"removed-amf-git")
             shutil.rmtree(root/"Thirdparty")
             (root/"untracked.txt").write_bytes(b"must not select")
-            result=special.final_witness(root,special.AMF,digest,[],pins,pre)
+            result=special.final_witness(root,special.AMF,digest,[],pins,pre,archive_cwd=root)
             self.assertEqual([r["path"] for r in result["selected"]],["amf/public/include/core.h"])
             self.assertEqual({r["reason"] for r in result["excluded"]},{"recipe_removed","sensitive_name_unreviewed"})
             self.assertFalse(result["tracked_selection_complete"])
             self.assertFalse(result["source_rights_reviewed"])
             (root/"amf/public/include/core.h").write_bytes(b"tampered")
             with self.assertRaises(ValueError):
-                special.final_witness(root,special.AMF,digest,[],pins,pre)
+                special.final_witness(root,special.AMF,digest,[],pins,pre,archive_cwd=root)
 
     def test_gnulib_pre_prune_and_iconv_post_download(self):
         with tempfile.TemporaryDirectory() as d:
@@ -104,14 +107,27 @@ docker run -v "${DL_SCRIPT_DIR}":/stages -v "${PWD}/scripts.d":/scripts.d -v "${
             (gnulib/".git").rename(root/"removed-gnulib-git")
             repo,_=special.identity(iconv,outer,tree=outer_tree,relative="iconv")
             with patch.object(special,"ICONV_COMMIT",outer):
-                result=special.final_witness(root,special.ICONV,digest,[repo],pins,pre)
-                self.assertEqual([r["path"] for r in result["selected"]],["iconv/configure.ac","iconv/gnulib/lib/gnulib.c"])
+                result=special.final_witness(root,special.ICONV,digest,[repo],pins,pre,archive_cwd=iconv)
+                self.assertEqual([r["path"] for r in result["selected"]],["configure.ac","gnulib/lib/gnulib.c"])
                 self.assertTrue(result["tracked_selection_complete"])
+                self.assertEqual(result["archive_root_relative"],"iconv")
+                with self.assertRaisesRegex(ValueError,"archive root differs"):
+                    special.final_witness(root,special.ICONV,digest,[repo],pins,pre,archive_cwd=root)
+                # Upstream tar executes after cd iconv, not at WORKDIR.
+                source=root/"source.tar.xz"
+                with tarfile.open(source,"w:xz") as tar:
+                    for rel in ("configure.ac","gnulib/lib/gnulib.c"):
+                        tar.add(iconv/rel,arcname=rel,recursive=False)
+                dest=root/"selected.tar.xz"
+                receipt=package.source_without_git(source,handoff.file_identity(source),dest,result)
+                self.assertEqual(receipt["unknown_payload_member_count"],0)
+                with tarfile.open(dest,"r:xz") as tar:
+                    self.assertEqual(set(tar.getnames()),{"configure.ac","gnulib/lib/gnulib.c"})
                 with self.assertRaises(ValueError):
-                    special.final_witness(root,special.ICONV,digest,[],pins,pre)
+                    special.final_witness(root,special.ICONV,digest,[],pins,pre,archive_cwd=iconv)
                 (gnulib/"lib/gnulib.c").write_bytes(b"tampered")
                 with self.assertRaises(ValueError):
-                    special.final_witness(root,special.ICONV,digest,[repo],pins,pre)
+                    special.final_witness(root,special.ICONV,digest,[repo],pins,pre,archive_cwd=iconv)
 
     def test_pristine_snapshot_rejects_drift_and_duplicate_json(self):
         with tempfile.TemporaryDirectory() as d:
