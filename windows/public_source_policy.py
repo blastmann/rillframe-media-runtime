@@ -41,6 +41,8 @@ def public_pins(path):
          and data.get("upstream_recipe_commit")=="a205323295fe2ab7b3b7c459c73cd5b025fdce48"
          and len(data.get("ordinary_git",{}))==58 and len(data.get("unresolved_stages",{}))==32
          and len(data.get("recursive_git",{}))==18 and set(data["recursive_git"])<=set(data["unresolved_stages"])
+         and len(data.get("custom_git",{}))==8 and set(data["custom_git"])<=set(data["unresolved_stages"])
+         and not (set(data["custom_git"])&set(data["recursive_git"]))
          and data.get("public_origin_scope_reviewed") is False and data.get("distribution_rights_reviewed") is False,
          "unexpected ordinary public origin pin set")
     return data
@@ -258,8 +260,21 @@ def recursive_git_selection(root,pin,repos,rust=None):
     """
     expected={r["relative_repository"]:r for r in pin["git_repositories"]}
     observed={r["relative_repository"]:r for r in repos}
-    need(len(expected)==len(pin["git_repositories"]) and len(observed)==len(repos) and observed==expected and "." in expected,"recursive pinned Git repo identity drift")
-    selected=[];excluded=[];missing=[];acquired=[];seen=set();visited=set();total=0
+    need(len(expected)==len(pin["git_repositories"]) and len(observed)==len(repos) and observed==expected,"recursive pinned Git repo identity drift")
+    custom="root_origins" in pin
+    if custom:
+        roots=pin["root_origins"];overrides=pin["gitlink_overrides"]
+        need(roots and set(roots)<=set(expected) and set(overrides)<=set(roots) and "." not in overrides,"custom Git root/override pin coverage")
+        for path,origin in roots.items():
+            if path!=".":path_parts(path)
+            need(set(origin)=={"public_origin","recipe_revision","actual_commit"} and expected[path]["commit"]==origin["actual_commit"]
+                 and exact_public_git_url(origin["public_origin"],origin["public_origin"]) is not None,"explicit recipe Git root identity")
+            if re.fullmatch(r"[0-9a-f]{40}",origin["recipe_revision"]):
+                need(origin["recipe_revision"]==origin["actual_commit"],"explicit recipe Git commit differs")
+    else:
+        need("." in expected,"recursive source missing root")
+        roots={".":{"public_origin":pin["public_origin"],"actual_commit":expected["."]["commit"]}};overrides={}
+    selected=[];excluded=[];missing=[];acquired=[];overridden=[];seen=set();visited={};total=0
     vendor=pin.get("vendor_receipt") is not None
     def add(row,reason):
         nonlocal total
@@ -270,7 +285,7 @@ def recursive_git_selection(root,pin,repos,rust=None):
         else:selected.append(row)
     def visit(rel,origin,depth):
         need(depth<=16 and rel not in visited,"recursive Gitlink cycle or depth")
-        visited.add(rel);record=expected[rel];repo=root if rel=="." else root.joinpath(*path_parts(rel));need(repo.is_dir() and not repo.is_symlink() and repo.resolve(strict=True)==repo,"acquired Gitlink checkout alias")
+        visited[rel]=origin;record=expected[rel];repo=root if rel=="." else root.joinpath(*path_parts(rel));need(repo.is_dir() and not repo.is_symlink() and repo.resolve(strict=True)==repo,"acquired Gitlink checkout alias")
         entries=git_tree(repo,record);modules=gitmodules(repo,entries)
         for name,(mode,kind,oid) in entries.items():
             path=name if rel=="." else rel+"/"+name
@@ -283,8 +298,22 @@ def recursive_git_selection(root,pin,repos,rust=None):
                 info={"path":path,"commit":oid,"public_origin":url,"update":mod["update"]}
                 if path in expected:
                     need(url is not None,"unreviewed acquired public Gitlink URL form or host")
-                    child=expected[path];need(child["commit"]==oid,"acquired Gitlink commit differs from parent")
-                    acquired.append({**info,"tree":child["tree"]});visit(path,url,depth+1)
+                    child=expected[path]
+                    override=overrides.get(path)
+                    if override is not None:
+                        declared=roots[path]
+                        need(override=={"parent_commit":oid,"parent_origin":url,"parent_update":mod["update"],
+                                        "actual_commit":child["commit"],"actual_origin":declared["public_origin"]}
+                             and child["commit"]!=oid,"recipe Gitlink override identity drift")
+                        actual_origin=declared["public_origin"]
+                        overridden.append({"path":path,**override,"parent_gitlink_acquired":False})
+                        acquired.append({"path":path,"commit":child["commit"],"public_origin":actual_origin,
+                                         "tree":child["tree"],"recipe_override":True})
+                        visit(path,actual_origin,depth+1)
+                    else:
+                        need(child["commit"]==oid,"acquired Gitlink commit differs from parent")
+                        if path in roots:need(roots[path]["public_origin"]==url,"recipe child public origin differs")
+                        acquired.append({**info,"tree":child["tree"]});visit(path,url,depth+1)
                 else:
                     need(absent_gitlink(repo,name),"unobserved Gitlink directory contains source")
                     missing.append(info)
@@ -294,10 +323,15 @@ def recursive_git_selection(root,pin,repos,rust=None):
                 row,reason=generated_record(root,name,rust["effective_lock_sha256"])
             else:row,reason=tracked_record(repo,name,mode,oid)
             row={**row,"path":path};add(row,reason)
-    root_origin=exact_public_git_url(pin["public_origin"],pin["public_origin"])
-    need(root_origin is not None,"recursive public source root URL")
-    visit(".",root_origin,0)
-    need(visited==set(expected),"unbound recursive source repository")
+    # A fixed recipe can independently clone several public roots. Those
+    # exact paths/commits/origins are explicit pins, not a broad arbitrary
+    # multi-repository allowance. Root traversal comes before nested overrides.
+    for rel,source in sorted(roots.items(),key=lambda item:(0 if item[0]=="." else len(path_parts(item[0])),item[0])):
+        origin=exact_public_git_url(source["public_origin"],source["public_origin"])
+        need(origin is not None,"recursive public source root URL")
+        if rel in visited:need(visited[rel]==origin,"explicit root traversal origin differs")
+        else:visit(rel,origin,0)
+    need(set(visited)==set(expected) and {r["path"] for r in overridden}==set(overrides),"unbound recursive source repository or recipe override")
     if vendor:
         need(rust is not None,"missing recursive vendor observation")
         for row,reason in vendor_rows(root,rust,pin):add(row,reason)
@@ -305,17 +339,33 @@ def recursive_git_selection(root,pin,repos,rust=None):
     missing.sort(key=lambda x:x["path"]);acquired.sort(key=lambda x:x["path"])
     if "known_unacquired_gitlinks" in pin:need(missing==pin["known_unacquired_gitlinks"],"known unacquired Gitlink identity drift")
     selected=prune_unresolved_links(selected,excluded)
-    return selected,excluded,acquired,missing,vendor
+    return selected,excluded,acquired,missing,vendor,sorted(overridden,key=lambda x:x["path"])
 
 
-def recursive_witness(root,name,dh,repos,pin,rust=None):
+def recursive_witness(root,name,dh,repos,pin,rust=None,*,archive_cwd=None):
     need(dh==pin["download_command_sha256"],"recursive pinned download command drift")
-    selected,excluded,acquired,missing,vendor=recursive_git_selection(root,pin,repos,rust)
+    selected,excluded,acquired,missing,vendor,overridden=recursive_git_selection(root,pin,repos,rust)
+    archive_relative=None
+    if "root_origins" in pin:
+        archive_relative=pin["archive_root_relative"]
+        # Upstream download.sh writes tar from its current shell directory,
+        # which may differ from WORKDIR after the exact custom recipe eval.
+        # Verify that actual cwd before cache creation instead of guessing paths.
+        expected_cwd=root if archive_relative=="." else root.joinpath(*path_parts(archive_relative))
+        need(archive_cwd is not None and archive_cwd==expected_cwd and expected_cwd.resolve(strict=True)==expected_cwd,"custom acquisition archive root differs from exact recipe")
+        if archive_relative!=".":
+            prefix=archive_relative+"/"
+            need(not acquired and not missing and not overridden and not vendor and set(pin["root_origins"])=={archive_relative},"unsupported nested custom archive root scope")
+            need(all(r["path"].startswith(prefix) for r in selected+excluded),"source selection outside actual archive root")
+            selected=[{**r,"path":r["path"][len(prefix):]} for r in selected]
+            excluded=[{**r,"path":r["path"][len(prefix):]} for r in excluded]
+            selected=prune_unresolved_links(selected,excluded)
     need(selected,"empty recursive source selection")
     return {"schema":SCHEMA,"stage":name,"download_command_sha256":dh,"source_rights_reviewed":False,
             "complete_corresponding_source_verified":False,"public_origin_scope_reviewed":False,
-            "status":"PINNED_PUBLIC_GIT_TRACKED_SELECTION","public_origin":pin["public_origin"],
+            "status":"PINNED_PUBLIC_GIT_TRACKED_SELECTION",**({"explicit_source_roots":pin["root_origins"]} if "root_origins" in pin else {"public_origin":pin["public_origin"]}),
             "git_repository":pin["git_repositories"][0],"acquired_gitlinks":acquired,"unresolved_gitlinks":missing,
+            "recipe_overridden_gitlinks":overridden,**({"archive_root_relative":archive_relative} if archive_relative is not None else {}),
             "selected":sorted(selected,key=lambda r:r["path"]),"excluded":sorted(excluded,key=lambda r:r["path"]),
             "tracked_selection_complete":not excluded and not missing,"locked_vendor_members_verified":vendor}
 
@@ -323,6 +373,8 @@ def recursive_witness(root,name,dh,repos,pin,rust=None):
 def witness(root,name,dh,repos,pins,rust=None):
     base={"schema":SCHEMA,"stage":name,"download_command_sha256":dh,"source_rights_reviewed":False,
           "complete_corresponding_source_verified":False,"public_origin_scope_reviewed":False}
+    custom=pins.get("custom_git",{}).get(name)
+    if custom is not None:return recursive_witness(root,name,dh,repos,custom,rust,archive_cwd=Path.cwd().resolve(strict=True))
     recursive=pins.get("recursive_git",{}).get(name)
     if recursive is not None and not recursive.get("special_non_git_pending"):
         return recursive_witness(root,name,dh,repos,recursive,rust)

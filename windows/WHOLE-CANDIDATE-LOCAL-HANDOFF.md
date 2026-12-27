@@ -237,19 +237,49 @@ not a complete corresponding-source finding.
 Unresolved or escaping tracked symlinks and any dependents are explicitly
 withheld by the acquisition witness; emitted TARs still re-verify actual
 link-chain containment. Unknown nested material and sensitive-looking names
-remain excluded. Overall 78 of 90 strategies now support selected source
-members (58 ordinary Git, rav1e, 17 recursive including librsvg, and the two
-joined AMF/gnulib pre-deletion capture strategies). Ten recursive strategies
-still have missing Gitlinks. Twelve whole strategies remain explicitly
-unresolved, including GLib pending its wrap witness and SVN/Opus special
-acquisition. Never interpret supported selection
-as complete source or public distribution rights.
+remain excluded. Overall 87 of 90 strategies now support selected source members (58
+ordinary Git, rav1e, 17 recursive including librsvg, two joined AMF/gnulib
+pre-deletion capture strategies, GLib's verified wrap, and eight explicit
+fixed custom Git strategies). Ten recursive strategies still have missing
+Gitlinks; two explicit Gitlink overrides record original parent commits not
+acquired. Three whole strategies remain explicitly unresolved: LAME SVN,
+Opus model/autotools source and shaderc DEPS. Never interpret supported
+selection as complete source or public distribution rights.
+
+### Fixed custom Git root selection
+
+Eight exact historical custom recipes acquire thirteen public Git roots:
+mingw, libpsl/list, OpenCL headers/loader, Vulkan-Shim-Loader/headers,
+three FFmpeg nv-codec-headers trees, OpenAPV, SVT-AV1 and uavs3d. The reviewed
+pin file binds each exact recipe blob and download command plus repository
+path/origin/recipe revision/actual observed commit/tree/listing. Actual
+acquisition witnesses must match the whole root tuple set; no unbound or
+unexpected root is selected. The original mingw recipe changes shell cwd
+into `mingw` during acquisition, so the upstream TAR is written from that
+subdirectory rather than the WORKDIR used for Git observations. Its exact
+policy checks actual inherited cwd and remaps only the witnessed `mingw/`
+paths to archive-relative names, then rechecks symlink containment. The
+other seven custom strategies require WORKDIR itself as TAR root.
+
+Two recipes intentionally clone a different public commit at an existing
+Gitlink path. libpsl's parent Gitlink `list` is `e1b8015c...`, while the
+actual recipe explicitly clones `fb7b2f6c...`; Vulkan-Shim-Loader's
+`Vulkan-Headers` parent Gitlink is `b5c8f996...`, while its recipe pins
+`v1.4.372`, observed actual commit `b32b336a...`. The exact upstream parent
+Gitlink and `.gitmodules` origins were reviewed against the public pinned
+source. Require both the original parent identity and actual explicit
+recipe override origin/commit; record the parent Gitlink as not acquired
+instead of fabricating source correspondence to it. The actual override
+source tree is selected from exact witnessed Git blobs. No feature or
+build input is altered, and this provenance does not establish distribution
+rights or the original parent's source obligation.
 
 The AMF `57ee0cfb...` and gnulib `8682727b...` pre-deletion witnesses
 are handled by the separate special-source capture (no modification of
 post-deletion build inputs). Remaining fixed identities include LAME SVN
-revision 7175 + autoreconf, GLib proxy-libintl wrap SHA `f7a1cbd7...`, and
-Opus model archive SHA `a5177ec6...`. Their exact URLs, full digests and
+revision 7175 + autoreconf, Opus model archive SHA `a5177ec6...`, and
+shaderc public DEPS (seven explicit Git sources). GLib proxy-libintl wrap SHA
+`f7a1cbd7...` is now handled by its separately verified source helper. Their exact URLs, full digests and
 pending source-policy conditions are recorded in the pin file. No codec or
 HDR feature is removed to avoid source-policy work.
 

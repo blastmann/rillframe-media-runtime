@@ -82,6 +82,62 @@ class PublicSourceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"unobserved Gitlink directory"):
                 p.recursive_witness(root,"fixture","d"*64,repos,pin)
 
+    def test_exact_custom_recipe_pins_and_two_parent_gitlink_overrides(self):
+        pins=p.public_pins(Path(__file__).with_name("public-source-origin-pins.json"))["custom_git"]
+        self.assertEqual(set(pins),{"10-mingw","40-libpsl","45-opencl","45-vulkan-loader","50-ffnvcodec","50-openapv","50-svtav1","50-uavs3d"})
+        self.assertEqual(sum(len(pin["git_repositories"]) for pin in pins.values()),13)
+        self.assertEqual(pins["40-libpsl"]["gitlink_overrides"]["list"]["parent_commit"],"e1b8015c3b2f0f4f8c18659c2480fc1a22c07b20")
+        self.assertEqual(pins["40-libpsl"]["root_origins"]["list"]["actual_commit"],"fb7b2f6c14cfb03225337305b59adbc9a0fadc1e")
+        self.assertEqual(pins["45-vulkan-loader"]["gitlink_overrides"]["Vulkan-Headers"]["parent_commit"],"b5c8f996196ba4aa6d8f97e52b5d3b6e70f7e4e2")
+        self.assertEqual(pins["45-vulkan-loader"]["root_origins"]["Vulkan-Headers"]["recipe_revision"],"v1.4.372")
+
+    @unittest.skipUnless(shutil.which("git"),"Git fixture")
+    def test_explicit_recipe_override_and_multi_root_checkout(self):
+        with tempfile.TemporaryDirectory() as t:
+            home=Path(t).resolve();root=home/"root";root.mkdir();child=root/"list";child.mkdir()
+            def git(repo,*args):return subprocess.check_output(["git","-C",str(repo),*args],stderr=subprocess.DEVNULL)
+            def init(repo):
+                git(repo,"init","-q");git(repo,"config","user.email","fixture@example.invalid");git(repo,"config","user.name","Fixture")
+            def commit(repo):
+                git(repo,"commit","-qm","fixture");return git(repo,"rev-parse","HEAD").decode().strip()
+            def identity(repo,relative):
+                head=git(repo,"rev-parse","HEAD").decode().strip();tree=git(repo,"rev-parse","HEAD^{tree}").decode().strip();listing=git(repo,"ls-tree","-r","-z","--full-tree",head)
+                return {"relative_repository":relative,"commit":head,"tree":tree,"git_tree_listing_sha256":hashlib.sha256(listing).hexdigest(),
+                        "raw_commit_sha256":hashlib.sha256(git(repo,"cat-file","commit",head)).hexdigest(),"gitlink_count":sum(r.startswith(b"160000 commit ") for r in listing.split(b"\0"))}
+            init(child);(child/"list.txt").write_text("explicit source override");git(child,"add","list.txt");child_id=commit(child)
+            init(root);(root/"root.c").write_text("root")
+            (root/".gitmodules").write_text('[submodule "list"]\npath = list\nurl = https://github.com/example/list\n')
+            git(root,"add","root.c",".gitmodules");original="c"*40;git(root,"update-index","--add","--cacheinfo",f"160000,{original},list");root_id=commit(root)
+            repos=[identity(root,"."),identity(child,"list")]
+            roots={".":{"public_origin":"https://github.com/example/root.git","recipe_revision":root_id,"actual_commit":root_id},
+                   "list":{"public_origin":"https://github.com/example/list.git","recipe_revision":child_id,"actual_commit":child_id}}
+            override={"parent_commit":original,"parent_origin":"https://github.com/example/list","parent_update":"default","actual_commit":child_id,"actual_origin":"https://github.com/example/list.git"}
+            pin={"download_command_sha256":"a"*64,"git_repositories":repos,"root_origins":roots,"gitlink_overrides":{"list":override},"archive_root_relative":"."}
+            result=p.recursive_witness(root,"fixture","a"*64,repos,pin,archive_cwd=root)
+            self.assertEqual({r["path"] for r in result["selected"]},{".gitmodules","root.c","list/list.txt"})
+            self.assertEqual(result["recipe_overridden_gitlinks"],[{"path":"list",**override,"parent_gitlink_acquired":False}])
+            self.assertEqual(result["acquired_gitlinks"][0]["commit"],child_id)
+            self.assertFalse(result["complete_corresponding_source_verified"])
+            with self.assertRaisesRegex(ValueError,"recipe Gitlink override identity drift"):
+                p.recursive_witness(root,"fixture","a"*64,repos,{**pin,"gitlink_overrides":{"list":{**override,"parent_commit":"d"*40}}},archive_cwd=root)
+            with self.assertRaisesRegex(ValueError,"Gitlink commit differs from parent"):
+                p.recursive_witness(root,"fixture","a"*64,repos,{**pin,"gitlink_overrides":{}},archive_cwd=root)
+            outer=home/"multi";outer.mkdir();multi_repos=[];multi_roots={}
+            for rel in ("headers","loader"):
+                repo=outer/rel;repo.mkdir();init(repo);(repo/"source.c").write_text(rel);git(repo,"add","source.c");cid=commit(repo)
+                multi_repos.append(identity(repo,rel));multi_roots[rel]={"public_origin":"https://github.com/example/"+rel+".git","recipe_revision":cid,"actual_commit":cid}
+            multi={"download_command_sha256":"a"*64,"git_repositories":multi_repos,"root_origins":multi_roots,"gitlink_overrides":{},"archive_root_relative":"."}
+            actual=p.recursive_witness(outer,"multi","a"*64,multi_repos,multi,archive_cwd=outer)
+            self.assertEqual({r["path"] for r in actual["selected"]},{"headers/source.c","loader/source.c"})
+            with self.assertRaisesRegex(ValueError,"unbound recursive source repository"):
+                p.recursive_witness(outer,"multi","a"*64,multi_repos,{**multi,"root_origins":{"headers":multi_roots["headers"]}},archive_cwd=outer)
+            nested={"download_command_sha256":"a"*64,"git_repositories":[multi_repos[0]],"root_origins":{"headers":multi_roots["headers"]},"gitlink_overrides":{},"archive_root_relative":"headers"}
+            selected=p.recursive_witness(outer,"nested","a"*64,[multi_repos[0]],nested,archive_cwd=outer/"headers")
+            self.assertEqual({r["path"] for r in selected["selected"]},{"source.c"})
+            self.assertEqual(selected["archive_root_relative"],"headers")
+            with self.assertRaisesRegex(ValueError,"archive root differs"):
+                p.recursive_witness(outer,"nested","a"*64,[multi_repos[0]],nested,archive_cwd=outer)
+
     def test_source_witness_excludes_symlink_chain_escape_without_copying_target(self):
         rows=[{"path":"dir/ln","type":"symlink","link_target":".."},
               {"path":"dir/link","type":"symlink","link_target":"ln/../outside"},

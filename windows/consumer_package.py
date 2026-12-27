@@ -261,6 +261,12 @@ def stage_source_companion(root, graph, direct, runtime, output, run):
             record["acquisition_tracked_witness_sha256"]=witness_row["sha256"]
             if witness.get("acquired_gitlinks"):
                 record["acquired_gitlinks"]=witness["acquired_gitlinks"]
+            if witness.get("recipe_overridden_gitlinks"):
+                record["recipe_overridden_gitlinks"]=witness["recipe_overridden_gitlinks"]
+                unresolved.append({"source":name,"reason":"recipe_override_parent_gitlink_not_acquired","gitlinks":witness["recipe_overridden_gitlinks"]})
+            if witness.get("explicit_source_roots"):
+                record["explicit_source_roots"]=witness["explicit_source_roots"]
+                record["archive_root_relative"]=witness["archive_root_relative"]
             if record["unknown_payload_member_count"]:
                 unresolved.append({"source":name,"reason":"untracked_acquisition_payload_unreviewed"})
             stage.rows[name]=record["filtered"];stage.total+=record["filtered"]["bytes"]
