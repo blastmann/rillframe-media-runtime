@@ -48,8 +48,9 @@ promoted. See
 [BUILDING.md#android-evaluation-release](BUILDING.md#android-evaluation-release)
 for the validation and promotion steps.
 
-All Actions artifacts (14-day retention) and versioned releases are
-**evaluation pre-releases**, not redistribution approval. Device/runtime
+Runtime build artifacts produced by `android.yml` and `windows.yml` are
+retained for 14 days and are for evaluation only; published versioned releases
+are **evaluation pre-releases**, not redistribution approval. Device/runtime
 testing is separate; review all upstream licenses, corresponding sources,
 notices, toolchain terms, and relinking obligations before public distribution.
 
