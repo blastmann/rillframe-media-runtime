@@ -26,6 +26,22 @@ class PublicSourceTests(unittest.TestCase):
         self.assertEqual([x["update"] for x in librsvg["known_unacquired_gitlinks"]],["none","none"])
         self.assertEqual(librsvg["vendor_receipt"]["vendor"]["registry_packages"],350)
 
+    def test_finite_reviewed_checkout_stage_descriptors(self):
+        pins=p.public_pins(Path(__file__).with_name("public-source-origin-pins.json"))["ordinary_git"]
+        counts={"45-libffi":4,"45-libsamplerate":1,"45-xxhash":5,"45-zstd":33,
+                "50-libcurl":4,"50-libwebp":1,"50-onevpl":6}
+        self.assertEqual(set(p.PINNED_CRLF_CHECKOUTS),{(stage,".") for stage in counts})
+        self.assertEqual(sum(counts.values()),54)
+        for (stage,relative),(origin,commit,attrs,files) in p.PINNED_CRLF_CHECKOUTS.items():
+            self.assertEqual(origin,pins[stage]["public_origin"])
+            self.assertEqual(commit,pins[stage]["git_repository"]["commit"])
+            self.assertEqual(len(files),counts[stage])
+            self.assertEqual(set(attrs),{".gitattributes","projects/Windows/tmpl/.gitattributes"}
+                if stage=="50-libcurl" else {".gitattributes"})
+            for path,(oid,digest) in {**attrs,**files}.items():
+                self.assertEqual(len(oid),40);self.assertTrue(p.SHA.fullmatch(digest));self.assertFalse(p.secret_name(path))
+        self.assertIsNone(p.pinned_checkout_scope(Path("."),"45-libffi","unexpected",None,None,{}))
+
     def test_exact_libffi_crlf_checkout_transform(self):
         pins=p.public_pins(Path(__file__).with_name("public-source-origin-pins.json"))
         pin=pins["ordinary_git"]["45-libffi"]
@@ -39,27 +55,47 @@ class PublicSourceTests(unittest.TestCase):
             b"100644 blob "+blob.encode()+b"\t"+path.encode()+b"\0" for path,(blob,_) in p.LIBFFI_CRLF.items())
         with tempfile.TemporaryDirectory() as t:
             root=Path(t).resolve();(root/".gitattributes").write_bytes(p.LIBFFI_ATTRIBUTES)
-            p.libffi_checkout_scope(root,pin,listing)
+            p.pinned_checkout_scope(root,"45-libffi",".",pin["public_origin"],pin["git_repository"]["commit"],p.pinned_checkout_entries(listing))
             with self.assertRaisesRegex(ValueError,"source"):
-                p.libffi_checkout_scope(root,{**pin,"public_origin":"https://example.invalid"},listing)
+                p.pinned_checkout_scope(root,"45-libffi",".","https://example.invalid",pin["git_repository"]["commit"],p.pinned_checkout_entries(listing))
             with self.assertRaisesRegex(ValueError,"attributes scope"):
-                p.libffi_checkout_scope(root,pin,listing+b"100644 blob "+b"a"*40+b"\tother/.gitattributes\0")
+                p.pinned_checkout_scope(root,"45-libffi",".",pin["public_origin"],pin["git_repository"]["commit"],p.pinned_checkout_entries(listing+b"100644 blob "+b"a"*40+b"\tother/.gitattributes\0"))
             path=root/name;path.parent.mkdir(parents=True);path.write_bytes(raw.replace(b"\n",b"\r\n"))
             with self.assertRaisesRegex(ValueError,"blob differs"):p.tracked_record(root,name,"100644",oid)
             with patch.object(p.subprocess,"check_output",return_value=raw):
-                row,reason=p.libffi_checkout_record(root,name,"100644",oid)
+                row,reason=p.pinned_checkout_record(root,p.LIBFFI_CRLF,name,"100644",oid)
                 self.assertIsNone(reason);self.assertEqual(row["content_sha256"],sha);self.assertEqual(row["bytes"],165)
                 for wrong in ("msvc_build/unknown.vcxproj.user",name+".tmp"):
-                    with self.assertRaisesRegex(ValueError,"unreviewed libffi"):p.libffi_checkout_record(root,wrong,"100644",oid)
-                with self.assertRaisesRegex(ValueError,"unreviewed libffi"):p.libffi_checkout_record(root,name,"100644","a"*40)
+                    with self.assertRaisesRegex(ValueError,"unreviewed pinned"):p.pinned_checkout_record(root,p.LIBFFI_CRLF,wrong,"100644",oid)
+                with self.assertRaisesRegex(ValueError,"unreviewed pinned"):p.pinned_checkout_record(root,p.LIBFFI_CRLF,name,"100644","a"*40)
                 path.write_bytes(raw)
-                with self.assertRaisesRegex(ValueError,"checksum changed"):p.libffi_checkout_record(root,name,"100644",oid)
+                with self.assertRaisesRegex(ValueError,"checksum changed"):p.pinned_checkout_record(root,p.LIBFFI_CRLF,name,"100644",oid)
                 path.write_bytes(raw.replace(b"\n",b"\r\n")+b"tampered")
-                with self.assertRaisesRegex(ValueError,"checksum changed"):p.libffi_checkout_record(root,name,"100644",oid)
+                with self.assertRaisesRegex(ValueError,"checksum changed"):p.pinned_checkout_record(root,p.LIBFFI_CRLF,name,"100644",oid)
             with patch.object(p.subprocess,"check_output",return_value=raw+b"changed"):
-                with self.assertRaisesRegex(ValueError,"source blob changed"):p.libffi_checkout_record(root,name,"100644",oid)
+                with self.assertRaisesRegex(ValueError,"source blob changed"):p.pinned_checkout_record(root,p.LIBFFI_CRLF,name,"100644",oid)
             (root/".gitattributes").write_bytes(b"unknown")
-            with self.assertRaisesRegex(ValueError,"blob differs"):p.libffi_checkout_scope(root,pin,listing)
+            with self.assertRaisesRegex(ValueError,"blob differs"):p.pinned_checkout_scope(root,"45-libffi",".",pin["public_origin"],pin["git_repository"]["commit"],p.pinned_checkout_entries(listing))
+
+    def test_exact_libsamplerate_crlf_checkout_transform(self):
+        pin=p.public_pins(Path(__file__).with_name("public-source-origin-pins.json"))["ordinary_git"]["45-libsamplerate"]
+        attrs=b"# enforce correct file-extensions\n*.ac text eol=lf\n*.am text eol=lf\n*.m4 text eol=lf\n*.pc text eol=lf\n*.spec text eol=lf\n*.sh text eol=lf\n\n*.bat text eol=crlf\n*.def text eol=crlf\n*.msvc text eol=crlf\n\n# repository configuration excluded from the archive\n.git*      \texport-ignore\n.travis.yml\texport-ignore\n"
+        raw=b"EXPORTS\n\nsrc_new \t\t\t\t@1\nsrc_delete\t\t\t\t@2\n\nsrc_get_name\t\t\t@10\nsrc_get_description\t\t@11\nsrc_get_version\t\t\t@12\n\nsrc_process\t\t\t\t@20\nsrc_reset\t\t\t\t@21\nsrc_set_ratio\t\t\t@22\nsrc_clone\t\t\t\t@23\n\nsrc_error\t\t\t\t@30\nsrc_strerror\t\t\t@31\n\nsrc_simple\t\t\t\t@40\n\nsrc_is_valid_ratio\t\t@50\n\nsrc_callback_new\t\t@60\nsrc_callback_read\t\t@61\n\nsrc_short_to_float_array\t@70\nsrc_float_to_short_array\t@71\nsrc_int_to_float_array\t\t@80\nsrc_float_to_int_array\t\t@81\n\nsrc_get_channels\t\t@90\n"
+        name="Win32/libsamplerate-0.def";oid,digest=p.LIBSAMPLERATE_CRLF[name]
+        entries={".gitattributes":("100644","blob",p.LIBSAMPLERATE_ATTRIBUTES_BLOB),name:("100644","blob",oid)}
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t).resolve();(root/".gitattributes").write_bytes(attrs);dest=root/name;dest.parent.mkdir();dest.write_bytes(raw.replace(b"\n",b"\r\n"))
+            files=p.pinned_checkout_scope(root,"45-libsamplerate",".",pin["public_origin"],pin["git_repository"]["commit"],entries)
+            self.assertEqual(files,p.LIBSAMPLERATE_CRLF)
+            self.assertIsNone(p.pinned_checkout_scope(root,"45-other",".",pin["public_origin"],pin["git_repository"]["commit"],entries))
+            with self.assertRaisesRegex(ValueError,"blob differs.*path_sha256="):p.tracked_record(root,name,"100644",oid)
+            with patch.object(p.subprocess,"check_output",return_value=raw):
+                row,reason=p.pinned_checkout_record(root,files,name,"100644",oid)
+                self.assertIsNone(reason);self.assertEqual(row["bytes"],477);self.assertEqual(row["content_sha256"],digest)
+                dest.write_bytes(raw)
+                with self.assertRaisesRegex(ValueError,"checksum changed"):p.pinned_checkout_record(root,files,name,"100644",oid)
+            with self.assertRaisesRegex(ValueError,"tree member drift"):
+                p.pinned_checkout_scope(root,"45-libsamplerate",".",pin["public_origin"],pin["git_repository"]["commit"],{**entries,name:("100644","blob","a"*40)})
 
     @unittest.skipUnless(shutil.which("git"),"Git fixture")
     def test_actual_git_blob_witness_excludes_untracked_sensitive_nested(self):
