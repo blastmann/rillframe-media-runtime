@@ -183,7 +183,7 @@ def witness(root,name,dh,repos,pins,rust=None):
     root=root.resolve(strict=True)
     pin=pins["explicit_origin_candidates"][STAGE]
     need(name==STAGE and dh==pin["download_command_sha256"]==DOWNLOAD_SHA and rust is None,"Opus source stage identity drift")
-    repo,selected,excluded=special.selection(root,COMMIT,tree=TREE)
+    repo,selected,excluded=special.selection(root,COMMIT,tree=TREE,checkout_stage=STAGE,checkout_origin=pin["origin"])
     need(repos==[repo] and repo["gitlink_count"]==0,"Opus retained Git identity drift")
     need(special.git_bytes(root,"rev-parse","HEAD:autogen.sh").decode().strip()==pin["autogen_git_blob"],
          "Opus autogen Git identity drift")
