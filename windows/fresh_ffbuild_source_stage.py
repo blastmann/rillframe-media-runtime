@@ -255,7 +255,15 @@ def size(root):
     for parent, dirs, files in os.walk(root, followlinks=False):
         dirs[:] = [d for d in dirs if not Path(parent,d).is_symlink()]
         for name in files:
-            s = Path(parent,name).lstat()
+            try:
+                s = Path(parent,name).lstat()
+            except OSError as exc:
+                if exc.errno != errno.ENOENT:
+                    raise
+                # A live Git command can atomically rename config.lock after
+                # enumeration. This sampled check counts the remaining files;
+                # the unchanged postflight check counts the finished tree.
+                continue
             if stat.S_ISREG(s.st_mode):
                 total += s.st_size
     return total

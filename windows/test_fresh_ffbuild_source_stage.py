@@ -127,6 +127,43 @@ class FullStageTests(unittest.TestCase):
             delay.assert_not_called();self.assertEqual(r.run.call_count,1)
             record=p.failure_record(failure.exception);self.assertEqual(record["phase"],"git_init_command");self.assertEqual(record["reason"],"io_no_space");self.assertNotIn("private",json.dumps(record))
 
+    def test_sampled_size_git_atomic_lock_rename_and_postflight(self):
+        with tempfile.TemporaryDirectory() as d:
+            scratch=Path(d)/"scratch";scratch.mkdir();output=Path(d)/"out";output.mkdir()
+            runner=p.Runner(scratch,output)
+            repo=scratch/"winmd";repo.mkdir()
+            (repo/"retained").write_bytes(b"keep")
+            lock=repo/"config.lock";lock.write_bytes(b"write")
+            (output/"output").write_bytes(b"xy")
+            original_lstat=Path.lstat
+            renamed=[]
+            def racing_lstat(path,*args,**kwargs):
+                if path==lock:
+                    path.replace(repo/"config")
+                    renamed.append(path)
+                return original_lstat(path,*args,**kwargs)
+            with mock.patch.object(p,"SCRATCH_CAP",6):
+                with mock.patch.object(Path,"lstat",new=racing_lstat):
+                    runner.check()
+                self.assertEqual(renamed,[lock])
+                self.assertEqual(p.size(scratch),9)
+                self.assertEqual(p.size(output),2)
+                with self.assertRaisesRegex(ValueError,"sampled scratch cap"):
+                    runner.check()
+
+    def test_sampled_size_propagates_other_io_failures(self):
+        import errno
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);entry=root/"required";entry.write_bytes(b"x")
+            original_lstat=Path.lstat
+            for failure in (PermissionError(errno.EACCES,"denied"),OSError(errno.EIO,"device")):
+                def failing_lstat(path,*args,**kwargs):
+                    if path==entry:raise failure
+                    return original_lstat(path,*args,**kwargs)
+                with self.subTest(errno=failure.errno),mock.patch.object(Path,"lstat",new=failing_lstat):
+                    with self.assertRaises(OSError) as caught:p.size(root)
+                    self.assertEqual(caught.exception.errno,failure.errno)
+
     def test_runner_io_substep_and_reap_preserves_original_failure(self):
         import errno,json
         with tempfile.TemporaryDirectory() as d:
