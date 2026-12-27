@@ -21,6 +21,7 @@ import staged_source_manifest as direct_manifest
 import direct_media_profile as profile
 import public_source_policy as public_policy
 import opus_model_policy as opus_policy
+import lame_svn_policy as lame_policy
 
 MANDATORY={"runtime/libmpv-2.dll","runtime/LICENSE.LGPL","runtime/build-details.md",
            "sources/mpv.tar.gz","sources/ffmpeg.tar.gz","build/recipe.txt",
@@ -173,9 +174,13 @@ def source_without_git(source,row,dest,witness):
             if parent.as_posix() in names:h.need(names[parent.as_posix()]["type"]=="directory","source member below non-directory")
     excluded_paths={r["path"] for r in witness.get("excluded",[])}
     h.need(not excluded_paths&set(expected),"conflicting source witness disposition")
-    unknown=sum(r["type"]!="directory" and ".git" not in r["path"].split("/") and r["path"] not in expected and r["path"] not in excluded_paths for r in old["members"])
+    verified_svn=lame_policy.valid_svn_witness(witness)
+    def svn_admin(path):return verified_svn and path.split("/")[0]==".svn"
+    unknown=sum(r["type"]!="directory" and ".git" not in r["path"].split("/") and not svn_admin(r["path"])
+                and r["path"] not in expected and r["path"] not in excluded_paths for r in old["members"])
     return {"original":old["archive"],"filtered":actual,"selected_member_manifest_sha256":new["member_manifest_sha256"],
-            "members":len(wanted),"excluded_git_admin_members":old["git_admin_member_count"],"excluded_other_members":len(old["members"])-len(wanted)-old["git_admin_member_count"],"unknown_payload_member_count":unknown}
+            "members":len(wanted),"excluded_git_admin_members":old["git_admin_member_count"],"excluded_other_members":len(old["members"])-len(wanted)-old["git_admin_member_count"],"unknown_payload_member_count":unknown,
+            **({"excluded_svn_admin_members":sum(svn_admin(r["path"]) for r in old["members"])} if verified_svn else {})}
 
 
 def direct_source_tar(root, rows, name, dest, run):
@@ -202,7 +207,8 @@ def direct_source_tar(root, rows, name, dest, run):
                     "sources/producer/windows/fresh_whole_prefix.py","sources/producer/windows/direct_media_offline_adapter.py",
                     "sources/producer/windows/public_source_policy.py","sources/producer/windows/public-source-origin-pins.json",
                     "sources/producer/windows/special_source_policy.py","sources/producer/windows/glib_wrap_policy.py",
-                    "sources/producer/windows/opus_model_policy.py",
+                    "sources/producer/windows/opus_model_policy.py","sources/producer/windows/lame_svn_policy.py",
+                    "sources/producer/windows/lame-svn-source-pins.json",
                     "sources/producer/windows/consumer_package.py","sources/producer/windows/source_archive_member_manifest.py",
                     "sources/producer/windows/link_evidence.py","sources/producer/windows/archive_evidence.py",
                     "sources/producer/windows/candidate_manifest.py","sources/producer/windows/link_material_preservation.py"}
@@ -254,6 +260,9 @@ def stage_source_companion(root, graph, direct, runtime, output, run):
             h.need(match is not None and witness.get("stage")==match.group(1) and witness.get("download_command_sha256")==match.group(2),"source witness archive identity")
             if witness.get("status")!="PINNED_PUBLIC_GIT_TRACKED_SELECTION":
                 unresolved.append({"source":name,"reason":"explicit_public_source_policy_missing"});continue
+            if witness.get("generated_autotools_output_terms_reviewed") is False:
+                h.need(lame_policy.valid_svn_witness(witness),"unexpected generated SVN source terms witness")
+                unresolved.append({"source":name,"reason":"generated_lame_autotools_source_terms_unreviewed"})
             if witness.get("public_model_checkpoint_terms_reviewed") is False:
                 h.need(witness.get("stage")==opus_policy.STAGE and witness.get("model_source_sha256")==opus_policy.MODEL_ARCHIVE_SHA,
                        "unexpected model terms witness")

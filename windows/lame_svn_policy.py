@@ -43,11 +43,12 @@ MAKEFILE_DIRS=("", "ACM","ACM/ADbg","ACM/ddk","ACM/tinyxml","Dll","debian",
                "doc","doc/html","doc/man","dshow","frontend","include","libmp3lame",
                "libmp3lame/vector","mac","misc","mpglib","test","test/unit","vc_solution")
 GENERATED={
-    "aclocal.m4","configure","config.h.in","config.h.in~","compile","config.guess",
+    "aclocal.m4","configure","config.h.in","compile","config.guess",
     "config.sub","depcomp","INSTALL","install-sh","ltmain.sh","missing","test-driver",
     "frontend/depcomp","libmp3lame/depcomp","misc/depcomp","mpglib/depcomp",
     "m4/libtool.m4","m4/ltoptions.m4","m4/ltsugar.m4","m4/ltversion.m4","m4/lt~obsolete.m4",
 }|{(folder+"/" if folder else "")+"Makefile.in" for folder in MAKEFILE_DIRS}
+BACKUPS={"config.h.in~","configure~","aclocal.m4~"}
 
 
 def need(ok,msg):
@@ -155,7 +156,8 @@ def observe_file(root,name):
 def pristine_files(root,manifest):
     need((root/".svn").is_dir() and not (root/".svn").is_symlink(),"LAME SVN root missing")
     actual=set();visited=0
-    for directory,dirs,files in os.walk(root,followlinks=False,onerror=lambda err:(_ for _ in ()).throw(err)):
+    def walkerr(err):raise err
+    for directory,dirs,files in os.walk(root,followlinks=False,onerror=walkerr):
         p=Path(directory)
         visited+=len(dirs)+len(files);need(visited<=MAX_ROWS,"LAME pristine inventory cap")
         if p==root:dirs[:]=[name for name in dirs if name!=".svn"]
@@ -205,8 +207,10 @@ def valid_svn_witness(witness):
 def generated_text(root,name,row,reason,head):
     need(reason is None and row["bytes"]<=MAX_GENERATED and b"\0" not in head,"unsafe LAME regenerated source")
     path=root.joinpath(*policy.path_parts(name))
-    raw=path.read_bytes()
-    need(len(raw)==row["bytes"] and sha(raw)==row["content_sha256"] and b"\0" not in raw,
+    before=path.lstat()
+    need(stat.S_ISREG(before.st_mode) and before.st_size==row["bytes"],"LAME regenerated output changed kind")
+    with path.open("rb") as f:raw=f.read(MAX_GENERATED+1)
+    need(policy.stable_stat(path.lstat())==policy.stable_stat(before) and len(raw)==row["bytes"] and sha(raw)==row["content_sha256"] and b"\0" not in raw,
          "LAME regenerated output is not stable text")
 
 
@@ -250,6 +254,11 @@ def witness(workdir,name,dh,repos,pins,pre,manifest,*,archive_cwd,svn=local_svn)
         if reason:excluded.append({"path":path,"reason":reason})
         else:selected.append(row)
     for path in sorted(GENERATED-set(expected)):add_generated(path)
+    for path in sorted(BACKUPS-set(expected)):
+        node=root/path
+        if os.path.lexists(node):
+            need(node.is_file() and not node.is_symlink(),"LAME generated backup kind")
+            excluded.append({"path":path,"reason":"known_autoreconf_temporary_backup"})
     cache=root/"autom4te.cache"
     if os.path.lexists(cache):
         need(cache.is_dir() and not cache.is_symlink(),"LAME autom4te cache alias")
