@@ -5,16 +5,16 @@ public-source observer runs. The actual build inputs need not change: capture th
 verified Git tracked members immediately before the existing removal, then verify
 the retained acquisition paths again afterward.
 
-## Integration in the observed package lane
+## Integration in the observed package lane (implemented)
 
-- Mount `windows/special_source_policy.py` read-only beside the existing
+- Mounts `windows/special_source_policy.py` read-only beside the existing
   `/public_source_policy.py` and `/public-source-origin-pins.json` in
-  `fresh_whole_prefix.acquisition_script`. Include the helper in the existing
+  `fresh_whole_prefix.acquisition_script`. Includes the helper in the existing
   HEAD-check and producer source companion file sets.
-- Preserve the original STG and DLHASH (including the upstream bash
+- Preserves the original STG and DLHASH (including the upstream bash
   here-string newline). Immediately before `eval`, in the generated script
-  and only in the explicit public-package path, instrument the original STG.
-  The evaluation line in the *generated* shell script should become:
+  and only in the explicit public-package path, instruments the original STG.
+  The evaluation line in the *generated* shell script becomes:
 
       STG="$(python3 -B /special_source_policy.py instrument "$DLNAME" "$DLHASH" "$STG")"
       eval "set -e; $STG"
