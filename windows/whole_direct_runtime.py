@@ -263,7 +263,7 @@ def guest(digest):
     env=os.environ;ident=handoff.expected_identity(env,whole=True);image=env["RILLFRAME_FRESH_PREFIX_IMAGE_ID"]
     need(whole.IMAGE.fullmatch(image),"direct guest image")
     raw=review.read_exact_owned(Path("/stage/evidence/input.json"),driver.EVIDENCE_CAP);need(whole.sha(raw)==digest,"direct guest input digest")
-    doc=driver.strict(raw,driver.EVIDENCE_CAP);need(set(doc)=={"identity","image","plan_sha256","partitions","producer","adapter","root_keys","retain_local_bytes"} and doc["identity"]==ident and doc["image"]==image and type(doc["retain_local_bytes"]) is bool,"direct guest input shape")
+    doc=driver.strict(raw,driver.EVIDENCE_CAP);need(set(doc)=={"identity","image","plan_sha256","partitions","producer","adapter","root_keys","retain_local_bytes","consumer_relink"} and doc["identity"]==ident and doc["image"]==image and type(doc["retain_local_bytes"]) is bool and type(doc["consumer_relink"]) is bool and (not doc["consumer_relink"] or doc["retain_local_bytes"]),"direct guest input shape")
     paths={p:Path(p) for p in TARGETS};deadline=time.monotonic()+8400
     with held_inputs(paths,deadline) as (keys,verify):
         need(keys==doc["root_keys"],"direct guest physical identity");mounts=guest_mounts(keys)
@@ -325,7 +325,7 @@ def guest(digest):
         verify();need(guest_mounts(keys)==mounts and review.read_exact_owned(Path("/stage/evidence/input.json"),driver.EVIDENCE_CAP)==raw,"direct guest inputs changed")
         handoff.verify_retained(retained,ident,whole=True)
         driver.exact_small_tree(Path("/stage/adapter"),doc["adapter"])
-        full=None
+        full=None;relink=None
         if doc["retain_local_bytes"]:
             # Build output includes its actual subrandr patch; verify against
             # the authentic local reconstructed index and exact derived file.
@@ -340,16 +340,21 @@ def guest(digest):
                                   runtime_root/"runtime",env,image,offline_adapter=doc["adapter"])
             full={"receipt_sha256":file_identity(runtime_root/"runtime"/RUNTIME_RECEIPT)["sha256"],
                   "member_bytes":receipt["member_bytes"],"member_count":len(receipt["members"])}
-        result={"copyout":copyout_identity(WORK,env),"materialization":observed,"cargo_metadata":cargo,"input_sha256":digest,"full_runtime_stage":full}
+            if doc["consumer_relink"]:
+                from relink_smoke import run_guest
+                relink=run_guest(WORK,runtime_root/"runtime",receipt,build_env)
+                verify();need(guest_mounts(keys)==mounts and not driver.process.other_live_guest_processes(),"replacement smoke input/process isolation changed")
+        result={"copyout":copyout_identity(WORK,env),"materialization":observed,"cargo_metadata":cargo,"input_sha256":digest,"full_runtime_stage":full,"relink_smoke":relink}
         sys.stdout.buffer.write(whole.canonical(result));sys.stdout.buffer.flush()
 
 
-def run(work,temp,top,image, *, handoff_root=None):
+def run(work,temp,top,image, *, handoff_root=None, consumer_relink=False):
     """Explicit same-run caller only; no workflow or public artifact path."""
     env=direct_env(os.environ,image);ident=handoff.expected_identity(os.environ,whole=True)
     need(os.name=="posix" and whole.hosted(os.environ)==(work,temp) and top.is_relative_to(temp)
          and top.resolve(strict=True)==top and shutil.disk_usage(temp).free>=10*whole.GIB,"whole direct hosted scratch")
     retain_local_bytes=handoff_root is not None
+    need(type(consumer_relink) is bool and (not consumer_relink or retain_local_bytes),"replacement smoke requires local immutable stage")
     if retain_local_bytes:
         need(handoff_root==top/"local-handoff" and not handoff_root.exists() and not handoff_root.is_symlink()
              and shutil.disk_usage(temp).free>=25*whole.GIB,"direct full local scratch boundary")
@@ -365,7 +370,7 @@ def run(work,temp,top,image, *, handoff_root=None):
         evidence=local/"evidence";evidence.mkdir()
         paths={**{"/stage/direct/"+n:p for n,p in zip(profile.PARTITIONS,retained.roots,strict=True)},"/stage/adapter":derived,"/stage/producer":prod,"/stage/evidence":evidence}
         with held_inputs(paths,time.monotonic()+9000) as (keys,verify):
-            doc={"identity":ident,"image":image,"plan_sha256":retained.plan_sha256,"partitions":list(retained.partitions),"producer":producer,"adapter":adapter,"root_keys":keys,"retain_local_bytes":retain_local_bytes}
+            doc={"identity":ident,"image":image,"plan_sha256":retained.plan_sha256,"partitions":list(retained.partitions),"producer":producer,"adapter":adapter,"root_keys":keys,"retain_local_bytes":retain_local_bytes,"consumer_relink":consumer_relink}
             raw=whole.canonical(doc);need(len(raw)<=driver.EVIDENCE_CAP,"direct guest input cap");digest=whole.sha(raw);review.write_new(evidence/"input.json",raw)
             flags=[v for k,val in env.items() for v in ("-e",f"{k}={val}")]
             mounts=[v for k,p in paths.items() for v in ("--mount",host.bind(p,k))]
@@ -376,7 +381,7 @@ def run(work,temp,top,image, *, handoff_root=None):
                 info=json.loads(whole.cmd(["docker","inspect",cid],capture=True));need(len(info)==1,"direct inspect cardinality")
                 inspect_boundary(info[0],cid,image,paths,env,digest,image_env);verify()
                 raw_result=whole.cmd(["docker","start","-a",cid],capture=True,timeout=8700);need(len(raw_result)<=driver.EVIDENCE_CAP,"direct result bound")
-                result=driver.strict(raw_result,driver.EVIDENCE_CAP);need(set(result)=={"copyout","materialization","cargo_metadata","input_sha256","full_runtime_stage"} and result["input_sha256"]==digest,"direct result identity")
+                result=driver.strict(raw_result,driver.EVIDENCE_CAP);need(set(result)=={"copyout","materialization","cargo_metadata","input_sha256","full_runtime_stage","relink_smoke"} and result["input_sha256"]==digest,"direct result identity")
                 observed=result["materialization"];validate_materialization(observed,doc)
                 cargo=result["cargo_metadata"];need(cargo["metadata_verified"] is True and cargo["status"]=="PASS" and cargo["lock_unchanged"] is True and whole.SHA.fullmatch(cargo["cargo_sha256"]) and whole.SHA.fullmatch(cargo["rustc_sha256"]),"direct Cargo metadata receipt")
                 state=json.loads(whole.cmd(["docker","inspect",cid],capture=True))[0]["State"];need(not state["Running"] and state["ExitCode"]==0,"direct guest exit")
@@ -401,6 +406,10 @@ def run(work,temp,top,image, *, handoff_root=None):
                     need(runtime_sha==full["receipt_sha256"] and runtime["member_bytes"]==full["member_bytes"] and len(runtime["members"])==full["member_count"]
                          and runtime["offline_adapter_sha256"]==whole.sha(whole.canonical(adapter)),"direct full runtime stage receipt changed")
                 else:need(full is None,"unexpected direct full runtime stage")
+                if consumer_relink:
+                    from relink_smoke import verify_receipt
+                    verify_receipt(result["relink_smoke"],runtime)
+                else:need(result["relink_smoke"] is None,"unexpected replacement smoke")
             finally:whole.cmd(["docker","rm","-f",cid])
             verify();need(review.read_exact_owned(evidence/"input.json",driver.EVIDENCE_CAP)==raw,"direct host input changed")
             driver.exact_small_tree(derived,adapter);need(whole.sha(manifest.capture(str(prod),ident["revision"]))==producer["manifest_sha256"],"direct producer snapshot changed")
@@ -411,7 +420,7 @@ def run(work,temp,top,image, *, handoff_root=None):
                 direct_sha=file_identity(handoff_root/"direct"/DIRECT_INPUT_RECEIPT)["sha256"]
             receipt={"schema":"whole-direct-runtime-local-v1","identity":ident,"image":image,"input_sha256":digest,"plan_sha256":retained.plan_sha256,
                      "partitions":list(retained.partitions),"materialization":observed,"cargo_metadata":result["cargo_metadata"],"copyout":rows,"runtime_build_network_none":True,
-                     "producer":producer,"adapter":adapter,"runtime_stage_sha256":runtime_sha,"direct_input_stage_sha256":direct_sha,
+                     "producer":producer,"adapter":adapter,"runtime_stage_sha256":runtime_sha,"direct_input_stage_sha256":direct_sha,"relink_smoke":result["relink_smoke"],
                      "readonly_host_inputs":True,"source_acquisition_network_isolated":False,"source_complete":False,"actual_link_closure_verified":False,
                      "source_correspondence_verified":False,"notice_policy_approved":False,"relink_verified":False,
                      "release_authorized":False,"raw_material_uploaded":False}

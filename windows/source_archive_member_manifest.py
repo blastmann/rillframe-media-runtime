@@ -197,11 +197,14 @@ def long_text(raw):
     return valid_text(raw[:-1].decode("utf-8",errors="strict"))
 
 
-def checked_manifest(path, expected_sha256, *, filtered_tar=None, allowed_paths=None, validate_content=None):
+def checked_manifest(path, expected_sha256, *, filtered_tar=None, allowed_paths=None, validate_content=None, capture_paths=None, captured=None):
     # Optional caller-owned TAR stream receives exactly non-.git members;
     # it is not a publication nor a proof of corresponding-source completeness.
     need(allowed_paths is None or (filtered_tar is not None and type(allowed_paths) is set),"archive selection requires output stream")
     need(validate_content is None or (filtered_tar is not None and callable(validate_content)),"archive content validation requires output stream")
+    need((capture_paths is None and captured is None) or (type(capture_paths) is set and len(capture_paths)<=512 and type(captured) is dict and not captured
+         and allowed_paths is not None and capture_paths<=allowed_paths),"bounded selected ordinary notice capture")
+    capture_total=0
     need(type(expected_sha256) is str and whole.SHA.fullmatch(expected_sha256), "expected independent archive SHA-256")
     expected = handoff.file_identity(path)
     need(expected["sha256"] == expected_sha256 and expected["bytes"] > 0, "source archive digest mismatch")
@@ -274,6 +277,10 @@ def checked_manifest(path, expected_sha256, *, filtered_tar=None, allowed_paths=
                              "symlink":tarfile.SYMTYPE,"hardlink":tarfile.LNKTYPE}[kind]
                 member.mode=mode;member.size=size;member.linkname=target
                 filtered_tar.write(member.tobuf(format=tarfile.PAX_FORMAT,encoding="utf-8",errors="strict"))
+            capture=capture_paths is not None and name in capture_paths
+            need(not capture or (emit and kind=="file" and 0<size<=256*1024 and capture_total+size<=24*1024**2),
+                 "notice capture outside bounded selected text")
+            notice=bytearray() if capture else None
             if kind == "file":
                 need(not target, "unexpected regular TAR member link")
                 content_hash = hashlib.sha256()
@@ -285,6 +292,9 @@ def checked_manifest(path, expected_sha256, *, filtered_tar=None, allowed_paths=
                     first=False
                     content_hash.update(content);remaining -= len(content)
                     if emit:filtered_tar.write(content)
+                    if capture:notice.extend(content)
+                if capture:
+                    captured[name]=bytes(notice);capture_total+=size
                 digest = content_hash.hexdigest()
                 padding=stream.exact(-size % 512)
                 header_hash.update(padding)
@@ -305,6 +315,7 @@ def checked_manifest(path, expected_sha256, *, filtered_tar=None, allowed_paths=
         need(handoff.identity(os.fstat(raw.fileno())) == before, "source archive changed during scan")
     need(bool(rows) and handoff.state(path) == before and handoff.file_identity(path) == expected,
          "empty source archive or changed input")
+    need(capture_paths is None or set(captured)==capture_paths,"selected notice capture missing member")
     ordered = [rows[name] for name in sorted(rows)]
     admin = [r for r in ordered if ".git" in r["path"].split("/")]
     other = [r for r in ordered if ".git" not in r["path"].split("/")]

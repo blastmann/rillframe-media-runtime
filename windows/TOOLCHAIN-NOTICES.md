@@ -8,9 +8,9 @@ each actual observed cross-toolchain link input against its already recorded
 same-run bytes and digest. Its result exports basename/digest/count, not raw
 maps, arguments or host paths.
 
-The runtime ZIP and source companion include the six exact upstream public
+The runtime ZIP and source companion include the seven exact upstream public
 GCC/MinGW license notices, including the GCC Runtime Library Exception and
-MinGW runtime notices; each original Git blob is checked.
+MinGW runtime notices and AUTHORS; each original Git blob is checked.
 
 - GCC source: https://github.com/gcc-mirror/gcc/tree/78d4ac73dd391005b895a6148cd9831e28e1208b
 - MinGW-w64 source: https://github.com/mingw-w64/mingw-w64/tree/9b3dd0125792fe94d16cacdc596dbd42fca1b369

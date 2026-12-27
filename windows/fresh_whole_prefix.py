@@ -738,6 +738,11 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
             need(sha(effective)==opus_profile.EFFECTIVE_RECIPE_SHA,"reviewed default-off Opus recipe identity")
             (up/opus.RECIPE).write_bytes(effective)
             recipe_records[opus.RECIPE]["effective_sha256"]=sha(effective)
+            import relink_smoke as relink
+            effective=relink.gme_recipe(read(up/relink.GME_RECIPE))
+            need(sha(effective)==relink.GME_EFFECTIVE_RECIPE_SHA,"reviewed LGPL GME default recipe identity")
+            (up/relink.GME_RECIPE).write_bytes(effective)
+            recipe_records[relink.GME_RECIPE]["effective_sha256"]=sha(effective)
         (up/"Dockerfile").write_bytes(generated.encode())
         names=top/"selected-stages.txt";names.write_text("".join(n+"\n" for n,_ in caches),encoding="ascii")
         acquisition=acquisition_script(read(up/"download.sh"),track_public_sources=stage_consumer);(up/"download.sh").write_bytes(acquisition.encode())
@@ -825,7 +830,7 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
         handoff_root=top/"local-handoff"
         if direct_offline_runtime:
             from whole_direct_runtime import run as run_direct
-            runtime_work,direct_runtime_receipt=run_direct(work,temp,top,image,handoff_root=handoff_root if local_handoff_review is not None else None)
+            runtime_work,direct_runtime_receipt=run_direct(work,temp,top,image,handoff_root=handoff_root if local_handoff_review is not None else None,consumer_relink=stage_consumer)
         else:
             renv={k:e[k] for k in ("GITHUB_ACTIONS","GITHUB_REPOSITORY","GITHUB_REF","GITHUB_EVENT_NAME","GITHUB_RUN_ID",
                                    "GITHUB_RUN_ATTEMPT","GITHUB_SHA","RILLFRAME_CANDIDATE_VERSION","GITHUB_WORKFLOW_REF")}
@@ -856,7 +861,7 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
         before_raw=read(runtime_work/"prefix-before.json");after_raw=read(runtime_work/"prefix-after.json")
         before=json.loads(before_raw);after=json.loads(after_raw)
         require_lcms2_core_only(before);require_lcms2_core_only(after)
-        opus_proof=None
+        opus_proof=None;gme_profile=None
         if stage_consumer:
             # Inspect the exact final immutable image, no host mount or network.
             run_image=["docker","run","--rm","--network","none",image]
@@ -865,6 +870,9 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
             archive_sha=cmd([*run_image,"sha256sum","/opt/ffbuild/"+opus_profile.ARCHIVE],capture=True).decode("ascii").split()[0]
             checked=opus_profile.verify(marker,members,archive_sha,before,after)
             opus_proof={"marker":marker.decode("ascii"),"archive_members":members.decode("ascii"),"verified":checked}
+            gme_members=cmd([*run_image,"bash","-ce",'"${AR:-${FFBUILD_CROSS_PREFIX}ar}" t /opt/ffbuild/lib/libgme.a'],capture=True)
+            gme_profile={"archive_members":gme_members.decode("ascii"),"verified":relink.gme_proof(gme_members,before,after)}
+
 
         out=runtime_work/"out";link=runtime_work/"review-evidence"
         candidate=json.loads(read(out/"build/fresh-candidate.json"))
@@ -920,7 +928,7 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
                     "opaque_ffbuild_prefix":Path("/opt/ffbuild"),"cross_toolchain":Path("/opt/ct-ng")},
                 original_recipe_archive,tree,producer_recipe_archive,producer_tree,direct_runtime_receipt=direct_runtime_receipt,
                 stage_observation=(observer_bundle,observer_summary) if observe_stages else None,
-                public_source_witnesses=public_witnesses if stage_consumer else None,opus_profile_proof=opus_proof,toolchain_probe=toolchain_probe)
+                public_source_witnesses=public_witnesses if stage_consumer else None,opus_profile_proof=opus_proof,toolchain_probe=toolchain_probe,gme_profile=gme_profile)
             # The hook receives the local byte tree before scratch cleanup.
             # Only the fixed reviewed callback can contribute uploaded metadata.
             # This module does not transfer underlying staged bytes.
