@@ -977,6 +977,634 @@
     }
   },
   "public_origin_scope_reviewed": false,
+  "recursive_git": {
+    "10-glib": {
+      "download_command_sha256": "e23ad7c6e1bf01c1f32ddb11327dd44207b9faa05707a8129e3e5f8adeab045b",
+      "git_repositories": [
+        {
+          "commit": "e712095f35f4f4d6398eece956869268b8c7c17c",
+          "git_tree_listing_sha256": "bd1c20fb3f5c039bfa8619408990189923b6495d70ab8f0d6c494a57840e6ddc",
+          "gitlink_count": 1,
+          "raw_commit_sha256": "862f588695c70b053f808559545e8c5d1de463628e3b3c523d9d29ca10653b49",
+          "relative_repository": ".",
+          "tree": "23960e30d622d94830d1a9ec66be9f0487a5d73f"
+        },
+        {
+          "commit": "93b9891602b0428e1303ba6e94b46de6a11314f8",
+          "git_tree_listing_sha256": "39ecba5dda442774b30efb0b3ba11de564dbf40995297ecd6eae18ab9d333e6c",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "4348f7c0235f4347d0c49892c2838def8d3717a497b6a9850431eeb1deae2f30",
+          "relative_repository": "subprojects/gvdb",
+          "tree": "b50c4ec075ed8580712c6de649918c649fc506d5"
+        }
+      ],
+      "public_origin": "https://github.com/GNOME/glib.git",
+      "recipe": "scripts.d/50-librsvg/10-glib.sh",
+      "recipe_git_blob": "cbf3e99c06fa021e1d90faec2f511e815df1368e",
+      "special_non_git_pending": true
+    },
+    "25-freetype": {
+      "download_command_sha256": "d6f8b8f0e4ae4c4d57b78b293df62182bb200a03a23fd19dda164d6640f953b7",
+      "git_repositories": [
+        {
+          "commit": "84255ea20269cfc0f92fd15cdfcd8afa1e7e9c8c",
+          "git_tree_listing_sha256": "6c939618d7b8f2e7342fbfa40f7ce74b2249aa1073c864f8245a36a27053d0ff",
+          "gitlink_count": 1,
+          "raw_commit_sha256": "d39a0883c74d7e79c007519fe7ee5ede828516a1203212b68a7c1519e46db30e",
+          "relative_repository": ".",
+          "tree": "d80131f287aec07c74ef02ffa284fde58625c8cd"
+        },
+        {
+          "commit": "395ccad2c1e0daae535c4d20bb0a3f2424648e17",
+          "git_tree_listing_sha256": "a83cca6c8818879323076065d584b8b54878f31afb8d6b6246a8c6228233fd40",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "353d378f3f91c47e2699aac5c3d1daf49a0de9c237cdb8543e8be93741295ae0",
+          "relative_repository": "subprojects/dlg",
+          "tree": "2cb75941a2859cf0801048f5b613a1e02f500184"
+        }
+      ],
+      "public_origin": "https://gitlab.freedesktop.org/freetype/freetype.git",
+      "recipe": "scripts.d/45-fonts/25-freetype.sh",
+      "recipe_git_blob": "fc6cebdd7bcfebbd4c5d44223ad3555ae3481296",
+      "special_non_git_pending": false
+    },
+    "25-openssl": {
+      "download_command_sha256": "8c4985fba3e65ef5a4af4c0669169d8efe76f316f31578ac3c55e270e722d2c1",
+      "git_repositories": [
+        {
+          "commit": "c8bd5a57108599ac650bbae77fcabe3109dab2e8",
+          "git_tree_listing_sha256": "756332336639871cb5e922f8ec6922bf2dad72c5a8d7830682b34932afe889f3",
+          "gitlink_count": 11,
+          "raw_commit_sha256": "8f88d9d66f71e50a91343b0a891a70adcb77c09940836114500bcc957d5b4c62",
+          "relative_repository": ".",
+          "tree": "96ac34688809c56b1afa117c75c0ef303ff19a75"
+        },
+        {
+          "commit": "7ab6a55cfe471267d61e4d28ba43d41defcd87e0",
+          "git_tree_listing_sha256": "424d7d89e82bab150ea70601fe751f8f76e90ab4f79dfdbe49c203b0205e1276",
+          "gitlink_count": 1,
+          "raw_commit_sha256": "23cb8b75713a9a621054af6c5456ff583c7bbadfb9d5baa2bdcd8532c355cbdc",
+          "relative_repository": "cloudflare-quiche",
+          "tree": "fc70d09b2f1c4574fc393b65cf60e4acd30314c6"
+        },
+        {
+          "commit": "f1c75347daa2ea81a941e953f2263e0a4d970c8d",
+          "git_tree_listing_sha256": "907a9357c0f9ff3b469ce2f4d5335ab2e96584f8e5a26a2e6c36ca4362c59e98",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "a84f35737173ed7c323e56216c360404dd06fab7bf1ae3d403b6f2e9695580f5",
+          "relative_repository": "cloudflare-quiche/quiche/deps/boringssl",
+          "tree": "200408b7ca21a6a3464570315aec8df150847a94"
+        },
+        {
+          "commit": "ce771805c094d098c25a218bc8e9f7344eccbc5a",
+          "git_tree_listing_sha256": "acc36f1515b26f9c50b51353a35f02bcd8dc55e1e261029fa124d24bfde546ae",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "a53c29cb729abda33e321bd3eed4112d4c8349546127283f3819e3a16cdd07a7",
+          "relative_repository": "fuzz/corpora",
+          "tree": "6acc9c5e5af6a3cd9797c1b918d17f56cbbbf3af"
+        },
+        {
+          "commit": "74b1f4fddbc2d6de969815b1992ddc1ae7c643fe",
+          "git_tree_listing_sha256": "782b0bd85f4b6dec74a520a1bd88fe2bfbf5080462b95a25c3b95f1a4694783d",
+          "gitlink_count": 1,
+          "raw_commit_sha256": "237bd44a93fce9fb1af0e480a4060f79a425fecef7d616438db11314fe9a5c12",
+          "relative_repository": "gost-engine",
+          "tree": "715206237c91c5224178cbc79e4becdd291bac53"
+        },
+        {
+          "commit": "0b445c73ae1e87577430c6884cdeeca1afa36dbd",
+          "git_tree_listing_sha256": "0ef7cf02cf4fd909cb10a90841d5a03a7adbcf2b66781d0986c10b31d2af59cc",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "392b755979c50bf422648be0ddca6688ade49c10a468e6c23f52cb2c0193b646",
+          "relative_repository": "gost-engine/libprov",
+          "tree": "0024d06f601d179fb39c57adc566d6c081cf01e2"
+        },
+        {
+          "commit": "784c38f50e70a739400cdd3f2620bac2e2788e6c",
+          "git_tree_listing_sha256": "ef6fec108efb84db1fdf2d49e258ecde92da06e7606072d8e9b77ebdc80b532b",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "9032a44021d375fd89f0aeaaae54273a8624081feb4af789d263c6ba6bf246d7",
+          "relative_repository": "krb5",
+          "tree": "5be941a2900287670536e8508a9efc5259e21eab"
+        },
+        {
+          "commit": "7bc597c04b534ddea9b6654481deb31ded8e1bbc",
+          "git_tree_listing_sha256": "7215caabd6ebb5241ae0e3e63a926c6ef1363c99dc58013178f13a0c5eac02ff",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "28df2a226ee80abc4fae5878d9c803448dd40dab5aeaaa34b69ea8ae2cfa78e0",
+          "relative_repository": "oqs-provider",
+          "tree": "7571e3e199b2e75ca0a46e03960f7f5bc999f269"
+        },
+        {
+          "commit": "64fc325ac0f91d03d76b3546df2998d3a38c525b",
+          "git_tree_listing_sha256": "445aab923973c18ef5a3484f2dd2b3992bac12583630b2f5d9af49e854cd1e2d",
+          "gitlink_count": 3,
+          "raw_commit_sha256": "268949c0e0862994f074f87bbab19ca7b207556ab7e7f5aea4e23cd9f35ca4e3",
+          "relative_repository": "pkcs11-provider",
+          "tree": "4bbacbb537e5a956531900c42a55caf51dc2b22d"
+        },
+        {
+          "commit": "ea9666903c109a8e88a37eb1c60d4e98f01f0299",
+          "git_tree_listing_sha256": "5f30c0d7947187a92f2573a82dbf385e0b130f70d481df291ea27a9e63f72bf7",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "4d639a14b2eb8449bbb1bc59abbf38ef518387d3009fce9ced40e5b0a2d2e2a7",
+          "relative_repository": "pkcs11-provider/python-ecdsa",
+          "tree": "fc1d699fc55c8493bd19f9593dea8249a84a7600"
+        },
+        {
+          "commit": "32fcb0d8e78fd9ffc4568d11ba5916936a46af8c",
+          "git_tree_listing_sha256": "239b0a3318e0c2c936c86689aa83d6463ac23d35ad3c3278dd07460de3b61df3",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "3e63a5ba233d0ce5114ecbefa9a52f2471247172cbe4014f550a69ac97e97a0e",
+          "relative_repository": "pkcs11-provider/tlsfuzzer",
+          "tree": "5a417a636dc0fa7bdb20d4d3cb650540c26acb24"
+        },
+        {
+          "commit": "4e16574d7c52f17c81c3f5e0aa547776a67fdf8e",
+          "git_tree_listing_sha256": "277583fc794ef680ac3625d483058c9a3f640883c8a868094a92318f0e7eec02",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "341d52693c98a5717dddbcf05364fcd3d84c74f0d114b2bcf9a6ba883d71b0d1",
+          "relative_repository": "pkcs11-provider/tlslite-ng",
+          "tree": "4ac2600dffce41de85c22234042c56a45244dd28"
+        },
+        {
+          "commit": "0e855f952693c8b730abb2fc5a84dfc69562f210",
+          "git_tree_listing_sha256": "daf4eb194d5436fed892e6b6fccf5047a123c72bed75ace1bec181a74f67db3d",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "3b04caae626a149975c909d1d6f6e7335c354bf71791a8ca339708c18c42eb13",
+          "relative_repository": "pyca-cryptography",
+          "tree": "f55a7671895cd5d37af0e4fd2a79185d665fccc3"
+        },
+        {
+          "commit": "4096fa01715929e08b97e73f3173aee9d57f2a3f",
+          "git_tree_listing_sha256": "bb99e82266d98389fe90bfeeddc94967975191dd84bfc4c3f2c751981d663197",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "09edcb937c23d63b2fc691533ba50135bf5f0fbd55a85518f738017d267a0e20",
+          "relative_repository": "python-ecdsa",
+          "tree": "9eb000521f189bec9540f607b9f3f20e7a221824"
+        },
+        {
+          "commit": "61f45d9701294fd87ef92d2a7e3dfb076653a562",
+          "git_tree_listing_sha256": "e9881b283ec42a80732220ccd241e24c7d9e9fe977071903ac9947d2a10853b8",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "9488a288a1630bfff438830366d86ab6a95b9eb3a51622c61b9eba5f3403589d",
+          "relative_repository": "tlsfuzzer",
+          "tree": "2ba2ae9afbab542ca2fb0220a6414594266b0f7c"
+        },
+        {
+          "commit": "77ef321dde1a9e6bcf94d73c80f8789a770d8031",
+          "git_tree_listing_sha256": "576630af2ea96269481c7441e2808b56d26cd31a5c2a1c98d0f6a090e85e3729",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "8c88b5c7967d87b0df9a1b353323cf8273889cb3b5c2db55efef3835c534fda5",
+          "relative_repository": "tlslite-ng",
+          "tree": "b907dd63b7d5e7ae4d5778d9ef0647176c6ecb6e"
+        },
+        {
+          "commit": "aca47066256c167f0ce04d611d718cc85654341e",
+          "git_tree_listing_sha256": "f475bc54a135d9553ece1ad48d48d43aaaf5758686a004188af2b516a84b3ed6",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "2504b01a2ac0d0335baa255440b3c3144fd057b9b9607e493945994a0ab59856",
+          "relative_repository": "wycheproof",
+          "tree": "18c0aa510b2ffdd9c1c385a6d5626742d04f265d"
+        }
+      ],
+      "public_origin": "https://github.com/openssl/openssl.git",
+      "recipe": "scripts.d/25-openssl.sh",
+      "recipe_git_blob": "55958ee3fed5f4a2c53125116af256d6ed0cd5c0",
+      "special_non_git_pending": false
+    },
+    "40-mbedtls": {
+      "download_command_sha256": "82469976d7658ed31db477842607bd4036948e91b6b555b6cc497a042e487877",
+      "git_repositories": [
+        {
+          "commit": "eafb4a72592addfd5ba1326caad2f3e9adef49ad",
+          "git_tree_listing_sha256": "c901bd9ff59ea14b0098ff175ebd43d7ae9bbcc4f45968f12458a8daeb43dcb5",
+          "gitlink_count": 2,
+          "raw_commit_sha256": "ee10dd80c36373b1bc7015dbacfc795b7b52589a83c4110f59208bd8a894ede3",
+          "relative_repository": ".",
+          "tree": "cae6d0d3656b5eaebdd771b13968ba7c9cd5817d"
+        },
+        {
+          "commit": "ced31491c5ec907a6be533512f19dc1779230ac1",
+          "git_tree_listing_sha256": "a407570110ecf3ba1207668bc86f6bf40c9b384e29bab970966aa7ed2ab8ebb8",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "6cc4144ea84a697021239c5ee11d330078ccb005ab73aaa519d6ea01d2881cfe",
+          "relative_repository": "framework",
+          "tree": "468f76e69b2f14852b446a9821ccfe7d63b70ab2"
+        },
+        {
+          "commit": "1161f3fc92b07e4d9f88a80ea735891de20308a7",
+          "git_tree_listing_sha256": "78c120cbe276415fc4afb00bfe863ef53f953bc560115980223b48500c06392f",
+          "gitlink_count": 2,
+          "raw_commit_sha256": "5fb504c0a8d66806739d4c6ab4b7dce4cedce3a1bf39546c2c6f11402a71503d",
+          "relative_repository": "tf-psa-crypto",
+          "tree": "bfebb297f26ecea6632419a338f5efd0bb135e55"
+        },
+        {
+          "commit": "5772b4f4a0105694b1203abb582273f78fa951b7",
+          "git_tree_listing_sha256": "afc51491482a39a37ac02124a948dd3735a1638eecb6ba464aa0f9f9ac20142d",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "799f4cbd39cfd58a9e3d6f95f6432ae958c8a723b34cb04e7b03ec5ed0ad4465",
+          "relative_repository": "tf-psa-crypto/drivers/pqcp/mldsa-native",
+          "tree": "3f2aaa26a62ca7067882386f6c0f97e959b4dfec"
+        },
+        {
+          "commit": "ced31491c5ec907a6be533512f19dc1779230ac1",
+          "git_tree_listing_sha256": "a407570110ecf3ba1207668bc86f6bf40c9b384e29bab970966aa7ed2ab8ebb8",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "6cc4144ea84a697021239c5ee11d330078ccb005ab73aaa519d6ea01d2881cfe",
+          "relative_repository": "tf-psa-crypto/framework",
+          "tree": "468f76e69b2f14852b446a9821ccfe7d63b70ab2"
+        }
+      ],
+      "public_origin": "https://github.com/ARMmbed/mbedtls.git",
+      "recipe": "scripts.d/50-librist/40-mbedtls.sh",
+      "recipe_git_blob": "d5bc5f0360ce9360373ed9630ae012cab16dd7e3",
+      "special_non_git_pending": false
+    },
+    "40-nghttp2": {
+      "download_command_sha256": "8c3ccf3a88aeaca3129e8530df01c2cbaad2ba4ae111ea41c251eab04ee4de0d",
+      "git_repositories": [
+        {
+          "commit": "9abd276f53fe5d92642bd9cdd1209340b9abf300",
+          "git_tree_listing_sha256": "fa73c232b9644efa3e9383ac35c4617ca52dfef3641c17fe5fbfe0b2106cf064",
+          "gitlink_count": 4,
+          "raw_commit_sha256": "4684164583662624f2ffc8a6768679b407aabba7d5a7ae2fc128576a72c4f554",
+          "relative_repository": ".",
+          "tree": "8496a68239d6d5fdc01875890235a2abcc220861"
+        }
+      ],
+      "public_origin": "https://github.com/nghttp2/nghttp2.git",
+      "recipe": "scripts.d/50-libcurl/40-nghttp2.sh",
+      "recipe_git_blob": "54e9794edbeecf83d57bdf202913a27686b9f588",
+      "special_non_git_pending": false
+    },
+    "40-nghttp3": {
+      "download_command_sha256": "8cd7fcedd5e2aa11d924740ccea4cc95bbbd50ae58e732c18eb162ba6a127a0d",
+      "git_repositories": [
+        {
+          "commit": "9f2c6106d253655de74b3ac5283e5be36100c90a",
+          "git_tree_listing_sha256": "6875672bae1c60496e792989bff0812ab4fa9b8890a718ad605f0210fdb63c78",
+          "gitlink_count": 2,
+          "raw_commit_sha256": "b7264cf146b66a1b917f7db20a84ff7c1d4404d56712e36bf7827bf29fbb0059",
+          "relative_repository": ".",
+          "tree": "1ad41e53848027f9607c6a6d46fe8b727fa0c3ce"
+        },
+        {
+          "commit": "4b313cfd2e1b389ae632b36dcd50402307289af2",
+          "git_tree_listing_sha256": "05f7d42b17f5378cc6eb6040d0d59ca021c00ff0fdecfb614d809b0768d5f4a6",
+          "gitlink_count": 1,
+          "raw_commit_sha256": "3dbfb7f5f0dc08fdedd71fe0dfcd89fb247f728edebc2058a9ab970f3846c815",
+          "relative_repository": "lib/sfparse",
+          "tree": "b901dfbf896a540c73d6b7f79d41373a4f653703"
+        },
+        {
+          "commit": "11e8e3466b2d6a8bdfd4b05a3d1ee7805c5d3442",
+          "git_tree_listing_sha256": "9ed76b10767375ee91e3165801f7767f432af95c447420937b1a05434ea561d6",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "19547d8c8d1e92c28b4a91920d710c1429e9c79deea219df0c76c25f3feddf69",
+          "relative_repository": "lib/sfparse/munit",
+          "tree": "94eb7fa95bbc907072c8fc376cf884508ad99626"
+        }
+      ],
+      "public_origin": "https://github.com/ngtcp2/nghttp3.git",
+      "recipe": "scripts.d/50-libcurl/40-nghttp3.sh",
+      "recipe_git_blob": "d799dc17f0572ce5bf25923d2c5114f51bffdda2",
+      "special_non_git_pending": false
+    },
+    "40-ngtcp2": {
+      "download_command_sha256": "a810b911922fa71bda0b3855802ff164c792954109331d360861521dea23ec1f",
+      "git_repositories": [
+        {
+          "commit": "560ed2ec1ecc30c853a46da203276734f86e136a",
+          "git_tree_listing_sha256": "ac5c06c2bb94e7549af730a9ebbb561e30a005f695aeb10042be4d9fcfcc6239",
+          "gitlink_count": 2,
+          "raw_commit_sha256": "997f7b08a40fcd04eb93fdc42e8b1f55a4230e6001512e7e152b69c02a18398f",
+          "relative_repository": ".",
+          "tree": "f15f100254435a1afd90d6a6b0ded7c504d9260c"
+        }
+      ],
+      "public_origin": "https://github.com/ngtcp2/ngtcp2.git",
+      "recipe": "scripts.d/50-libcurl/40-ngtcp2.sh",
+      "recipe_git_blob": "37ff0b0be9e20340da96b2bf7de35144e391d9b4",
+      "special_non_git_pending": false
+    },
+    "45-pcre2": {
+      "download_command_sha256": "d6f5a69b2b08ebbc3d070cd79601ac4d19d98cce50898f8e36962b4579c68b4f",
+      "git_repositories": [
+        {
+          "commit": "4f51bb7a506f8e2c7b89cfe08a8c07c832f5ad50",
+          "git_tree_listing_sha256": "61fd698a9ea1e1beddffca5d8aad15e92d8d13172f89e7c842d141f614c23ac0",
+          "gitlink_count": 1,
+          "raw_commit_sha256": "e403914795cb206885423a69138894789eb5ff36271f43945c2981906b695e60",
+          "relative_repository": ".",
+          "tree": "a566d2b06b7983d8fe0bc68ac82a4c2421a40923"
+        }
+      ],
+      "public_origin": "https://github.com/PCRE2Project/pcre2.git",
+      "recipe": "scripts.d/45-pcre2.sh",
+      "recipe_git_blob": "3956f5b4f1b1b57074818f328f74092ebfeb0742",
+      "special_non_git_pending": false
+    },
+    "45-vmaf": {
+      "download_command_sha256": "222640a7776a9aa4968c05344d81afe25af908b566d7365b0342482bcf83c979",
+      "git_repositories": [
+        {
+          "commit": "159f2da61118d3b9f20f0ae39cf6bfa7a6057a82",
+          "git_tree_listing_sha256": "5f17ee6429307560317acd371101fa0a1f26f95d07fd53aa658d0c60d3dc77fe",
+          "gitlink_count": 1,
+          "raw_commit_sha256": "66d36def8b068f036bedb3bc0ce42eb94fdf1364059638a6166e7621b7d25c68",
+          "relative_repository": ".",
+          "tree": "b11a1bb2db79c44c95df3f23d977cd439a37a29d"
+        }
+      ],
+      "public_origin": "https://github.com/Netflix/vmaf.git",
+      "recipe": "scripts.d/45-vmaf.sh",
+      "recipe_git_blob": "bd94ebbce3bdc7f7314c306f4784c614e0e838e0",
+      "special_non_git_pending": false
+    },
+    "50-freetype": {
+      "download_command_sha256": "d6f8b8f0e4ae4c4d57b78b293df62182bb200a03a23fd19dda164d6640f953b7",
+      "git_repositories": [
+        {
+          "commit": "84255ea20269cfc0f92fd15cdfcd8afa1e7e9c8c",
+          "git_tree_listing_sha256": "6c939618d7b8f2e7342fbfa40f7ce74b2249aa1073c864f8245a36a27053d0ff",
+          "gitlink_count": 1,
+          "raw_commit_sha256": "d39a0883c74d7e79c007519fe7ee5ede828516a1203212b68a7c1519e46db30e",
+          "relative_repository": ".",
+          "tree": "d80131f287aec07c74ef02ffa284fde58625c8cd"
+        },
+        {
+          "commit": "395ccad2c1e0daae535c4d20bb0a3f2424648e17",
+          "git_tree_listing_sha256": "a83cca6c8818879323076065d584b8b54878f31afb8d6b6246a8c6228233fd40",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "353d378f3f91c47e2699aac5c3d1daf49a0de9c237cdb8543e8be93741295ae0",
+          "relative_repository": "subprojects/dlg",
+          "tree": "2cb75941a2859cf0801048f5b613a1e02f500184"
+        }
+      ],
+      "public_origin": "https://gitlab.freedesktop.org/freetype/freetype.git",
+      "recipe": "scripts.d/45-fonts/50-freetype.sh",
+      "recipe_git_blob": "78fba93c1c143928b3b1d5257e0192ffcfbc11e3",
+      "special_non_git_pending": false
+    },
+    "50-kvazaar": {
+      "download_command_sha256": "dcd1d439a70f698b6bf8e8489f21c917c750147c4b5815dd45383ea36a2accaf",
+      "git_repositories": [
+        {
+          "commit": "e5f407fb94639e54ad9be62013d692dd0445fbbf",
+          "git_tree_listing_sha256": "9800c8a808379840eccb4cc0d993c834f28fb158d826d38670131d05480f13d0",
+          "gitlink_count": 1,
+          "raw_commit_sha256": "0a77116803c423edbb9d319f986adb31607120a98ee63194867ffe3a86fdf4cb",
+          "relative_repository": ".",
+          "tree": "d883e4dece3f50ef940a65cf551e292173bc7802"
+        },
+        {
+          "commit": "60e25ce7658ced49f03b52ac14c553cf6ea33de4",
+          "git_tree_listing_sha256": "fa12cc732e937f25996789cc635b3a78f98b05065b5b8b2f15f95470647878ef",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "a4af842edf4953f9a5933a5385a778589462ca234959a145447320f62b382c03",
+          "relative_repository": "greatest",
+          "tree": "feeee32bac25bf6508cca182af850d6514765cba"
+        }
+      ],
+      "public_origin": "https://github.com/ultravideo/kvazaar.git",
+      "recipe": "scripts.d/50-kvazaar.sh",
+      "recipe_git_blob": "5e36bb79266dcec814b1da0f20e4b94c7ae711ce",
+      "special_non_git_pending": false
+    },
+    "50-libbluray": {
+      "download_command_sha256": "7c7eaaee6ea7e6bbdc68df56775cec3e17e0e65bb53d1cc7697c081513c5de19",
+      "git_repositories": [
+        {
+          "commit": "c0aaaab2150192aa329dd11c5531db545e5d902b",
+          "git_tree_listing_sha256": "1a5d1bfd2e13c037d26ef10b06c17138bbd0b04d4d7f9acc82b3b15aa6fdede2",
+          "gitlink_count": 1,
+          "raw_commit_sha256": "9829d197b9da4a089747b4b3815463d29e879a5b91dea24c32ca58c54895f61b",
+          "relative_repository": ".",
+          "tree": "4e12ff28860ca1dfd434988efcf80561685e85ae"
+        }
+      ],
+      "public_origin": "https://code.videolan.org/videolan/libbluray.git",
+      "recipe": "scripts.d/50-libbluray.sh",
+      "recipe_git_blob": "b28344940377d61dabecdcef4bbe096c4e62902a",
+      "special_non_git_pending": false
+    },
+    "50-libjxl": {
+      "download_command_sha256": "ef9299313779964eaa94d4d29e08a9b82b3b48e91df9fef90e2e54d8f724b9a1",
+      "git_repositories": [
+        {
+          "commit": "191cf7e134add38459a460624ddb5fe7a16a176c",
+          "git_tree_listing_sha256": "8736e8b04552616a6b826a7a9f4e373b409186949a6108d97f66200ec278eac8",
+          "gitlink_count": 10,
+          "raw_commit_sha256": "9e542a7d98f4fb7ad53fcde0851ca0c969c4d35566060cb41179b1ddb86bac32",
+          "relative_repository": ".",
+          "tree": "f45746f3f24b5b133c87b64eb4cca4754c2b203a"
+        },
+        {
+          "commit": "457c891775a7397bdb0376bb1031e6e027af1c48",
+          "git_tree_listing_sha256": "590a4530712572d6de926c854b1d9a15febc12bccc0ae0699ec0592083669681",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "18cd79458ad2644d5f7e9dc7bfe6666a974d0dbc9c0e22b16be612e440e6a5f2",
+          "relative_repository": "third_party/highway",
+          "tree": "606dd7ee4458921c9a7027fc95d12eb86e604f74"
+        }
+      ],
+      "public_origin": "https://github.com/libjxl/libjxl.git",
+      "recipe": "scripts.d/50-libjxl/50-libjxl.sh",
+      "recipe_git_blob": "e20f99781b3262905ab934c67c2e8f5ea53f0463",
+      "special_non_git_pending": false
+    },
+    "50-libplacebo": {
+      "download_command_sha256": "97afec130bbed6e4e739e55932f906912516877932218d52e695e30ad936957b",
+      "git_repositories": [
+        {
+          "commit": "aaafef9d3f42daadb89511a04a83f6355443abae",
+          "git_tree_listing_sha256": "8d18b5f525cc510a536c11a318af3fb6e9ba86f3491c33689ef57c9f792044ad",
+          "gitlink_count": 6,
+          "raw_commit_sha256": "3a0fcec85d0cb76e2ae81294494db69a2ff5b092e68900275e1abbb1ef6e6109",
+          "relative_repository": ".",
+          "tree": "0a9306978dbf04a696c49f00a3f9982c6565a8e8"
+        },
+        {
+          "commit": "74d8a6cb930c68ef617b202c3ff3c59d919e086b",
+          "git_tree_listing_sha256": "7f4cb06597347ce2cd1b79f8dcf3871babe51b4b294c7c1a23ddacc01ed308ee",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "37fd55ad8cb361df7b71e7ef0a86741c6134a20e937d997038b59b57bbc4a720",
+          "relative_repository": "3rdparty/Vulkan-Headers",
+          "tree": "2601bf086adb8bcecd6b2a254338d1062027d526"
+        },
+        {
+          "commit": "97b54ca9e75f5303507699d27c6b4f4efe4641a1",
+          "git_tree_listing_sha256": "fae3fb0823722a0fac456fb849b9d912af5df09fe3e6e04d6eb57fd2ef51d8a9",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "63cb772bd07ce658fcfbd5e0d9885e7387022bb616f27c494d80cdd3b702dc41",
+          "relative_repository": "3rdparty/fast_float",
+          "tree": "ddba8c52570b3fb36fbf13fe8864f46f128567af"
+        },
+        {
+          "commit": "73db193f853e2ee079bf3ca8a64aa2eaf6459043",
+          "git_tree_listing_sha256": "c4ffcb1d9debf0323d3e86fbcd7037d94c3180ad0cf768e8e0a66f53cc649177",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "6f764a3df72849009fc6b649f36ce624e5e8e076265be4711e4c98a608da9483",
+          "relative_repository": "3rdparty/glad",
+          "tree": "ee6498929fd8531f2943c18abd274dc76b0f8857"
+        },
+        {
+          "commit": "15206881c006c79667fe5154fe80c01c65410679",
+          "git_tree_listing_sha256": "51b733e5979f7d010be6134672f06359783349ef678b6fecd29062ba71008eda",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "7d0ae6665920288b7be211a0619bb5ca461b8463d8c0ac35190fc1c6b43794f9",
+          "relative_repository": "3rdparty/jinja",
+          "tree": "e200557b4756d9367d7a08930480efe5ad867bc5"
+        },
+        {
+          "commit": "297fc8e356e6836a62087949245d09a28e9f1b13",
+          "git_tree_listing_sha256": "cb1d2911cf3949df5941107333769f02fd1dec35ff3207639cf40ef2e9627a27",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "1a8a4407984da4062744f1f10807a2607f452bb09a55ebe396e990706e19470e",
+          "relative_repository": "3rdparty/markupsafe",
+          "tree": "f6cc9d32027d928d7306c3d15e4f9e1653d6de62"
+        },
+        {
+          "commit": "242f35efa067a46c595645eeda7b1771ea1f83b1",
+          "git_tree_listing_sha256": "04135a6e292f59138336768d47249566d508e39693c89593dd9355f6c5a3bc07",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "25362e024546e176762be2e2dc3024badd9e8b78407bf73843d82842f5b1577e",
+          "relative_repository": "demos/3rdparty/nuklear",
+          "tree": "3dd571d1374c261646ac15926669491b7f73b379"
+        }
+      ],
+      "public_origin": "https://code.videolan.org/videolan/libplacebo.git",
+      "recipe": "scripts.d/50-libplacebo.sh",
+      "recipe_git_blob": "ff1a90b5cd05f0e8bd048daf8127c1f07fc70097",
+      "special_non_git_pending": false
+    },
+    "50-snappy": {
+      "download_command_sha256": "321fc33fe352fb12cdc2e61068884fd17af73bdbdf1592ca3f509a9fbe7dc318",
+      "git_repositories": [
+        {
+          "commit": "946606459314e55d029c85f9a8c46f8809467f0f",
+          "git_tree_listing_sha256": "e4e78d1972ab582ef98f880109d2e166766e7e9e236a4b8f47ba3f99ffd7f671",
+          "gitlink_count": 2,
+          "raw_commit_sha256": "74fd4aec4214058fd350d95392c0ea73c1c8d0800c3502974895f23eb986a3e8",
+          "relative_repository": ".",
+          "tree": "4a9a6002f0c97aff25f94cbd899e6d1449f22620"
+        }
+      ],
+      "public_origin": "https://github.com/google/snappy.git",
+      "recipe": "scripts.d/50-snappy.sh",
+      "recipe_git_blob": "bc1ee2a0fc97a9457215666e15a35ebb5085b1f9",
+      "special_non_git_pending": false
+    },
+    "50-srt": {
+      "download_command_sha256": "d6813a93b380130a6b304959e3a2a5498c51ee6f63a373962919940f1b5e47ed",
+      "git_repositories": [
+        {
+          "commit": "562958a9947b6fb08cdd5cf4a5b6698dcd7afa36",
+          "git_tree_listing_sha256": "acf0c472658411a6186fa209f96174840f057601d1f83d7a7fec7c452c9c2da5",
+          "gitlink_count": 1,
+          "raw_commit_sha256": "ab20345edb46fb42ce98a7a02c1510bf8948a49fddfc5d6bfb08e62cea0a5f59",
+          "relative_repository": ".",
+          "tree": "edef602cda94b29f8d880aca8a51d44a01dfc817"
+        }
+      ],
+      "public_origin": "https://github.com/Haivision/srt.git",
+      "recipe": "scripts.d/50-srt.sh",
+      "recipe_git_blob": "53fa03618156302ea2eb4983bbeddf646df7f00f",
+      "special_non_git_pending": false
+    },
+    "50-zimg": {
+      "download_command_sha256": "0d1af30218564306059043bdf800941a2a73080426a7b8f406dac58710b75004",
+      "git_repositories": [
+        {
+          "commit": "61d7ab240bcb28a8f3161d36a7d27fb1a0576167",
+          "git_tree_listing_sha256": "cc13c8de56aca7e9900793f91250f9646185e2ffa4ad0c74663b2f8b6e15ad82",
+          "gitlink_count": 2,
+          "raw_commit_sha256": "d3444252fddcc57facd738c8d55f6cbdd81b8ca8275719b0b0c1eee58927e29c",
+          "relative_repository": ".",
+          "tree": "5ca7cd9096b0a44f1ab2e0095d7cdfd28585c29b"
+        },
+        {
+          "commit": "d75930072c16c4165403ddcbf40d901617daea38",
+          "git_tree_listing_sha256": "bedacfba8cf71d5d21f6043380f23bb3205a7f9bf3379a1643211225b475ce1e",
+          "gitlink_count": 1,
+          "raw_commit_sha256": "1636df5c410fec1a765ed05b164ca92098322f85ab846c62ad4e47de498992af",
+          "relative_repository": "graphengine",
+          "tree": "03f38cce6ddb3ef31edc8ae85b7e936b31e064a5"
+        },
+        {
+          "commit": "e2239ee6043f73722e7aa812a459f54a28552929",
+          "git_tree_listing_sha256": "ba80700725998f5bf6142e987675061c8e3ba073a3d6e5679a76445b55469c67",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "f8becd677da862bcfdd265eff3ec66e9186c1ad4af95c54ee0524af59f8afb7c",
+          "relative_repository": "graphengine/test/googletest",
+          "tree": "8cf1e36614fc6ca89eb70fa2aeaad0b4ebf0c34a"
+        },
+        {
+          "commit": "6910c9d9165801d8827d628cb72eb7ea9dd538c5",
+          "git_tree_listing_sha256": "4c0c244313b4721d09bd8047bd8470c4eb89c0676ebef53387630e7fd4bc45a5",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "bbe103b4ad6d07db471158bc29cbe185d66989ead5e54137f89bdaa715ad40ca",
+          "relative_repository": "test/extra/googletest",
+          "tree": "48aa5a94a57e8768f1189f5079844b71b3199658"
+        }
+      ],
+      "public_origin": "https://github.com/sekrit-twc/zimg.git",
+      "recipe": "scripts.d/50-zimg.sh",
+      "recipe_git_blob": "399855f49903ef94f5065061be2a044f1682186f",
+      "special_non_git_pending": false
+    },
+    "99-librsvg": {
+      "download_command_sha256": "a8666ba0cbc80a6133be55d99c6b51ca7b13b4f83f42b1ec4df951f40fc19685",
+      "git_repositories": [
+        {
+          "commit": "96cfcc3fd91df21ba982117dc8459f293837c908",
+          "git_tree_listing_sha256": "c80c7f3c62d3c9dca81ba893a6a2e79987130ebc56b85d5c9dedfdf0b158842e",
+          "gitlink_count": 2,
+          "raw_commit_sha256": "4a03c4d711cb0f77368385b6e63ec3b0647e2c2f066a590a39233a469c763793",
+          "relative_repository": ".",
+          "tree": "4c675cf482a7ef88ff105ee0fe7b7ae5277bce72"
+        }
+      ],
+      "known_unacquired_gitlinks": [
+        {
+          "commit": "88f37d4165a8ec4a85c219bb3de247f285594b67",
+          "path": "librsvg-rebind/gir",
+          "public_origin": "https://github.com/gtk-rs/gir.git",
+          "update": "none"
+        },
+        {
+          "commit": "6cef10cd64dfe5839e6693676852479fe7c9aac8",
+          "path": "librsvg-rebind/gir-files",
+          "public_origin": "https://github.com/gtk-rs/gir-files.git",
+          "update": "none"
+        }
+      ],
+      "public_origin": "https://github.com/GNOME/librsvg.git",
+      "recipe": "scripts.d/50-librsvg/99-librsvg.sh",
+      "recipe_git_blob": "85a64ca7e10eaf23cc1db3dd5b1bec3db6070675",
+      "special_non_git_pending": false,
+      "vendor_receipt": {
+        "acquisition_cargo_version": null,
+        "cc_candidate_pin": null,
+        "complete_source_verified": false,
+        "effective_lock_sha256": "2e3e2f2b8dfba00a39ed90e64d04cdf7c1c9581da25ee60f771c0753c156a114",
+        "source_commit": "96cfcc3fd91df21ba982117dc8459f293837c908",
+        "tracked_lock_git_blob": "b262489d68e10fb89dae460a2caaf884d042ca19",
+        "tracked_lock_sha256": "2e3e2f2b8dfba00a39ed90e64d04cdf7c1c9581da25ee60f771c0753c156a114",
+        "vendor": {
+          "commented_manifest_count": 350,
+          "legacy_manifest_count": 0,
+          "registry_inventory_sha256": "cd56b450a57efeaa10d11fbeb963141401893b490f58fea8598ae05212015310",
+          "registry_packages": 350,
+          "vendor_config_sha256": "77e9219c27274120197571fd165cbe4121963b5ad3bc0b20b383c86ef0ce6c2b",
+          "vendor_members": 18678,
+          "vendor_payload_bytes": 321591793
+        }
+      }
+    }
+  },
   "schema": "windows-public-ordinary-git-origin-pins-v1",
   "unresolved_stages": {
     "10-glib": {

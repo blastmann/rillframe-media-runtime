@@ -194,28 +194,64 @@ names and unknown nested archive signatures/filenames are withheld. Link
 chains must resolve within the selected archive (including `..` *after*
 symlink expansion); escapes, cycles and unresolved targets fail closed.
 
-One explicit vendor exception (rav1e) additionally binds the
-already verified historical effective Cargo.lock and registry/file manifest
-inventory. Selected vendor contents must originate in that lock/checksum
-set; `.cargo/config.toml` is the exact validated offline vendor configuration.
-The pinned librsvg source has two Gitlink rows and no acquired submodule
-repository observations in the historical run: it remains unresolved even
-though the lock/vendor inventory pins are recorded.
-Unknown nested material or secret-looking names remain excluded. This is
-source identity, not a review of every crate's license or test-data rights.
+### Recursive Gitlink source selection
 
-Remaining 31 stage strategies are unresolved, not blindly copied. The
-highest priority known fixed identities are AMF `57ee0cfb...` tree
-`4161712c...` (source acquisition deletes `.git`/Thirdparty), gnulib
-`8682727b...` tree `a1939b31...` (deleted Git admin after clone), LAME SVN
-revision 7175 + autoreconf, GLib proxy-libintl wrap with SHA
-`f7a1cbd7...`, and Opus's fixed `opus_data-a5177ec6...tar.gz` model archive.
-Their exact URLs, full digests, and remaining proof conditions are recorded in
-the pin file; those exceptions still require explicit pre-deletion/source
-archive/BASE/generated-input policies. Others contain Gitlinks, recursive or
-extra Git repositories or custom acquisition and must receive corresponding
-exact origin+tracked/source-member coverage. No change to codec or HDR feature
-set has been made to remove unsupported source-policy work.
+Seventeen additional pinned Git acquisition strategies now verify the
+actual acquired Gitlink hierarchy, with GLib's separate wrap acquisition
+still pending. Every Gitlink is bound to its parent commit's exact tree
+listing and tracked `.gitmodules` Git blob, whose public HTTPS URL is
+parsed with Git optional includes disabled. Relative URLs must stay on
+approved public origins; unknown acquired origins, wrong child commit/tree,
+extra unattached repository, nonempty unobserved Gitlink directory or
+unsafe link traversal fail closed. Child paths are recursively selected
+from their own exact acquisition-observed Git blob identities. Missing
+Gitlinks are recorded with exact parent-bound path and commit, recognized
+public origin if any, and update declaration; they are neither fetched nor
+inserted into the actual build tree. That would change its inputs. A missing
+link is **not** proof that its source is unused or optional.
+
+Seven of these strategies have all previously observed Gitlinks acquired
+(25-/50-freetype, OpenSSL, Mbed TLS, Kvazaar, libplacebo and zimg). Ten have
+partially acquired or absent Gitlink source; selected tracked root/child
+material is retained but omissions stay unresolved in the source index.
+Pinned public-origin/tree metadata audit matched all observed child commits
+for sixteen of the seventeen strategies; libbluray's public raw endpoint
+was unavailable for independent inspection, so its absent-link URL is
+validated at acquisition without fetching it or trusting an unknown URL.
+
+Two Rust vendor strategies (rav1e and librsvg) additionally bind the already
+verified historical effective Cargo.lock and registry/file manifest
+inventory. Selected vendor bytes must originate in that lock/checksum set;
+`.cargo/config.toml` is the exact validated offline vendor configuration.
+The two known librsvg Gitlinks (`librsvg-rebind/gir` and `gir-files`) are
+pinned in `.gitmodules` with `update=none` and were not acquired in the prior
+actual build. Their paths/commits/public origins are now explicitly checked
+as absent, not silently ignored and not injected into the build. The GIR
+generator itself has a public MIT notice; the gir-files repository contains
+generated GIR data from multiple libraries and no top-level license at the
+pinned commit. Further independent source-obligation review is needed before
+including any detached optional source. FFBuild's pinned librsvg recipe
+disables introspection, Vala, docs and tests; this is evidence of scope,
+not a complete corresponding-source finding.
+
+Unresolved or escaping tracked symlinks and any dependents are explicitly
+withheld by the acquisition witness; emitted TARs still re-verify actual
+link-chain containment. Unknown nested material and sensitive-looking names
+remain excluded. Overall 78 of 90 strategies now support selected source
+members (58 ordinary Git, rav1e, 17 recursive including librsvg, and the two
+joined AMF/gnulib pre-deletion capture strategies). Ten recursive strategies
+still have missing Gitlinks. Twelve whole strategies remain explicitly
+unresolved, including GLib pending its wrap witness and SVN/Opus special
+acquisition. Never interpret supported selection
+as complete source or public distribution rights.
+
+The AMF `57ee0cfb...` and gnulib `8682727b...` pre-deletion witnesses
+are handled by the separate special-source capture (no modification of
+post-deletion build inputs). Remaining fixed identities include LAME SVN
+revision 7175 + autoreconf, GLib proxy-libintl wrap SHA `f7a1cbd7...`, and
+Opus model archive SHA `a5177ec6...`. Their exact URLs, full digests and
+pending source-policy conditions are recorded in the pin file. No codec or
+HDR feature is removed to avoid source-policy work.
 
 The source ZIP parts now carry selected graph archives, narrowly selected
 public recipe scripts/acquisition receipts, direct source TARs reconstructed

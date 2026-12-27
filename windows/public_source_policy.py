@@ -14,6 +14,7 @@ import re
 import stat
 import subprocess
 import tomllib
+from urllib.parse import urljoin, urlsplit
 
 SCHEMA="windows-public-ordinary-git-source-witness-v1"
 MAX_FILES=100_000
@@ -39,6 +40,7 @@ def public_pins(path):
          and data.get("metadata_artifact_sha256")=="4bd4776fbb5cf2e3d8379742d70907b9a5433fed0f4342acb525eb1276d857ba"
          and data.get("upstream_recipe_commit")=="a205323295fe2ab7b3b7c459c73cd5b025fdce48"
          and len(data.get("ordinary_git",{}))==58 and len(data.get("unresolved_stages",{}))==32
+         and len(data.get("recursive_git",{}))==18 and set(data["recursive_git"])<=set(data["unresolved_stages"])
          and data.get("public_origin_scope_reviewed") is False and data.get("distribution_rights_reviewed") is False,
          "unexpected ordinary public origin pin set")
     return data
@@ -129,9 +131,201 @@ def vendor_rows(root,rust,pin):
             yield generated_record(root,prefix+name,digest)
 
 
+def selected_symlink_is_internal(row,rows):
+    """Resolve only against selected path metadata, never the real filesystem."""
+    def parts(value):
+        if not value or value.startswith("/") or "\\" in value or re.match(r"^[A-Za-z]:",value):return None
+        return value.split("/")
+    dirs={p.as_posix() for n in rows for p in PurePosixPath(n).parents}|{"."}
+    current=list(PurePosixPath(row["path"]).parent.parts);pending=parts(row["link_target"])
+    if pending is None:return False
+    seen={row["path"]};steps=0
+    while pending:
+        steps+=1
+        if steps>256:return False
+        item=pending.pop(0)
+        if item in ("", "."):continue
+        if item=="..":
+            if not current:return False
+            current.pop();continue
+        if item.casefold() in (".git",".hg",".svn"):return False
+        current.append(item);name="/".join(current);target=rows.get(name)
+        if target and target["type"]=="symlink":
+            if name in seen:return False
+            seen.add(name);current.pop();tail=parts(target["link_target"])
+            if tail is None:return False
+            pending=tail+pending
+        elif pending:
+            if target is not None or name not in dirs:return False
+        elif target is None and name not in dirs:return False
+    return True
+
+
+def prune_unresolved_links(selected,excluded):
+    """Omit unresolved public source symlinks and their dependents explicitly."""
+    rows={r["path"]:r for r in selected}
+    while True:
+        rejected=[name for name,row in rows.items() if row["type"]=="symlink" and not selected_symlink_is_internal(row,rows)]
+        if not rejected:break
+        for name in rejected:
+            del rows[name];excluded.append({"path":name,"reason":"unresolved_tracked_symlink"})
+    return list(rows.values())
+
+
+PUBLIC_GIT_HOSTS={"github.com","gitlab.freedesktop.org","code.videolan.org","gitlab.com","gitlab.gnome.org",
+                  "gitlab.xiph.org","aomedia.googlesource.com","chromium.googlesource.com","boringssl.googlesource.com",
+                  "git.code.sf.net","git.savannah.gnu.org","git.git.savannah.gnu.org"}
+
+
+def exact_public_git_url(parent,url):
+    """Resolve only declared public HTTPS origins; do not fetch or inspect credentials."""
+    if type(url) is not str or not url or len(url)>2048 or any(ord(c)<33 or ord(c)>126 for c in url):return None
+    if url.startswith(("../","./")):
+        depth=len(urlsplit(parent).path.strip("/").split("/"))
+        for part in url.split("/"):
+            if part=="..":
+                depth-=1
+                if depth<0:return None
+            elif part not in ("", "."):depth+=1
+        url=urljoin(parent.rstrip("/")+"/",url)
+    try:
+        u=urlsplit(url)
+        if u.scheme!="https" or u.netloc not in PUBLIC_GIT_HOSTS or u.username or u.password or u.port or u.query or u.fragment:return None
+    except ValueError:return None
+    if not re.fullmatch(r"/[A-Za-z0-9._~/-]+",u.path) or len(u.path[1:].split("/"))<2 or any(x in ("",".","..") for x in u.path[1:].split("/")):return None
+    return url
+
+
+def git_tree(repo,identity):
+    listing=subprocess.check_output(["git","-c","core.hooksPath="+os.devnull,"-C",str(repo),"ls-tree","-r","-z","--full-tree",identity["commit"]],timeout=60)
+    need(len(listing)<=16*1024**2 and hashlib.sha256(listing).hexdigest()==identity["git_tree_listing_sha256"],"pinned public Git tree listing drift")
+    found={}
+    for line in listing.split(b"\0"):
+        if not line:continue
+        meta,sep,path=line.partition(b"\t");need(bool(sep),"Git tree row")
+        mode,kind,oid=meta.decode("ascii").split(" ");name=path.decode("utf-8",errors="strict");path_parts(name)
+        need(name not in found and len(found)<MAX_FILES and re.fullmatch(r"[0-9a-f]{40}",oid)
+             and ((kind=="blob" and mode in ("100644","100755","120000")) or (kind=="commit" and mode=="160000")),"pinned recursive Git tree row")
+        found[name]=(mode,kind,oid)
+    need(sum(k=="commit" for _,k,_ in found.values())==identity["gitlink_count"],"pinned Gitlink count differs")
+    return found
+
+
+def gitmodules(repo,entries):
+    if not any(kind=="commit" for _,kind,_ in entries.values()):return {}
+    mode,kind,oid=entries[".gitmodules"]
+    need(kind=="blob" and mode in ("100644","100755"),"Gitlink requires tracked .gitmodules")
+    record,reason=tracked_record(repo,".gitmodules",mode,oid)
+    need(reason is None and record["bytes"]<=64*1024,"Gitlink .gitmodules cap")
+    path=repo/".gitmodules"
+    # Use Git's parser on the verified single file, with includes disabled.
+    raw=subprocess.check_output(["git","config","--null","--no-includes","--file",str(path),"--get-regexp",r"^submodule\..*\.(path|url|update)$"],timeout=30)
+    need(len(raw)<=256*1024,"Gitlink module config cap")
+    sections={}
+    for item in raw.split(b"\0"):
+        if not item:continue
+        key,sep,value=item.partition(b"\n");need(bool(sep),"Gitlink config row")
+        section,field=key.decode("utf-8",errors="strict").rsplit(".",1)
+        need(field in ("path","url","update") and section.startswith("submodule."),"Gitlink config field")
+        slot=sections.setdefault(section,{})
+        need(field not in slot,"duplicate Gitlink config field");slot[field]=value.decode("utf-8",errors="strict")
+    result={}
+    for row in sections.values():
+        need("path" in row and "url" in row,"Gitlink origin declaration missing")
+        path_parts(row["path"]);need(row["path"] not in result,"duplicate Gitlink path")
+        update=row.get("update","default")
+        need(update in ("default","checkout","merge","rebase","none"),"unreviewed Gitlink update declaration")
+        result[row["path"]]={"url":row["url"],"update":update}
+    return result
+
+
+def absent_gitlink(repo,path):
+    parts=path_parts(path);current=repo
+    for part in parts[:-1]:
+        current=current/part
+        if not os.path.lexists(current):return True
+        need(current.is_dir() and not current.is_symlink(),"unacquired Gitlink ancestor aliases source")
+    leaf=current/parts[-1]
+    if not os.path.lexists(leaf):return True
+    return leaf.is_dir() and not leaf.is_symlink() and not any(leaf.iterdir())
+
+
+def recursive_git_selection(root,pin,repos,rust=None):
+    """Traverse actual acquired repositories using Gitlinks and exact public origin.
+
+    Missing Gitlinks are explicit, never initialized in the build tree. Source
+    selection does not assert that an unacquired repository was unused/optional.
+    """
+    expected={r["relative_repository"]:r for r in pin["git_repositories"]}
+    observed={r["relative_repository"]:r for r in repos}
+    need(len(expected)==len(pin["git_repositories"]) and len(observed)==len(repos) and observed==expected and "." in expected,"recursive pinned Git repo identity drift")
+    selected=[];excluded=[];missing=[];acquired=[];seen=set();visited=set();total=0
+    vendor=pin.get("vendor_receipt") is not None
+    def add(row,reason):
+        nonlocal total
+        path=row["path"];need(path not in seen and len(seen)<MAX_FILES,"duplicate or excessive recursive source membership")
+        seen.add(path);total+=row["bytes"];need(total<=MAX_BYTES,"recursive source byte cap")
+        if secret_name(path):reason="sensitive_name_unreviewed"
+        if reason:excluded.append({"path":path,"reason":reason})
+        else:selected.append(row)
+    def visit(rel,origin,depth):
+        need(depth<=16 and rel not in visited,"recursive Gitlink cycle or depth")
+        visited.add(rel);record=expected[rel];repo=root if rel=="." else root.joinpath(*path_parts(rel));need(repo.is_dir() and not repo.is_symlink() and repo.resolve(strict=True)==repo,"acquired Gitlink checkout alias")
+        entries=git_tree(repo,record);modules=gitmodules(repo,entries)
+        for name,(mode,kind,oid) in entries.items():
+            path=name if rel=="." else rel+"/"+name
+            if kind=="commit":
+                need(name in modules,"Gitlink lacks exact parent-bound origin declaration")
+                mod=modules[name];url=exact_public_git_url(origin,mod["url"])
+                # Unknown URLs are not fetched or selected. An absent link
+                # still has a bound parent path/commit, but its origin is
+                # explicitly unresolved and the raw URL is never copied.
+                info={"path":path,"commit":oid,"public_origin":url,"update":mod["update"]}
+                if path in expected:
+                    need(url is not None,"unreviewed acquired public Gitlink URL form or host")
+                    child=expected[path];need(child["commit"]==oid,"acquired Gitlink commit differs from parent")
+                    acquired.append({**info,"tree":child["tree"]});visit(path,url,depth+1)
+                else:
+                    need(absent_gitlink(repo,name),"unobserved Gitlink directory contains source")
+                    missing.append(info)
+                continue
+            if vendor and rel=="." and name=="Cargo.lock":
+                need(rust is not None and oid==rust["tracked_lock_git_blob"],"recursive vendor tracked lock blob")
+                row,reason=generated_record(root,name,rust["effective_lock_sha256"])
+            else:row,reason=tracked_record(repo,name,mode,oid)
+            row={**row,"path":path};add(row,reason)
+    root_origin=exact_public_git_url(pin["public_origin"],pin["public_origin"])
+    need(root_origin is not None,"recursive public source root URL")
+    visit(".",root_origin,0)
+    need(visited==set(expected),"unbound recursive source repository")
+    if vendor:
+        need(rust is not None,"missing recursive vendor observation")
+        for row,reason in vendor_rows(root,rust,pin):add(row,reason)
+    else:need(rust is None,"unexpected recursive source vendor input")
+    missing.sort(key=lambda x:x["path"]);acquired.sort(key=lambda x:x["path"])
+    if "known_unacquired_gitlinks" in pin:need(missing==pin["known_unacquired_gitlinks"],"known unacquired Gitlink identity drift")
+    selected=prune_unresolved_links(selected,excluded)
+    return selected,excluded,acquired,missing,vendor
+
+
+def recursive_witness(root,name,dh,repos,pin,rust=None):
+    need(dh==pin["download_command_sha256"],"recursive pinned download command drift")
+    selected,excluded,acquired,missing,vendor=recursive_git_selection(root,pin,repos,rust)
+    need(selected,"empty recursive source selection")
+    return {"schema":SCHEMA,"stage":name,"download_command_sha256":dh,"source_rights_reviewed":False,
+            "complete_corresponding_source_verified":False,"public_origin_scope_reviewed":False,
+            "status":"PINNED_PUBLIC_GIT_TRACKED_SELECTION","public_origin":pin["public_origin"],
+            "git_repository":pin["git_repositories"][0],"acquired_gitlinks":acquired,"unresolved_gitlinks":missing,
+            "selected":sorted(selected,key=lambda r:r["path"]),"excluded":sorted(excluded,key=lambda r:r["path"]),
+            "tracked_selection_complete":not excluded and not missing,"locked_vendor_members_verified":vendor}
+
+
 def witness(root,name,dh,repos,pins,rust=None):
     base={"schema":SCHEMA,"stage":name,"download_command_sha256":dh,"source_rights_reviewed":False,
           "complete_corresponding_source_verified":False,"public_origin_scope_reviewed":False}
+    recursive=pins.get("recursive_git",{}).get(name)
+    if recursive is not None and not recursive.get("special_non_git_pending"):
+        return recursive_witness(root,name,dh,repos,recursive,rust)
     pin=pins["ordinary_git"].get(name);vendor=False
     if pin is None and name=="50-rav1e":
         pin=pins["explicit_origin_candidates"][name];vendor=True
@@ -163,6 +357,7 @@ def witness(root,name,dh,repos,pins,rust=None):
         need(rust is not None,"missing reviewed vendor observation")
         for row,reason in vendor_rows(root,rust,pin):add(row,reason)
     else:need(rust is None,"unexpected vendor input in ordinary Git cohort")
+    selected=prune_unresolved_links(selected,excluded)
     need(bool(selected) and len(seen)==len(selected)+len(excluded),"empty ordinary Git source selection")
     return {**base,"status":"PINNED_PUBLIC_GIT_TRACKED_SELECTION","public_origin":pin["public_origin"],"git_repository":pin["git_repository"],
             "selected":sorted(selected,key=lambda r:r["path"]),"excluded":sorted(excluded,key=lambda r:r["path"]),"tracked_selection_complete":not excluded,
