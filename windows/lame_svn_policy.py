@@ -105,23 +105,59 @@ def instrument_command(stage,dh,command,pins):
 
 
 def parse_xml(raw):
-    need(len(raw)<=MAX_XML and b"<!DOCTYPE" not in raw and b"<!ENTITY" not in raw,"invalid LAME SVN XML")
-    return ET.fromstring(raw)
+    need(type(raw) is bytes and len(raw)<=MAX_XML,"invalid LAME SVN XML")
+    try:
+        text=raw.decode("utf-8",errors="strict")
+    except UnicodeDecodeError as exc:
+        raise ValueError("invalid LAME SVN XML UTF-8") from exc
+    upper=text.upper()
+    need("\0" not in text and "<!DOCTYPE" not in upper and "<!ENTITY" not in upper,
+         "invalid LAME SVN XML declaration or entity")
+    declaration=re.match(r"^\ufeff?<\?xml\s+([^?]+)\?>",text)
+    if declaration:
+        encoding=re.search(r"\bencoding\s*=\s*(['\"])([^'\"]+)\1",declaration.group(1),re.IGNORECASE)
+        need(encoding is None or encoding.group(2).casefold()=="utf-8","unexpected LAME SVN XML encoding declaration")
+    # SVN's local machine XML uses unqualified tags. Reject qualified variants,
+    # which could otherwise disguise duplicate identity fields or status entries.
+    try:
+        doc=ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise ValueError("malformed LAME SVN XML") from exc
+    need(all(type(node.tag) is str and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*",node.tag)
+             for node in doc.iter()),"unexpected LAME SVN XML namespace or tag")
+    return doc
+
+
+def singleton(parent,tag):
+    entries=parent.findall(tag)
+    need(len(entries)==1,"LAME SVN identity field not singleton")
+    return entries[0]
+
+
+def singleton_text(parent,tag):
+    node=singleton(parent,tag)
+    need(not list(node) and not node.attrib,"LAME SVN identity field is not plain text")
+    return node.text
 
 
 def check_info(raw):
-    doc=parse_xml(raw);entries=doc.findall("entry")
-    need(doc.tag=="info" and len(entries)==1,"LAME SVN info entry count")
-    entry=entries[0]
-    need(entry.get("kind")=="dir" and entry.get("revision")==str(REVISION)
-         and entry.findtext("url")==ORIGIN and entry.findtext("relative-url")=="^/trunk/lame"
-         and entry.findtext("repository/root")==SVN_ROOT and entry.findtext("repository/uuid")==UUID,
+    doc=parse_xml(raw)
+    need(doc.tag=="info" and len(doc)==1,"LAME SVN info entry count")
+    entry=singleton(doc,"entry")
+    repository=singleton(entry,"repository")
+    need(entry.get("kind")=="dir" and entry.get("path")=="." and entry.get("revision")==str(REVISION)
+         and singleton_text(entry,"url")==ORIGIN and singleton_text(entry,"relative-url")=="^/trunk/lame"
+         and singleton_text(repository,"root")==SVN_ROOT and singleton_text(repository,"uuid")==UUID,
          "LAME SVN repository UUID URL or operative revision drift")
 
 
 def check_status(raw):
     doc=parse_xml(raw)
-    need(doc.tag=="status" and not doc.findall(".//entry") and len(doc.findall("target"))==1,
+    need(doc.tag=="status" and not doc.attrib and len(doc)==1 and not (doc.text or "").strip(),
+         "LAME SVN working copy not pristine before autoreconf")
+    target=singleton(doc,"target")
+    need(target.attrib=={"path":"."} and not list(target)
+         and not (target.text or "").strip() and not (target.tail or "").strip(),
          "LAME SVN working copy not pristine before autoreconf")
 
 
@@ -205,7 +241,10 @@ def valid_svn_witness(witness):
             and witness.get("pristine_manifest_sha256")==MANIFEST_SHA
             and witness.get("archive_root_relative")=="lame"
             and witness.get("source_rights_reviewed") is False
-            and witness.get("complete_corresponding_source_verified") is False)
+            and witness.get("complete_corresponding_source_verified") is False
+            and witness.get("public_origin_scope_reviewed") is False
+            and witness.get("generated_autotools_output_terms_reviewed") is False
+            and witness.get("tracked_selection_complete") is False)
 
 
 def generated_text(root,name,row,reason,head):

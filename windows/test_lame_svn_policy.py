@@ -75,6 +75,58 @@ class LameSourceTests(unittest.TestCase):
             (root/"untracked.tmp").write_bytes(b"unknown")
             with self.assertRaises(ValueError):lame.snapshot(root,lame.DOWNLOAD_SHA,manifest,svn=svn)
 
+    def test_strict_utf8_and_singleton_svn_info_identity(self):
+        # Legitimate Subversion machine XML also contains wc-info and commit.
+        normal=INFO.replace(b"</entry>",b'<wc-info><wcroot-abspath>/tmp/lame</wcroot-abspath><schedule>normal</schedule><depth>infinity</depth></wc-info><commit revision="7000"><author>fixture</author></commit></entry>')
+        lame.check_info(b'<?xml version="1.0" encoding="UTF-8"?>\n'+normal)
+        entity=('<!DOCTYPE info [<!ENTITY origin "'+lame.ORIGIN+'">]>'+INFO.decode().replace(lame.ORIGIN+"</url>","&origin;</url>"))
+        malformed=[
+            entity.encode("utf-8"), entity.encode("utf-16"), entity.encode("utf-16-le"),
+            INFO+b"\0", b"\xff"+INFO, b'<?xml version="1.0" encoding="UTF-16"?>'+INFO,
+            INFO.replace(b'path="."',b'path="/wrong"'),
+            INFO.replace(b"</url>",b"</url><url>https://example.invalid/wrong</url>"),
+            INFO.replace(b"</relative-url>",b"</relative-url><relative-url>^/wrong</relative-url>"),
+            INFO.replace(b"</root>",b"</root><root>https://example.invalid/wrong</root>"),
+            INFO.replace(b"</uuid>",b"</uuid><uuid>wrong</uuid>"),
+            INFO.replace(b"</repository>",b"</repository><repository><uuid>wrong</uuid></repository>"),
+            INFO.replace(b"</url>",b'</url><x:url xmlns:x="urn:unexpected">wrong</x:url>'),
+        ]
+        for raw in malformed:
+            with self.subTest(raw=raw[:80]),self.assertRaises(ValueError):
+                lame.check_info(raw)
+
+    def test_strict_clean_status_target_and_no_dirty_children(self):
+        lame.check_status(b'<?xml version="1.0" encoding="UTF-8"?>\n<status>\n<target path=".">\n</target>\n</status>')
+        for raw in (
+            b'<status><target path="/wrong"/></status>',
+            b'<status><target path="."><entry path="src/core.c"><wc-status item="modified"/></entry></target></status>',
+            b'<status><target path="."><x:entry xmlns:x="urn:unexpected" path="src/core.c"/></target></status>',
+            b'<status><target path="."/><entry path="src/core.c"/></status>',
+            b'<status><target path="."><unexpected/></target></status>',
+            b'<status><target path="."/>dirty</status>',
+            b'<status><target path="." extra="dirty"/></status>',
+            b'<status><target path="."/><target path="/wrong"/></status>',
+        ):
+            with self.subTest(raw=raw),self.assertRaises(ValueError):
+                lame.check_status(raw)
+
+    def test_svn_witness_requires_all_explicit_negative_flags(self):
+        proof={"schema":lame.SCHEMA,"status":lame.STATUS,"stage":lame.STAGE,
+               "download_command_sha256":lame.DOWNLOAD_SHA,"public_origin":lame.ORIGIN,
+               "svn_repository_uuid":lame.UUID,"svn_revision":lame.REVISION,
+               "pristine_manifest_sha256":lame.MANIFEST_SHA,"archive_root_relative":"lame",
+               "source_rights_reviewed":False,"complete_corresponding_source_verified":False,
+               "public_origin_scope_reviewed":False,"generated_autotools_output_terms_reviewed":False,
+               "tracked_selection_complete":False}
+        self.assertTrue(lame.valid_svn_witness(proof))
+        for flag in ("source_rights_reviewed","complete_corresponding_source_verified",
+                     "public_origin_scope_reviewed","generated_autotools_output_terms_reviewed",
+                     "tracked_selection_complete"):
+            for value in (True,None,0):
+                with self.subTest(flag=flag,value=value):
+                    self.assertFalse(lame.valid_svn_witness({**proof,flag:value}))
+            self.assertFalse(lame.valid_svn_witness({k:v for k,v in proof.items() if k!=flag}))
+
     def test_actual_tar_cwd_generated_members_admin_and_unknown(self):
         with tempfile.TemporaryDirectory() as d:
             work=Path(d);root=work/"lame";manifest=fixture(root)
@@ -99,6 +151,10 @@ class LameSourceTests(unittest.TestCase):
             with tarfile.open(dest,"r:xz") as t:
                 self.assertEqual(set(t.getnames()),{"configure","src/core.c","COPYING","aclocal.m4"})
                 self.assertEqual(t.extractfile("configure").read(),b"actual regenerated configure\n")
+            for flag in ("public_origin_scope_reviewed","generated_autotools_output_terms_reviewed","tracked_selection_complete"):
+                altered={k:v for k,v in result.items() if k!=flag}
+                with self.assertRaisesRegex(ValueError,"no pinned public Git/SVN source selection"):
+                    package.source_without_git(source,handoff.file_identity(source),work/(flag+".tar.xz"),altered)
             # Forged incomplete SVN witness must not hide unknown metadata.
             forged={**result,"svn_repository_uuid":"wrong"}
             with self.assertRaisesRegex(ValueError,"no pinned public Git/SVN source selection"):
