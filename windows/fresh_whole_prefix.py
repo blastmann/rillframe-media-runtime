@@ -742,8 +742,8 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
             origin_pins=policy.public_pins(work/"windows/public-source-origin-pins.json")
             need(set(origin_pins["ordinary_git"])|set(origin_pins["unresolved_stages"])=={name for name,_ in caches},"public source stage policy coverage")
             cache_names=dict(caches)
-            for name,pin in {**origin_pins["ordinary_git"],**origin_pins["recursive_git"]}.items():
-                need(cache_names[name]==pin["download_command_sha256"] and recipe_records[pin["recipe"]]["git_blob"]==pin["recipe_git_blob"],"public ordinary/recursive recipe source pin drift")
+            for name,pin in {**origin_pins["ordinary_git"],**origin_pins["recursive_git"],**origin_pins["custom_git"]}.items():
+                need(cache_names[name]==pin["download_command_sha256"] and recipe_records[pin["recipe"]]["git_blob"]==pin["recipe_git_blob"],"public ordinary/recursive/custom recipe source pin drift")
             acq_env.update(RILLFRAME_PUBLIC_SOURCE_OBSERVER=str(work/"windows/public_source_policy.py"),
                            RILLFRAME_PUBLIC_SOURCE_PINS=str(work/"windows/public-source-origin-pins.json"),
                            RILLFRAME_SPECIAL_SOURCE_OBSERVER=str(work/"windows/special_source_policy.py"),

@@ -1,4 +1,279 @@
 {
+  "custom_git": {
+    "10-mingw": {
+      "archive_root_relative": "mingw",
+      "download_command_sha256": "74e325d04b7a6d399966f9d8f79060c96c29806a99c7b67a2ae1bcc01b8c94a8",
+      "git_repositories": [
+        {
+          "commit": "fa932e4a585d459b0bb63ffae29fd74b8a67a24a",
+          "git_tree_listing_sha256": "ed5fb1784da6fbdb8238a3b1eb62d4686857b3a925cde0eb8acadc8a6e27e05e",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "28aedffb8a0f1cf02b167d513de237fb715c38f1034da82c1aa6e0723df21931",
+          "relative_repository": "mingw",
+          "tree": "8a64f3075ae172d37d6fb7f6a434308e824c7478"
+        }
+      ],
+      "gitlink_overrides": {},
+      "recipe": "scripts.d/10-mingw.sh",
+      "recipe_git_blob": "78c54643b7a1a2da229992d58e7e388baaececb0",
+      "root_origins": {
+        "mingw": {
+          "actual_commit": "fa932e4a585d459b0bb63ffae29fd74b8a67a24a",
+          "public_origin": "https://git.code.sf.net/p/mingw-w64/mingw-w64.git",
+          "recipe_revision": "fa932e4a585d459b0bb63ffae29fd74b8a67a24a"
+        }
+      }
+    },
+    "40-libpsl": {
+      "archive_root_relative": ".",
+      "download_command_sha256": "1a7cd3ddef236bf32e18819b05125c4c189be72584be08ba816d9c5ad31b8c54",
+      "git_repositories": [
+        {
+          "commit": "06ea770deae17bb2bd4551d3390fe2ef53826a22",
+          "git_tree_listing_sha256": "ff9078a658a2b421b2f371076997d3d794b85d813bd78ce2d7e05b8db80c4591",
+          "gitlink_count": 1,
+          "raw_commit_sha256": "e4cd83c64e636a03b9394a5e47cb0d43f20b72813d4342203f67614ca1d71d60",
+          "relative_repository": ".",
+          "tree": "45f6f3a5386aebc2a38b4ea2a4bcb2cd9b603339"
+        },
+        {
+          "commit": "fb7b2f6c14cfb03225337305b59adbc9a0fadc1e",
+          "git_tree_listing_sha256": "9d3072733487c191ce7d7aa7f5570c5592674f2e22f44ed455e2a2bfe2d6075c",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "6009548885cfe309bdcf7624d7560d643b888fb2ad29242f8ca7dcdd667c1157",
+          "relative_repository": "list",
+          "tree": "3add7c0d0d3fcb35d4883685e3dde0f8f396675e"
+        }
+      ],
+      "gitlink_overrides": {
+        "list": {
+          "actual_commit": "fb7b2f6c14cfb03225337305b59adbc9a0fadc1e",
+          "actual_origin": "https://github.com/publicsuffix/list.git",
+          "parent_commit": "e1b8015c3b2f0f4f8c18659c2480fc1a22c07b20",
+          "parent_origin": "https://github.com/publicsuffix/list",
+          "parent_update": "default"
+        }
+      },
+      "recipe": "scripts.d/50-libcurl/40-libpsl.sh",
+      "recipe_git_blob": "110bdf7be4b4a565efc806702d53141016c6ecfa",
+      "root_origins": {
+        ".": {
+          "actual_commit": "06ea770deae17bb2bd4551d3390fe2ef53826a22",
+          "public_origin": "https://github.com/rockdaboot/libpsl.git",
+          "recipe_revision": "06ea770deae17bb2bd4551d3390fe2ef53826a22"
+        },
+        "list": {
+          "actual_commit": "fb7b2f6c14cfb03225337305b59adbc9a0fadc1e",
+          "public_origin": "https://github.com/publicsuffix/list.git",
+          "recipe_revision": "fb7b2f6c14cfb03225337305b59adbc9a0fadc1e"
+        }
+      }
+    },
+    "45-opencl": {
+      "archive_root_relative": ".",
+      "download_command_sha256": "f55b12417784d0ae3a344edf9b301920ff898494c6e73bb9b56f8a94980000fa",
+      "git_repositories": [
+        {
+          "commit": "7bb4d0f409b4f8087e1a978f67f508d6fe9f2e7f",
+          "git_tree_listing_sha256": "ec209db347d25d00499114617867d0e34e30ee717fc92b782c557a5b43cf22a9",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "9bca96b8e06edd739c53684ae1a018f8024907d76514977a7862f8652a13c1ee",
+          "relative_repository": "headers",
+          "tree": "c3f3ed57f69e4fd7c0da1a5629e310ba2501837d"
+        },
+        {
+          "commit": "0681b9e7c4dca4ce378cf09dbf299de28ff545ac",
+          "git_tree_listing_sha256": "5998c944243b7aef791b05723cef31b911e39a57a4cac537296305b65cab2a85",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "d03f3b51b2219c78c2cc87d3b441f72cd5ad03ad253d914c1fc269134f22e419",
+          "relative_repository": "loader",
+          "tree": "993a48fd3f46c4e6f4cd3c6a95e46e22b83dc7f1"
+        }
+      ],
+      "gitlink_overrides": {},
+      "recipe": "scripts.d/45-opencl.sh",
+      "recipe_git_blob": "68b88f047dc5ac0aebe55b3e741f6f777e5860c6",
+      "root_origins": {
+        "headers": {
+          "actual_commit": "7bb4d0f409b4f8087e1a978f67f508d6fe9f2e7f",
+          "public_origin": "https://github.com/KhronosGroup/OpenCL-Headers.git",
+          "recipe_revision": "7bb4d0f409b4f8087e1a978f67f508d6fe9f2e7f"
+        },
+        "loader": {
+          "actual_commit": "0681b9e7c4dca4ce378cf09dbf299de28ff545ac",
+          "public_origin": "https://github.com/KhronosGroup/OpenCL-ICD-Loader.git",
+          "recipe_revision": "0681b9e7c4dca4ce378cf09dbf299de28ff545ac"
+        }
+      }
+    },
+    "45-vulkan-loader": {
+      "archive_root_relative": ".",
+      "download_command_sha256": "668cfee1a581ee1312d067ebaf714512ddd0fe09fc8e8f7eb9f8eee6a33ca15f",
+      "git_repositories": [
+        {
+          "commit": "65b3936528cd92eb4ea3de485d03f858a3850484",
+          "git_tree_listing_sha256": "0c87fbe679b5a83110badf8fefc4ff70b0dbfcccdfb433b36d95448dc58db7a2",
+          "gitlink_count": 1,
+          "raw_commit_sha256": "927b0d980526877716558c0119b15a5ae4927e8938ced908eed300fe5e79cb6c",
+          "relative_repository": ".",
+          "tree": "55130668aad04cdae859acc4b9a67f569a7638df"
+        },
+        {
+          "commit": "b32b336a4e540ca06c830c48deee337b6f5bca20",
+          "git_tree_listing_sha256": "c548c4ce0d25113476c3e2635d9d31ae662ad58453946503fd3a31d3d63a5711",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "f3b96b53b00e11d2dfe4cca0289f6babdd6c3f8d78d7b0e2ded949a1a6b0869f",
+          "relative_repository": "Vulkan-Headers",
+          "tree": "545fa82dd52f6c2bba72d6add4dd0aa2452918ac"
+        }
+      ],
+      "gitlink_overrides": {
+        "Vulkan-Headers": {
+          "actual_commit": "b32b336a4e540ca06c830c48deee337b6f5bca20",
+          "actual_origin": "https://github.com/KhronosGroup/Vulkan-Headers.git",
+          "parent_commit": "b5c8f996196ba4aa6d8f97e52b5d3b6e70f7e4e2",
+          "parent_origin": "https://github.com/KhronosGroup/Vulkan-Headers.git",
+          "parent_update": "default"
+        }
+      },
+      "recipe": "scripts.d/47-vulkan/45-vulkan-loader.sh",
+      "recipe_git_blob": "393550d28707007b83daa40bcfcf2594bfd6d42f",
+      "root_origins": {
+        ".": {
+          "actual_commit": "65b3936528cd92eb4ea3de485d03f858a3850484",
+          "public_origin": "https://github.com/BtbN/Vulkan-Shim-Loader.git",
+          "recipe_revision": "65b3936528cd92eb4ea3de485d03f858a3850484"
+        },
+        "Vulkan-Headers": {
+          "actual_commit": "b32b336a4e540ca06c830c48deee337b6f5bca20",
+          "public_origin": "https://github.com/KhronosGroup/Vulkan-Headers.git",
+          "recipe_revision": "v1.4.372"
+        }
+      }
+    },
+    "50-ffnvcodec": {
+      "archive_root_relative": ".",
+      "download_command_sha256": "cb0ed43b23374c3bfc7beedfb32a54f07d7c9e226849ff5b3fe68525c052dbb1",
+      "git_repositories": [
+        {
+          "commit": "f2053071ea93137255b6dcf42e9b4c9e0965a44e",
+          "git_tree_listing_sha256": "eaabcdce92d89813a5a7d17a98d335efc318ddcd4001505588de8f485491caff",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "efa5e78abe78a634ce64f7c2253ef76afa3f75a64c304020262993b3a2c5ecd4",
+          "relative_repository": "ffnvcodec",
+          "tree": "73f2a16b3ba9269a4835c2439e85dc8aa26bad8a"
+        },
+        {
+          "commit": "ced4f8eba3ba5dd431932cba17928f0dffdaeb2b",
+          "git_tree_listing_sha256": "fa85158a5d6ff57e5a4d5eb484f0f397bde3f99b56e797d83e326f47dd06d822",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "0cf409c86e4d1dcbcb18be0929356af118b4a9bc2ae1a5be728be1c09e6dd48e",
+          "relative_repository": "ffnvcodec2",
+          "tree": "e901b0e745d1b87e8b9a1b2d9d2446a44933df54"
+        },
+        {
+          "commit": "833faee5f7b8d3f56444347c587f4aed11ee213f",
+          "git_tree_listing_sha256": "029b842c8155ac0e5488ccbe14ec23e94b2914fae6eb865f0cb2d3de1a1358e4",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "1eedcf164c8b170d0a1b3e7f137f68f92e3a0e8cf0638e8bfccbe099e768af44",
+          "relative_repository": "ffnvcodec3",
+          "tree": "1b98176a092e4dc5c4d54c19a0a78f60faa5e19b"
+        }
+      ],
+      "gitlink_overrides": {},
+      "recipe": "scripts.d/50-ffnvcodec.sh",
+      "recipe_git_blob": "6108f84b830250ba84755cd2e57438f72fab8853",
+      "root_origins": {
+        "ffnvcodec": {
+          "actual_commit": "f2053071ea93137255b6dcf42e9b4c9e0965a44e",
+          "public_origin": "https://github.com/FFmpeg/nv-codec-headers.git",
+          "recipe_revision": "f2053071ea93137255b6dcf42e9b4c9e0965a44e"
+        },
+        "ffnvcodec2": {
+          "actual_commit": "ced4f8eba3ba5dd431932cba17928f0dffdaeb2b",
+          "public_origin": "https://github.com/FFmpeg/nv-codec-headers.git",
+          "recipe_revision": "ced4f8eba3ba5dd431932cba17928f0dffdaeb2b"
+        },
+        "ffnvcodec3": {
+          "actual_commit": "833faee5f7b8d3f56444347c587f4aed11ee213f",
+          "public_origin": "https://github.com/FFmpeg/nv-codec-headers.git",
+          "recipe_revision": "833faee5f7b8d3f56444347c587f4aed11ee213f"
+        }
+      }
+    },
+    "50-openapv": {
+      "archive_root_relative": ".",
+      "download_command_sha256": "5bad8572065ae5e491970db4c61156fb052b3d9dc2b9dcf8b7df7ead118e7f86",
+      "git_repositories": [
+        {
+          "commit": "c1d5c27c43b38345d9caa4fab23fb77384ec5179",
+          "git_tree_listing_sha256": "864d54aeb19255d01d8029cc037138cd50bf709bad5201fded42c709dfcf3681",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "1ea8acbae0ccd7648ded1f1922c0f411649efa6bdea92e77d66dfc95fc455785",
+          "relative_repository": ".",
+          "tree": "027b121fca6f7ec06d6947ceb0975e2662972598"
+        }
+      ],
+      "gitlink_overrides": {},
+      "recipe": "scripts.d/50-openapv.sh",
+      "recipe_git_blob": "0096b9bbccc4336208b66e0456222f258868ff8d",
+      "root_origins": {
+        ".": {
+          "actual_commit": "c1d5c27c43b38345d9caa4fab23fb77384ec5179",
+          "public_origin": "https://github.com/AcademySoftwareFoundation/openapv.git",
+          "recipe_revision": "c1d5c27c43b38345d9caa4fab23fb77384ec5179"
+        }
+      }
+    },
+    "50-svtav1": {
+      "archive_root_relative": ".",
+      "download_command_sha256": "cace5af3be68c482f50280069cf1614eb275761f67ee91ffe6f1e05721835aa6",
+      "git_repositories": [
+        {
+          "commit": "997cac9ccb55ca91e763019df61d89e5981a490e",
+          "git_tree_listing_sha256": "9a33eb8f3e78904c369082b9b596eb84ade2cfe37868c49e7ccc96ac98ce77eb",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "60519cc50c16bee8bcbc2fb1178bbd2a8526acc59eee4dee906ddf4ca514f538",
+          "relative_repository": ".",
+          "tree": "52275389e573d96fda3cccc384fdde1ee117e927"
+        }
+      ],
+      "gitlink_overrides": {},
+      "recipe": "scripts.d/50-svtav1.sh",
+      "recipe_git_blob": "b768f1702fe53f1111e2b973e46dfba9d01c91c2",
+      "root_origins": {
+        ".": {
+          "actual_commit": "997cac9ccb55ca91e763019df61d89e5981a490e",
+          "public_origin": "https://github.com/AOMediaCodec/SVT-AV1.git",
+          "recipe_revision": "997cac9ccb55ca91e763019df61d89e5981a490e"
+        }
+      }
+    },
+    "50-uavs3d": {
+      "archive_root_relative": ".",
+      "download_command_sha256": "f5c1983f0fc2360d5846298e08a8f89f2f345caa3beb83100ca9b48eff5ded6b",
+      "git_repositories": [
+        {
+          "commit": "0e20d2c291853f196c68922a264bcd8471d75b68",
+          "git_tree_listing_sha256": "b66ce8bf84ce9c1738d51e809518ce897710d01ac4002dadd2df74fdc18643ae",
+          "gitlink_count": 0,
+          "raw_commit_sha256": "c69d34c3eff351a3b756e07621021f30da447fc66688021997c5e887e89e4cd7",
+          "relative_repository": ".",
+          "tree": "aa6cee1e57df51de8efaa22cd101021736429b36"
+        }
+      ],
+      "gitlink_overrides": {},
+      "recipe": "scripts.d/50-uavs3d.sh",
+      "recipe_git_blob": "8205b051c4aff1f7e7cfc8249a5499a6d82a8ef5",
+      "root_origins": {
+        ".": {
+          "actual_commit": "0e20d2c291853f196c68922a264bcd8471d75b68",
+          "public_origin": "https://github.com/uavs3/uavs3d.git",
+          "recipe_revision": "0e20d2c291853f196c68922a264bcd8471d75b68"
+        }
+      }
+    }
+  },
   "distribution_rights_reviewed": false,
   "explicit_origin_candidates": {
     "10-glib": {
