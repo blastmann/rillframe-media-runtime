@@ -689,8 +689,9 @@ def graph_stage(root, up, sources, recipes, base_path, work, original,
     return result
 
 
-def review_direct_stage(root, result, *, env=None):
-    """Bounded fixed workflow review: rehash local bytes, return digest/count only."""
+def review_direct_stage(root, result, *, env=None, verify_existing_index=False):
+    """Rehash local bytes; the default producer exclusively writes its raw index."""
+    need(type(verify_existing_index) is bool, "offline review index mode")
     run=same_run(os.environ if env is None else env,result["fresh_local_image_id"])
     ordinary(root,True)
     need({p.name for p in root.iterdir()}=={"runtime","graph","direct","local-handoff.json"},
@@ -734,8 +735,10 @@ def review_direct_stage(root, result, *, env=None):
         observer_name="stage-observer/summary.json"
         need(graph["members"][observer_name]["sha256"]==observer_sha,"offline review stage observer digest")
         from whole_source_notice_index import review_observed_handoff
-        source_notice_summary=review_observed_handoff(root,run,graph,observer_sha,staged_bytes=total)
-    else:need(not any(name.startswith("stage-observer/") for name in graph["members"]),"unexpected stage observer members")
+        source_notice_summary=review_observed_handoff(root,run,graph,observer_sha,staged_bytes=total,verify_existing_index=verify_existing_index)
+    else:
+        need(not verify_existing_index and not any(name.startswith("stage-observer/") for name in graph["members"]),
+             "unexpected or missing stage observer members")
     need(whole.read(ordinary(root/"local-handoff.json"))==handoff_raw,"offline review handoff changed")
     return {"schema":"windows-whole-local-inventory-review-v1",**run,**NEGATIVE,
             "status":"OBSERVED_LOCAL_MEMBER_INVENTORIES_REVERIFIED",

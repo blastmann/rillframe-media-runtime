@@ -311,7 +311,7 @@ def review(root, run, plan, receipts, *, root_copy_scopes=None, module_sha=None)
     need(len(whole.canonical(result)) <= MAX_METADATA, "source notice review metadata cap")
     return result
 
-def review_observed_handoff(root, run, graph, observer_sha, *, staged_bytes):
+def review_observed_handoff(root, run, graph, observer_sha, *, staged_bytes, verify_existing_index=False):
     """Fixed host-only local callback for the already observed offline graph.
 
     Never place raw review data in the upload path or the staged inventory.
@@ -349,8 +349,8 @@ def review_observed_handoff(root, run, graph, observer_sha, *, staged_bytes):
         run["fresh_local_image_id"],graph["runtime_binary_sha256"],*raws)
     need(checked_summary == summary and checked_resolution == resolution,
          "observed source index resolution differs")
-    need(type(staged_bytes) is int and 0 < staged_bytes <= handoff.MAX_TOTAL
-         and shutil.disk_usage(root.parent).free >= 2*MAX_METADATA,
+    need(type(verify_existing_index) is bool and type(staged_bytes) is int and 0 < staged_bytes <= handoff.MAX_TOTAL
+         and (verify_existing_index or shutil.disk_usage(root.parent).free >= 2*MAX_METADATA),
          "source index scratch budget")
     # This exact helper re-verifies all staged runtime/graph/direct members
     # again before source scanning. No second staging or archive extraction.
@@ -369,10 +369,11 @@ def review_observed_handoff(root, run, graph, observer_sha, *, staged_bytes):
          "source index aggregate scratch bound")
     path = root.parent/"source-notice-index.json"
     handoff.ordinary(path.parent,True)
-    with path.open("xb") as stream:
-        stream.write(raw)
+    if not verify_existing_index:
+        with path.open("xb") as stream:
+            stream.write(raw)
     identity = handoff.file_identity(path,cap=MAX_METADATA)
-    need(identity == {"bytes":len(raw),"sha256":whole.sha(raw)}, "source index local write differs")
+    need(identity == {"bytes":len(raw),"sha256":whole.sha(raw)}, "source index retained bytes differ")
 
     # The only emitted data is bounded semantic counts, ordinals and hashes.
     # In particular no path/notice/member string, archive bytes, or full index.
