@@ -156,3 +156,72 @@ correspondence, identify exact archive-member occurrences, replay linking,
 publish or change a consumer lock. The process still needs the approved
 same-run raw material handoff; historical 0.5.8/0.5.9 raw bytes were discarded
 and cannot be retrospectively recovered or marked verified by this tool.
+
+
+## Conventional package staging (local-only)
+
+`stage_consumer_package=true` is an opt-in extension of the existing offline
+observed whole-graph build. It is not a second build and does not upload bytes.
+The old modes and metadata artifact stay unchanged. Once original local
+handoff verification passes, create a fixed runner-owned candidate directory
+with an ordinary versioned runtime ZIP and numbered versioned source ZIPs
+(each below 1,900 MiB). The default-false separate input
+`upload_reviewed_candidate_package=true` is available only with the staging
+mode, and must not be selected until the exact candidate distribution scope
+has been independently approved (including nested public archive contents).
+It reverifies fixed asset membership and digests immediately before narrowly
+retaining the runtime and source artifacts; no raw scratch or release. Do
+**not** dispatch another expensive graph solely to discard these packages.
+
+The consumer ZIP contains the existing app's exact required runtime, direct
+source snapshots, `build/recipe.txt`, `build/config.h`, `build/intro-dependencies.json`,
+observed direct license files (including LGPL 2.1/3 and GPL 3 text), a bounded
+candidate identity and exact root `SHA256SUMS`. It excludes link maps,
+response files, raw locator paths, prefix dumps and scratch. Config requires
+`GPL=0`, `NONFREE=0`, `VERSION3=1`, `LCMS2=1`, `VULKAN=1` from the same build.
+The existing Little-CMS core-only guards remain mandatory. Every ZIP member is
+actually read back and compared with its source digest/size.
+
+The separate source ZIP parts carry ordinary filtered source-cache TAR/XZ
+archives, exact public original/effective recipes and acquisition receipts,
+ordinary TAR/XZ direct source+vendor trees reconstructed from exact retained
+manifest-addressed blobs, original direct manifests and offline adapter,
+producer source snapshots and relevant configuration/patch/notice material.
+The strict archive parser removes only exact `.git` administrative members and
+proves the emitted non-admin member observation matches the retained original;
+unsafe modes/escaping links or unsupported archive formats fail closed. No
+files are extracted during staging. An emitted source index records original
+and transformed archive identities; every ZIP part has exact checksums.
+
+This remains a **candidate source assembly**, not complete corresponding-source,
+notice, rights or relink proof. The package excludes raw unreviewed build/link
+scratch, and cannot assert historical source equivalence, nested source archive
+rights, required generated inputs, base toolchain completeness or successful
+rebuild/relink. The intended package permits replacement of the independently
+built `libmpv-2.dll`; verify a source rebuild/replacement plus actual playback
+and HDR/ICC on the existing app before adoption. Uploading the candidate ZIPs is itself public distribution; this code does
+not authorize it. Independent review must approve exact material selection and
+applicable obligations before opting in. A local `bytes_uploaded=false` is the
+pre-egress staging receipt state; verify actual Actions artifact metadata and
+original downloads to determine retention. No release, consumer lock or
+promotion authorization is provided. In particular,
+no one should misinterpret a locally present candidate runtime ZIP as a
+published, formally cleared dependency.
+
+For the one later independently approved first-attempt run on current main,
+select `enable_whole_fresh_prefix`, `enable_direct_offline_local_review`,
+`enable_stage_ownership_observation`, `stage_consumer_package`, and (only after
+independent candidate-distribution approval) `upload_reviewed_candidate_package`.
+Choose a new version. Expected artifacts:
+
+- `windows-consumer-runtime-candidate-<version>-<sha>`: only the actual inner
+  versioned runtime ZIP (the Actions download has an outer ZIP wrapper).
+- `windows-consumer-source-candidate-<version>-<sha>`: only numbered versioned
+  source ZIPs and their `package-set.json` binding original inner digests.
+- Existing `windows-whole-fresh-prefix-review-<version>-<sha>` metadata.
+
+These are candidate artifacts, not GitHub Releases. The existing Windows
+promotion gate remains blocked; a reviewed release must pin exact original
+artifact identities and the inner runtime ZIP SHA/checksums before a versioned
+release/consumer lock can be updated. Actual playback/source replacement and
+Store delivery remain separate gates.

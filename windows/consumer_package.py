@@ -1,0 +1,318 @@
+"""Stage a conventional runtime ZIP + source companion from the same observed build.
+
+No egress/publication, rights approval, or completeness claim. Caller must own a
+frozen runner-local tree; no concurrent writers or hostile path race claims.
+"""
+from __future__ import annotations
+import hashlib
+import json
+import lzma
+import os
+from pathlib import PurePosixPath
+import posixpath
+import re
+import tarfile
+import sys
+import zipfile
+
+import fresh_whole_prefix as whole
+import whole_candidate_handoff as h
+import source_archive_member_manifest as archive
+import staged_source_manifest as direct_manifest
+import direct_media_profile as profile
+
+MANDATORY={"runtime/libmpv-2.dll","runtime/LICENSE.LGPL","runtime/build-details.md",
+           "sources/mpv.tar.gz","sources/ffmpeg.tar.gz","build/recipe.txt",
+           "build/config.h","build/intro-dependencies.json"}
+FFMPEG_LICENSES={"licenses/ffmpeg/COPYING.LGPLv2.1","licenses/ffmpeg/COPYING.LGPLv3",
+                 "licenses/ffmpeg/COPYING.GPLv3","licenses/ffmpeg/LICENSE.md"}
+RUNTIME_ALLOWED=MANDATORY|FFMPEG_LICENSES
+ZIP_PATH=re.compile(r"[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*\Z")
+MAX_ZIP=1900*1024**2
+
+
+def check_runtime_config(raw):
+    for name,value in {"GPL":0,"NONFREE":0,"VERSION3":1,"LCMS2":1,"VULKAN":1}.items():
+        rows=re.findall(rb"(?m)^#define CONFIG_"+name.encode()+rb" ([0-9]+)\r?$",raw)
+        h.need(rows==[str(value).encode()], "unexpected FFmpeg CONFIG_"+name)
+
+
+def runtime_names(rows):
+    names={n[4:] for n in rows if n.startswith("out/")}
+    selected={n for n in names if n in RUNTIME_ALLOWED or n.startswith("licenses/")}
+    h.need(RUNTIME_ALLOWED<=selected,"missing required runtime or LGPL/GPL notice text")
+    h.need(all(ZIP_PATH.fullmatch(n) and all(x not in (".","..") for x in n.split("/")) for n in selected)
+           and len(set(n.casefold() for n in selected))==len(selected),"consumer ZIP path incompatible")
+    return sorted(selected)
+
+
+def digest_zip_member(stream):
+    digest=hashlib.sha256();size=0
+    while block:=stream.read(1024**2):
+        size+=len(block);digest.update(block)
+    return {"bytes":size,"sha256":digest.hexdigest()}
+
+
+def write_zip(dest, entries, extra):
+    """Write exact ordinary inputs, then verify every actual ZIP member and byte."""
+    h.ordinary(dest.parent,True)
+    h.need(not dest.exists() and not dest.is_symlink(),"candidate ZIP already exists")
+    names=[*entries,*extra]
+    h.need(len(names)==len(set(names)) and len(set(n.casefold() for n in names))==len(names),"duplicate or aliased candidate ZIP path")
+    for name in names:h.relative(name)
+    expected={};h.need(sum(row["bytes"] for _,row in entries.values())+sum(len(raw) for raw in extra.values())<=MAX_ZIP,"candidate ZIP uncompressed cap")
+    with zipfile.ZipFile(dest,"x",compression=zipfile.ZIP_DEFLATED,compresslevel=3) as z:
+        for name,(source,row) in sorted(entries.items()):
+            h.need(h.file_identity(source)==row,"candidate ZIP source identity differs")
+            info=zipfile.ZipInfo(name);info.compress_type=(zipfile.ZIP_STORED if name.endswith((".tar.xz",".tar.gz",".zip")) else zipfile.ZIP_DEFLATED);info.external_attr=0o100644<<16
+            with source.open("rb") as src,z.open(info,"w",force_zip64=True) as dst:
+                digest=hashlib.sha256();size=0
+                while block:=src.read(1024**2):
+                    size+=len(block);h.need(size<=row["bytes"],"candidate ZIP source grew")
+                    digest.update(block);dst.write(block)
+            h.need({"bytes":size,"sha256":digest.hexdigest()}==row,"candidate ZIP source changed")
+            expected[name]=row
+        for name,raw in sorted(extra.items()):
+            h.need(name not in expected,"duplicate generated ZIP member")
+            z.writestr(name,raw);expected[name]={"bytes":len(raw),"sha256":whole.sha(raw)}
+    h.need(dest.stat().st_size<=MAX_ZIP,"candidate ZIP compressed cap")
+    with zipfile.ZipFile(dest) as z:
+        h.need(len(z.infolist())==len(expected) and set(z.namelist())==set(expected),"candidate ZIP membership differs")
+        for row in z.infolist():
+            with z.open(row) as stream:h.need(digest_zip_member(stream)==expected[row.filename],"candidate ZIP member differs")
+    return h.file_identity(dest),expected
+
+
+def stage_runtime_zip(root, runtime, run, companion_sha, output):
+    rows=runtime["members"]
+    h.need(h.file_identity(root/"out/build/config.h")==rows["out/build/config.h"],"staged FFmpeg config identity")
+    check_runtime_config(whole.read(root/"out/build/config.h"))
+    h.need(whole.read(root/"out/build/recipe.txt")== (run["recipe_revision"]+"\n").encode(),"staged recipe revision differs")
+    names=runtime_names(rows)
+    h.need(rows["out/runtime/libmpv-2.dll"]["sha256"]==runtime["runtime_binary_sha256"],"staged runtime binary bind")
+    entries={n:(root/"out"/n,rows["out/"+n]) for n in names}
+    manifest=whole.canonical({"schema":"windows-consumer-package-candidate-v1",**run,**h.NEGATIVE,
+             "runtime_binary_sha256":runtime["runtime_binary_sha256"],"source_companion_index_sha256":companion_sha,
+             "status":"LOCAL_CONSUMER_LAYOUT_ONLY","original_runtime_stage_sha256":h.file_identity(root/h.RUNTIME_RECEIPT)["sha256"]})
+    checksum_rows={n:r["sha256"] for n,(_,r) in entries.items()}
+    checksum_rows["build/consumer-candidate.json"]=whole.sha(manifest)
+    checksums="".join(f"{digest}  ./{n}\n" for n,digest in sorted(checksum_rows.items())).encode("ascii")
+    ident,_=write_zip(output,entries,{"build/consumer-candidate.json":manifest,"SHA256SUMS":checksums})
+    return {"name":output.name,**ident,"checksums_sha256":whole.sha(checksums),"runtime_binary_sha256":runtime["runtime_binary_sha256"]}
+
+
+def safe_source_link(row, rows):
+    target=row["link_target"]
+    if target is None:return
+    h.need(not target.startswith("/") and "\\" not in target and not re.match(r"^[A-Za-z]:",target),"external source archive link")
+    # Hardlinks are root-relative; symlinks are relative to their containing directory.
+    base="" if row["type"]=="hardlink" else posixpath.dirname(row["path"])
+    resolved=posixpath.normpath(posixpath.join(base,target))
+    h.need(resolved not in ("..",) and not resolved.startswith("../") and ".git" not in resolved.split("/"),"escaping or Git-admin source link")
+    if row["type"]=="hardlink":
+        h.need(resolved in rows and rows[resolved]["type"]=="file","unresolved source archive hardlink")
+
+
+def source_without_git(source,row,dest):
+    h.ordinary(dest.parent,True)
+    with lzma.open(dest,"xb",preset=1) as filtered:
+        old=archive.checked_manifest(source,row["sha256"],filtered_tar=filtered)
+    actual=h.file_identity(dest)
+    new=archive.checked_manifest(dest,actual["sha256"])
+    wanted=[r for r in old["members"] if ".git" not in r["path"].split("/")]
+    h.need(wanted and new["members"]==wanted and new["git_admin_member_count"]==0,"filtered source member equivalence differs")
+    names={r["path"]:r for r in wanted}
+    for r in wanted:
+        h.need(r["mode"]<=0o777,"unsafe special source archive mode")
+        safe_source_link(r,names)
+        # No child of a symlink or file may masquerade as an ordinary path.
+        for parent in PurePosixPath(r["path"]).parents:
+            if parent.as_posix() in names:h.need(names[parent.as_posix()]["type"]=="directory","source member below non-directory")
+    return {"original":old["archive"],"filtered":actual,"non_git_member_manifest_sha256":old["non_git_admin_member_manifest_sha256"],
+            "members":len(wanted),"excluded_git_admin_members":old["git_admin_member_count"]}
+
+
+def direct_source_tar(root, rows, name, dest, run):
+    """Turn a bound direct CAS partition into an ordinary path/mode source TAR."""
+    identity=rows[name];path=root/name
+    h.need(h.file_identity(path)==identity,"direct source manifest identity")
+    doc=direct_manifest.parse_manifest(whole.read(path,direct_manifest.MAX_MANIFEST),identity["sha256"])
+    h.need(doc["recipe_revision"]==run["recipe_revision"] and doc["counts"]["symlinks"]==0,"direct archive ownership")
+    expected=[];h.ordinary(dest.parent,True)
+    with tarfile.open(dest,"x:xz",format=tarfile.PAX_FORMAT,preset=1) as z:
+        for e in doc["entries"]:
+            member=tarfile.TarInfo(e["path"]);member.mode=e["mode"]
+            if e["kind"]=="directory":
+                member.type=tarfile.DIRTYPE;z.addfile(member)
+                expected.append({"path":e["path"],"type":"directory","mode":e["mode"],"bytes":0,"content_sha256":None,"link_target":None})
+            else:
+                h.need(e["kind"]=="file","unsupported direct source kind")
+                blob="blobs/"+e["sha256"];expected_row={"sha256":e["sha256"],"bytes":e["bytes"]}
+                h.need(rows[blob]==expected_row and h.file_identity(root/blob)==expected_row,"direct source blob identity")
+                member.size=e["bytes"]
+                with (root/blob).open("rb") as stream:z.addfile(member,stream)
+                expected.append({"path":e["path"],"type":"file","mode":e["mode"],"bytes":e["bytes"],"content_sha256":e["sha256"],"link_target":None})
+    output=h.file_identity(dest)
+    actual=archive.checked_manifest(dest,output["sha256"])
+    h.need(actual["members"]==expected and actual["git_admin_member_count"]==0,"direct source TAR manifest differs")
+    return output
+
+
+def stage_source_companion(root, graph, direct, runtime, output, run):
+    """Explicit known public-acquisition roles only; never raw map/scratch/prefix."""
+    stage=h.Stage(output)
+    selected={}
+    source_rows=graph["members"]
+    for name,row in sorted(source_rows.items()):
+        if name.startswith("source-cache/") and name.endswith(".tar.xz"):
+            dest=stage.root/name;dest.parent.mkdir(parents=True,exist_ok=True)
+            record=source_without_git(root/"graph"/name,row,dest)
+            stage.rows[name]=record["filtered"];stage.total+=record["filtered"]["bytes"]
+            h.need(stage.total<=stage.budget,"source companion byte bound")
+            selected[name]=record
+        elif name.startswith("recipe/") or name=="original-graph.Dockerfile" or (name.startswith("source-cache/rillframe-meta-") and name.endswith(".json")):
+            stage.add(name,root/"graph"/name,row["sha256"],row["bytes"])
+    h.need(len(selected)==graph["selected_graph_source_archives"],"source companion graph archive coverage")
+    # Materialize direct source roles into conventional TARs rather than
+    # publish an opaque content store; include original manifests separately.
+    direct_rows=direct["members"]
+    expected_direct={"manifests/"+role+".json" for role in (*profile.PARTITIONS,"producer")}
+    h.need({n for n in direct_rows if n.startswith("manifests/")}==expected_direct,"source companion direct manifest coverage")
+    for name,row in sorted(direct_rows.items()):
+        if name in expected_direct:
+            stage.add("direct/"+name,root/"direct"/name,row["sha256"],row["bytes"])
+            archive_name="direct/"+PurePosixPath(name).stem+".tar.xz"
+            output_file=stage.root/archive_name
+            item=direct_source_tar(root/"direct",direct_rows,name,output_file,run)
+            stage.rows[archive_name]=item;stage.total+=item["bytes"]
+            h.need(stage.total<=stage.budget,"source companion direct byte bound")
+        elif name.startswith("adapter/"):
+            stage.add("direct/"+name,root/"direct"/name,row["sha256"],row["bytes"])
+    for name,row in sorted(runtime["members"].items()):
+        if name.startswith(("out/sources/","out/licenses/")) or name in {"out/build/build.sh","out/build/config.h","out/build/mpv-build.patch","out/build/ffmpeg-vulkan-portability-subset.patch","out/build/build-offline.sh","out/build/forward-offline.patch","out/build/subrandr-offline.patch","out/runtime/LICENSE.LGPL"}:
+            stage.add("producer/"+name[4:],root/"runtime"/name,row["sha256"],row["bytes"])
+    h.bytes_member(stage,"README.txt",b"""Windows media runtime source companion candidate
+
+Extract all numbered source ZIP parts into one directory (no runtime installation).
+source-companion-index.json binds original acquisition and filtered source identities.
+source-cache/*.tar.xz preserve recorded non-Git-admin members; acquisition metadata
+records pinned Git origins/identities. recipe/ records original/effective build inputs.
+direct/*.tar.xz are ordinary path/mode trees reconstructed from exact retained
+manifest-addressed source blobs; original direct manifests and adapter are included.
+producer/ contains observed source snapshots, direct notices, configuration/patches.
+This is not a complete-source or license/rights/relink approval. Exact Git-admin
+reconstitution, generated inputs, base toolchain source and a successful independent
+source rebuild/relink have not been verified. Do not publish or update client locks.
+""")
+    receipt=stage.receipt("source-companion-index.json",{"schema":"windows-source-companion-candidate-v1",**run,**h.NEGATIVE,
+             "status":"LOCAL_FILTERED_SOURCE_ASSEMBLY_NOT_COMPLETENESS","source_cache_selection":selected,
+             "base_toolchain_full_source_verified":False,"bytes_uploaded":False})
+    return stage,receipt
+
+
+def stage_source_zip_parts(stage, receipt, dest, version):
+    h.need(whole.VERSION.fullmatch(version),"source package version")
+    # GitHub release asset limit is 2 GiB each. Bound by *uncompressed* size,
+    # leaving margin for ZIP overhead and the shared source index.
+    groups=[];entries={};total=0
+    for name,row in sorted(stage.rows.items()):
+        h.need(row["bytes"]<=MAX_ZIP-32*1024**2,"single source member exceeds release asset cap")
+        if total+row["bytes"]>MAX_ZIP-32*1024**2:
+            groups.append(entries);entries={};total=0
+        entries[name]=(stage.root/name,row);total+=row["bytes"]
+    if entries:groups.append(entries)
+    h.need(0<len(groups)<=16,"source ZIP part count")
+    index=whole.read(stage.root/"source-companion-index.json")
+    h.need(index==whole.canonical(receipt),"source companion receipt changed")
+    index_sha=whole.sha(index)
+    results=[]
+    for i,entries in enumerate(groups,1):
+        path=dest/f"rillframe-media-windows-x64-{version}-source-{i:02d}.zip"
+        checksum_rows={n:r["sha256"] for n,(_,r) in entries.items()}
+        if i==1:checksum_rows["source-companion-index.json"]=index_sha
+        checksums="".join(f"{digest}  ./{n}\n" for n,digest in sorted(checksum_rows.items())).encode("ascii")
+        ident,_=write_zip(path,entries,{"SHA256SUMS":checksums,**({"source-companion-index.json":index} if i==1 else {})})
+        results.append({"name":path.name,**ident,"checksums_sha256":whole.sha(checksums)})
+    return {"index_sha256":index_sha,"parts":results}
+
+
+def stage_consumer_candidate(root,result,output,scratch,env):
+    """Call only after original local handoff verification in the same owned job."""
+    run=h.same_run(env,result["fresh_local_image_id"])
+    h.need(all(result.get(k)==v for k,v in run.items()) and all(result.get(k) is False for k in h.NEGATIVE)
+           and result["runtime_build_network_none"] is True,"unexpected local candidate identity")
+    frozen=whole.read(root/"local-handoff.json")
+    h.need(frozen==whole.canonical(result),"local candidate receipt differs")
+    stage_receipts={}
+    for part,receipt,key in (("runtime",h.RUNTIME_RECEIPT,"runtime_stage_sha256"),
+                             ("graph",h.FINAL_RECEIPT,"graph_stage_sha256"),
+                             ("direct",h.DIRECT_INPUT_RECEIPT,"direct_input_stage_sha256")):
+        path=root/part/receipt
+        h.need(h.file_identity(path)["sha256"]==result[key],"candidate original stage digest differs")
+        stage_receipts[part]=h.read_json(path)
+    h.ordinary(output.parent,True);output.mkdir();h.ordinary(output,True)
+    stage,receipt=stage_source_companion(root,stage_receipts["graph"],stage_receipts["direct"],stage_receipts["runtime"],scratch,run)
+    source=stage_source_zip_parts(stage,receipt,output,run["candidate_version"])
+    runtime=stage_runtime_zip(root/"runtime",stage_receipts["runtime"],run,source["index_sha256"],
+                              output/f"rillframe-media-windows-x64-{run['candidate_version']}.zip")
+    manifest={"schema":"windows-consumer-candidate-package-set-v1",**run,**h.NEGATIVE,"status":"LOCAL_CONSUMER_LAYOUT_AND_FILTERED_SOURCE_ONLY",
+              "runtime":runtime,"source":source,"bytes_uploaded":False,"base_toolchain_full_source_verified":False}
+    whole.write(output/"package-set.json",manifest)
+    h.need(whole.read(root/"local-handoff.json")==frozen,"candidate receipt changed during packaging")
+    return manifest
+
+
+def verify_package_set(output, env):
+    """Rehash exactly the fixed package assets immediately before approved upload."""
+    h.ordinary(output,True)
+    raw=whole.read(output/"package-set.json",64*1024)
+    doc=json.loads(raw,object_pairs_hook=whole.unique_json_object)
+    run=h.same_run(env,doc["fresh_local_image_id"])
+    fields={"schema","status",*run,*h.NEGATIVE,"runtime","source","bytes_uploaded","base_toolchain_full_source_verified"}
+    h.need(set(doc)==fields and raw==whole.canonical(doc) and all(doc.get(k)==v for k,v in run.items())
+           and doc.get("schema")=="windows-consumer-candidate-package-set-v1"
+           and doc.get("status")=="LOCAL_CONSUMER_LAYOUT_AND_FILTERED_SOURCE_ONLY"
+           and all(doc.get(k) is False for k in h.NEGATIVE)
+           and doc.get("bytes_uploaded") is False and doc.get("base_toolchain_full_source_verified") is False,"candidate package-set identity")
+    prefix=f"rillframe-media-windows-x64-{run['candidate_version']}"
+    runtime=doc["runtime"];source=doc["source"]
+    h.need(set(source)=={"index_sha256","parts"} and type(source["parts"]) is list and 0<len(source["parts"])<=16
+           and whole.SHA.fullmatch(source["index_sha256"]),"candidate package source parts")
+    names=[prefix+".zip",*(prefix+f"-source-{i:02d}.zip" for i in range(1,len(source["parts"])+1))]
+    rows=[runtime,*source["parts"]]
+    h.need([r["name"] for r in rows]==names and {p.name for p in output.iterdir()}==set(names)|{"package-set.json"},"candidate upload membership")
+    for i,r in enumerate(rows):
+        fields={"name","bytes","sha256","checksums_sha256"}|({"runtime_binary_sha256"} if i==0 else set())
+        h.need(set(r)==fields,"candidate asset record shape")
+        h.need(type(r["bytes"]) is int and 0<r["bytes"]<=MAX_ZIP and whole.SHA.fullmatch(r["sha256"])
+               and whole.SHA.fullmatch(r["checksums_sha256"]),"candidate asset identity shape")
+        h.need(h.file_identity(output/r["name"])=={k:r[k] for k in ("bytes","sha256")},"candidate upload asset differs")
+    with zipfile.ZipFile(output/runtime["name"]) as z:
+        names=z.namelist();expected={*runtime_names({"out/"+n:{} for n in names}),"SHA256SUMS","build/consumer-candidate.json"}
+        h.need(len(names)==len(expected) and set(names)==expected,"runtime candidate upload ZIP membership")
+        h.need(z.getinfo("SHA256SUMS").file_size<=whole.MAX_META and whole.sha(z.read("SHA256SUMS"))==runtime["checksums_sha256"],"runtime candidate checksum identity")
+    source_names=set();source_index=None
+    for i,row in enumerate(source["parts"]):
+        with zipfile.ZipFile(output/row["name"]) as z:
+            names=z.namelist();h.need(len(names)==len(set(names)) and "SHA256SUMS" in names,"source part duplicate or missing manifest")
+            h.need(z.getinfo("SHA256SUMS").file_size<=whole.MAX_META and whole.sha(z.read("SHA256SUMS"))==row["checksums_sha256"],"source part checksum identity")
+            if i==0:
+                h.need("source-companion-index.json" in names and z.getinfo("source-companion-index.json").file_size<=whole.MAX_META,"missing bounded source index")
+                index=z.read("source-companion-index.json")
+                h.need(whole.sha(index)==source["index_sha256"],"source index digest differs")
+                source_index=json.loads(index,object_pairs_hook=whole.unique_json_object)
+                h.need(source_index.get("schema")=="windows-source-companion-candidate-v1" and all(source_index.get(k)==v for k,v in run.items())
+                       and all(source_index.get(k) is False for k in h.NEGATIVE),"source index identity")
+            else:h.need("source-companion-index.json" not in names,"duplicate source index")
+            part=set(names)-{"SHA256SUMS","source-companion-index.json"}
+            h.need(not source_names&part,"duplicate source part member");source_names.update(part)
+    h.need(source_names==set(source_index["members"]),"source part member coverage differs")
+    return doc
+
+
+if __name__=="__main__":
+    if sys.argv[1:]!=["verify-upload-set"]:raise SystemExit("unsupported candidate package operation")
+    _,temp=whole.hosted(os.environ)
+    output=temp/f"rillframe-windows-consumer-{os.environ['RILLFRAME_CANDIDATE_VERSION']}-{os.environ['GITHUB_SHA']}"
+    verify_package_set(output,os.environ)
+    print("Verified fixed candidate package output assets; not release approval")

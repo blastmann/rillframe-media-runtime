@@ -649,7 +649,7 @@ def hosted(e):
     return Path(e["GITHUB_WORKSPACE"]).resolve(strict=True),Path(e["RUNNER_TEMP"]).resolve(strict=True)
 
 
-def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stages=False):
+def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stages=False, stage_consumer=False):
     # The default CLI/workflow calls run() without a hook. The explicit
     # reviewed offline CLI mode installs one fixed local scratch callback;
     # no workflow input can select arbitrary commands, hooks or publish paths.
@@ -659,6 +659,8 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
     need(type(direct_offline_runtime) is bool,"direct runtime option must be explicit Boolean")
     need(type(observe_stages) is bool and (not observe_stages or (direct_offline_runtime and local_handoff_review is not None)),
          "observed whole-stage graph requires direct offline local review")
+    need(type(stage_consumer) is bool and (not stage_consumer or (observe_stages and direct_offline_runtime and local_handoff_review is not None)),
+         "consumer package staging requires observed direct runtime")
     e=os.environ;work,temp=hosted(e);clean=clean_env(e)
     need(shutil.which("docker") and shutil.which("git"),"hosted producer tooling")
     need(shutil.disk_usage(temp).free>=30*GIB,"whole-prefix scratch capacity insufficient")
@@ -811,7 +813,7 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
         # large scan on the default metadata-only lane.
         producer_checksums_sha=file_identity(out/"SHA256SUMS")["sha256"]
         candidate_manifest_sha=file_identity(out/"build/fresh-candidate.json")["sha256"]
-        local_stage=None;local_review=None
+        local_stage=None;local_review=None;consumer_package=None
         if local_handoff_review is not None:
             from whole_candidate_handoff import graph_stage,review_direct_stage
             original_recipe_archive=top/"original-upstream-recipe.tar"
@@ -851,6 +853,13 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
                          and source_notice.get("release_authorized") is False,"fixed local source notice index did not complete")
             need(read(handoff_root/"local-handoff.json")==frozen_stage,
                  "local handoff receipt changed during review")
+        if stage_consumer:
+            from consumer_package import stage_consumer_candidate
+            need(local_review is not None and shutil.disk_usage(temp).free>=12*GIB,"consumer package staging requires local review and scratch")
+            # Fixed caller-owned destination, no upload/publication. Preserve
+            # generated ordinary package bytes for a later reviewed CI step.
+            package_output=temp/f"rillframe-windows-consumer-{e['RILLFRAME_CANDIDATE_VERSION']}-{e['GITHUB_SHA']}"
+            consumer_package=stage_consumer_candidate(handoff_root,local_stage,package_output,top/"source-companion",e)
         write(temp/"rillframe-whole-fresh-prefix-review.json",{
             "schema":"rillframe-windows-whole-fresh-prefix-review-v1","status":"ACTUAL_WHOLE_PREFIX_AND_RUNTIME_QUARANTINE_METADATA_ONLY",
             "recipe_revision":e["GITHUB_SHA"],"run_id":int(e["GITHUB_RUN_ID"]),"run_attempt":1,"candidate_version":e["RILLFRAME_CANDIDATE_VERSION"],
@@ -872,6 +881,7 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
             "link_material_receipt_sha256":sha(material_raw),"actual_prefix_consumption":consumption,
             "producer_output_checksums_sha256":producer_checksums_sha,"candidate_manifest_sha256":candidate_manifest_sha,
             "local_observed_byte_stage":local_stage,
+            **({"local_consumer_package_set":consumer_package} if consumer_package is not None else {}),
             **({"local_stage_inventory_review":local_review} if local_review is not None else {}),
             **({"stage_ownership_observation":observer_summary} if observer_summary is not None else {}),
             "source_archive_bytes_uploaded":False,"prefix_bytes_uploaded":False,"runtime_bytes_uploaded":False,"relink_material_uploaded":False,
@@ -880,13 +890,16 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
         print("whole prefix and actual runtime quarantine metadata completed")
 
 
-def run_direct_offline_review(*, observe_stages=False):
+def run_direct_offline_review(*, observe_stages=False, stage_consumer=False):
     from whole_candidate_handoff import review_direct_stage
     # Reject unexpected hosted environment before expensive acquisition.
     hosted(os.environ)
     need(os.environ.get("RUNNER_OS")=="Linux" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
          "direct local review requires GitHub-hosted Linux")
-    if observe_stages:
+    need(type(stage_consumer) is bool and (not stage_consumer or observe_stages),"package mode requires stage observations")
+    if stage_consumer:
+        run(local_handoff_review=review_direct_stage,direct_offline_runtime=True,observe_stages=True,stage_consumer=True)
+    elif observe_stages:
         run(local_handoff_review=review_direct_stage,direct_offline_runtime=True,observe_stages=True)
     else:
         run(local_handoff_review=review_direct_stage,direct_offline_runtime=True)
@@ -897,6 +910,7 @@ if __name__=="__main__":
     if args==["run"]:run()
     elif args==["run-direct-offline-review"]:run_direct_offline_review()
     elif args==["run-direct-offline-observed-review"]:run_direct_offline_review(observe_stages=True)
+    elif args==["run-direct-offline-observed-package"]:run_direct_offline_review(observe_stages=True,stage_consumer=True)
     elif len(args)==4 and args[0]=="observe-download":source_observation(Path(args[1]),args[2],args[3])
     elif len(args)==3 and args[0]=="observe-prefix":prefix_inventory(Path(args[1]),Path(args[2]))
     elif len(args)==3 and args[0]=="observe-base-prefix":prefix_inventory(Path(args[1]),Path(args[2]),True)
