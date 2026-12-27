@@ -22,6 +22,7 @@ import direct_media_profile as profile
 import public_source_policy as public_policy
 import opus_model_policy as opus_policy
 import lame_svn_policy as lame_policy
+import glib_wrap_policy as glib_policy
 import opus_default_off as opus_profile
 import toolchain_notices as tc
 import public_source_notices as notice_policy
@@ -157,6 +158,30 @@ def safe_source_link(row, rows):
             h.need(item is not None or name in implicit_dirs,"unresolved source archive link")
 
 
+def generated_omission_projection(witness):
+    """Recognize only the two distinct, acquisition-verified generated roles."""
+    autotools=witness.get("verified_regenerated_omissions",[])
+    markers=witness.get("verified_meson_wrap_markers",[])
+    projection={}
+    if autotools:
+        h.need(lame_policy.valid_svn_witness(witness) and not markers,
+               "unexpected regenerated Autotools witness role")
+        projection["regenerated_autotools_omission"]={"recipe":"autoreconf -i",
+            "svn_origin":witness["public_origin"],"svn_revision":witness["svn_revision"],"members":autotools}
+    if markers:
+        path=glib_policy.PREFIX+"/"+glib_policy.MESON_MARKER
+        h.need(witness.get("stage")==glib_policy.STAGE and len(markers)==1 and not autotools,
+               "unexpected generated Meson wrap marker role")
+        marker=markers[0]
+        h.need(marker["path"]==path and marker["type"]=="file" and marker["bytes"]==65
+               and marker["link_target"] is None and marker["mode"]<=0o777 and marker["mode"]&0o111==0
+               and {"path":path,"reason":"verified_meson_wrap_hash_marker","content_sha256":marker["content_sha256"]}
+                   in witness["excluded"],"generated Meson wrap marker disposition differs")
+        projection["generated_meson_wrap_marker_omission"]={"wrap_git_blob":witness["wrap_git_blob"],
+            "wrap_archive_sha256":witness["wrap_archive_sha256"],"members":markers}
+    return projection
+
+
 def source_without_git(source,row,dest,witness, notice_capture=None):
     """Emit only exact acquisition-authenticated tracked source members."""
     verified_svn=lame_policy.valid_svn_witness(witness)
@@ -180,7 +205,8 @@ def source_without_git(source,row,dest,witness, notice_capture=None):
                                      capture_paths=set(notices) if notice_capture is not None else None,captured=captured if notice_capture is not None else None)
     observed={r["path"]:r for r in old["members"]}
     h.need(all(observed.get(name)==value for name,value in expected.items()),"tracked source acquisition bytes/mode differ from cache")
-    for record in witness.get("verified_unused_models",[])+witness.get("verified_regenerated_omissions",[]):
+    generated_omissions=generated_omission_projection(witness)
+    for record in witness.get("verified_unused_models",[])+[r for role in generated_omissions.values() for r in role["members"]]:
         h.need(observed.get(record["path"])==record,"omitted verified acquisition bytes differ from cache")
     if notice_capture is not None:
         notice_capture.update(source_roots=roots,files={name:(notice_policy.notice_bytes(captured[name],record),record) for name,record in notices.items()})
@@ -199,7 +225,7 @@ def source_without_git(source,row,dest,witness, notice_capture=None):
     def svn_admin(path):return verified_svn and path.split("/")[0]==".svn"
     unknown=sum(r["type"]!="directory" and ".git" not in r["path"].split("/") and not svn_admin(r["path"])
                 and r["path"] not in expected and r["path"] not in excluded_paths for r in old["members"])
-    return {"original":old["archive"],"filtered":actual,"selected_member_manifest_sha256":new["member_manifest_sha256"],
+    return {**generated_omissions,"original":old["archive"],"filtered":actual,"selected_member_manifest_sha256":new["member_manifest_sha256"],
             "members":len(wanted),"excluded_git_admin_members":old["git_admin_member_count"],"excluded_other_members":len(old["members"])-len(wanted)-old["git_admin_member_count"],"unknown_payload_member_count":unknown,
             **({"excluded_svn_admin_members":sum(svn_admin(r["path"]) for r in old["members"])} if verified_svn else {})}
 
@@ -379,9 +405,6 @@ def stage_source_companion(root, graph, direct, runtime, output, run):
                 notices.append({"path":target,"source_path":path,"source":info["source"],"source_root":info["root"],
                                 "relative_path":info["relative_path"],"sha256":whole.sha(raw),"bytes":len(raw)})
             notice_index[witness["stage"]]={"source_roots":captured["source_roots"],"notices":notices}
-            if witness.get("verified_regenerated_omissions"):
-                record["regenerated_autotools_omission"]={"recipe":"autoreconf -i","svn_origin":witness["public_origin"],
-                    "svn_revision":witness["svn_revision"],"members":witness["verified_regenerated_omissions"]}
             record["acquisition_tracked_witness_sha256"]=witness_row["sha256"]
             record["omission_dispositions"]=[{"reason":r["reason"],"identity_sha256":whole.sha(whole.canonical(r))}
                                                for r in sorted(witness.get("excluded",[]),key=lambda x:x["path"])]

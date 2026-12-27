@@ -69,6 +69,14 @@ class WrapChecks(unittest.TestCase):
             dest=top/"source.tar.xz"
             result=package.source_without_git(source,handoff.file_identity(source),dest,witness)
             self.assertEqual(result["unknown_payload_member_count"],0)
+            self.assertNotIn("regenerated_autotools_omission",result)
+            self.assertEqual(result["generated_meson_wrap_marker_omission"],{
+                "wrap_git_blob":pin["wrap_git_blob"],"wrap_archive_sha256":pin["wrap_source_sha256"],
+                "members":witness["verified_meson_wrap_markers"]})
+            with self.assertRaisesRegex(ValueError,"unexpected generated Meson wrap marker role"):
+                package.generated_omission_projection({**witness,"stage":"50-libmp3lame"})
+            with self.assertRaisesRegex(ValueError,"unexpected regenerated Autotools witness role"):
+                package.generated_omission_projection({**witness,"verified_regenerated_omissions":witness["verified_meson_wrap_markers"]})
             with tarfile.open(dest,"r:xz") as t:
                 self.assertEqual(set(t.getnames()),{wrap.WRAP}|{wrap.PREFIX+"/"+x for x in wrap.FILES})
                 self.assertNotIn(wrap.CACHE,t.getnames())
