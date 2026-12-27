@@ -1,0 +1,198 @@
+# Building the Rillframe media runtime
+
+[Project overview](README.md) · [Android and Android TV](#android-and-android-tv) · [Windows x64](#windows-x64) · [Verification](#verify-the-output) · [Candidates and releases](#candidates-and-releases)
+
+For a test build, use the platform workflow below or run its script locally.
+Both routes produce native playback libraries for evaluation. Neither needs
+a client checkout, signing key or media server.
+
+## Ordinary GitHub Actions builds
+
+In the upstream repository, open **Actions**, select the workflow and choose
+**Run workflow** on `main`. Leave `candidate_version` empty and `publish_release`
+unchecked. The latter is deprecated and rejected when enabled. Leave Android's
+deprecated `release_version` empty too.
+
+| Target | Manual workflow | Runtime artifact (`<sha>` is the full commit ID) |
+| --- | --- | --- |
+| Android phones and TV | [Android media runtime](.github/workflows/android.yml) | `rillframe-media-android-<sha>` |
+| Windows x64 | [Windows media runtime](.github/workflows/windows.yml) | `rillframe-media-windows-x64-<sha>` |
+
+Download the artifact from the successful run within 14 days. Extract it into
+an empty directory and [verify it](#verify-the-output). Its root corresponds
+to local `out/`. Windows also uploads `rillframe-media-windows-link-evidence-<sha>`
+separately. Keep the run ID with both downloads. The workflows check their
+upstream workflow identity, so use the local path for a fork.
+
+## Local prerequisites
+
+Run Bash from the root of a fresh Git clone on Linux x86_64. Both scripts
+fetch upstream sources over the network and take no positional arguments.
+Use a separate clone for each build, including retries. Both scripts create
+`work/` and `out/` with plain `mkdir` and will fail if either exists.
+Keep previous outputs for comparison. Check the checkout before installing
+dependencies or building.
+
+```bash
+git rev-parse HEAD
+git status --short
+ls -d work out review-evidence 2>/dev/null || true
+```
+
+Expect just the commit ID. Leave `RILLFRAME_CANDIDATE_VERSION` unset for
+local builds. Candidate receipts depend on hosted run metadata.
+
+## Android and Android TV
+
+Use Ubuntu 24.04 x86_64 with a JDK, Android SDK command-line tools and an
+absolute, exported `ANDROID_HOME` pointing to the SDK. Check the SDK path
+and installed NDK first.
+
+```bash
+test -x "${ANDROID_HOME:?}/cmdline-tools/latest/bin/sdkmanager"
+test -x "$ANDROID_HOME/ndk/30.0.16248370/ndk-build"
+```
+
+On a disposable build host, install missing tools and the workflow's pinned
+Meson wheel. This changes system packages, creates a temporary virtual
+environment and installs the side-by-side NDK if missing. Review any SDK
+license prompts. Run the build in the same shell.
+
+```bash
+set -eu
+sudo apt-get update
+sudo apt-get install -y build-essential git curl ca-certificates python3-venv \
+  cmake automake autoconf pkgconf libtool ninja-build gperf nasm unzip xz-utils bzip2
+tools=$(mktemp -d)
+python3 -m venv "$tools/meson"
+echo 'meson==1.12.1 --hash=sha256:930bc7542cbd9f57009e182fd014eba48cf1a0180a7b9006d2d32d8f168d8b02' |
+  "$tools/meson/bin/pip" install --require-hashes --only-binary=:all: -r /dev/stdin
+export PATH="$tools/meson/bin:$PATH"
+if [[ ! -x "$ANDROID_HOME/ndk/30.0.16248370/ndk-build" ]]; then
+  "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "ndk;30.0.16248370"
+fi
+unset RILLFRAME_CANDIDATE_VERSION RILLFRAME_ANDROID_PROFILE
+bash android/build.sh
+```
+
+[android/build.sh](android/build.sh) uses [locked commits and archive hashes](android/sources.lock)
+to build mpv, FFmpeg, their dependencies and the mpv-android JNI bridge.
+The default `gpl` profile enables FFmpeg GPL and version3 options. The
+[JNI patch](android/end-file-reason.patch) reports `rillframe/end-file-reason`
+through the integer property callback just before the end event, so hosts
+can distinguish a decoder error from a natural end even without a duration.
+
+Use `out/android-runtime.zip` for both phone and TV. It contains ten shared
+libraries per ABI under `lib/<abi>/`, including the NDK shared C++ runtime,
+for `arm64-v8a`, `armeabi-v7a` and `x86_64`. [Packaging](android/package.py)
+checks ELF architecture, LOAD alignment and 17 JNI exports. APK assembly,
+signing and playback tests on devices remain separate.
+
+## Windows x64
+
+Use a Linux Docker host and the exact Win64 LGPL FFmpeg-Builds image in
+[windows.yml](.github/workflows/windows.yml). The root [build.sh](build.sh)
+cross-compiles with the image's MinGW toolchain and prebuilt dependency
+prefix. Its first guard requires `VARIANT` starting with `lgpl` and
+`FFBUILD_TOOLCHAIN=x86_64-w64-mingw32`. A native Windows shell lacks this
+environment.
+
+The example reads the pinned digest from the checkout. Check the printed
+reference before running the second block. Use a standalone clone with
+its own `.git` directory so Git metadata is accessible inside the mount.
+
+```bash
+image=$(awk '$1 == "image:" {print $2}' .github/workflows/windows.yml)
+printf '%s\n' "$image"
+docker image inspect "$image" --format '{{.Id}}'
+```
+
+If the image is absent, Docker will try to download it on launch. If the
+digest is unavailable, stop and check the workflow revision. Substituting a
+floating tag changes the toolchain. The container writes into the mounted
+clone and files may be owned by root. Only the container is disposable.
+
+```bash
+[[ "$image" =~ ^ghcr.io/ffmpeg-builds/ffmpeg-builds/win64-lgpl@sha256:[0-9a-f]{64}$ ]] &&
+  docker run --rm -e WINEPREFIX=/tmp/wine \
+    --mount "type=bind,src=$PWD,dst=/src" -w /src "$image" bash build.sh
+```
+
+The script applies a [Vulkan compatibility patch](windows/ffmpeg-vulkan-portability-subset.patch),
+checks FFmpeg's GPL and nonfree flags are off and Vulkan is on, and packages
+`out/runtime/libmpv-2.dll` with statically linked FFmpeg. It runs mpv under
+Wine and runs Meson tests, then rechecks the linked and packaged DLLs against
+the captured evidence. Keep `review-evidence/` alongside `out/`. The file
+`out/build/link-evidence-identity.json` points to the separate intake.
+Local runs lack the hosted run identity. On a failed build, a DLL alone
+does not establish success. Check `work/producer-verbose.log` if present.
+
+## Verify the output
+
+Both scripts record the recipe revision in `out/build/recipe.txt` and include
+build records, source snapshots and available licenses in `build/`, `sources/`
+and `licenses/` under the artifact root. Compare the revision with the intended
+commit. Run the following from the local checkout, or omit `cd out` when
+already at the extracted Actions artifact root.
+
+```bash
+cd out
+cat build/recipe.txt
+sha256sum -c SHA256SUMS
+```
+
+Require every entry to pass. For Android, also check the 30 libraries from
+that same artifact root in a new temporary directory.
+
+```bash
+check_dir=$(mktemp -d) &&
+  unzip -q android-runtime.zip -d "$check_dir" &&
+  (cd "$check_dir" && sha256sum -c -) < libraries.sha256
+```
+
+If paths are missing, check the extraction level. If hashes differ, stop
+and retrieve the original artifact again. Embedded checksums alone cannot
+authenticate the download.
+
+## Candidates and releases
+
+Use a new numeric `MAJOR.MINOR.PATCH` with one to six digits per component
+and no leading zeros except `0`. Use a fresh dispatch on `main` each time.
+
+- **Single-platform candidate.** Setting `candidate_version` on a platform
+  workflow inserts `candidate-<version>-` before the artifact SHA and adds
+  `build/fresh-candidate.json`. Versioned runs require attempt 1. Android
+  caches verified source archives only. Windows retains additional link
+  material. Neither workflow creates a tag or release.
+- **Unified candidate.** [Build versioned media runtime candidate](.github/workflows/build-runtime-candidate.yml)
+  requires `candidate_version` and accepts `platform=both` (default),
+  `windows` or `android`. It calls the same producers. Keep `android_profile=gpl`
+  unless explicitly evaluating experimental `lgpl`, which requires
+  `platform=android` and uses `rillframe-media-android-candidate-lgpl-<version>-<sha>`.
+  See [candidate CI](FULL-MEDIA-CANDIDATE.md) and [experimental notes](docs/README.md).
+- **Review only.** In [Promote versioned media runtime](.github/workflows/promote-runtime.yml),
+  `review_unified_candidate=true` inspects one unified platform using the
+  version, run ID, exact head, original artifact ID and ZIP SHA-256, plus
+  the separate link artifact ID and digest for Windows. Keep `publish` off.
+  This path cannot publish or update a lock.
+
+### Android evaluation release
+
+1. Start from a successful first-attempt **Android media runtime** dispatch
+   on `main` with **blank** `candidate_version`. The [promoter](release-tools/release-runtime.py)
+   looks for the ordinary artifact by exact name.
+2. Validate on `main` with `platform=android`, the original `run_id` and an
+   unused `version`. Leave both review and publish unchecked.
+3. Only after authorization and source, binary and license review, repeat
+   those inputs with `publish` enabled. This creates `android-v<version>`
+   at the verified commit and verifies draft assets before publishing.
+   It preserves the original ZIP bytes. Existing tags and drafts are never
+   overwritten. Inspect partial failures manually before another attempt.
+
+Pin `rillframe-media-android-<version>.zip` and its expected digest. Verify
+the sibling `SHA256SUMS` before extraction, then the embedded manifest as
+above. Historical `windows-v0.1.0` and `android-v0.1.0` archives remain
+unchanged. **Windows promotion is blocked** pending review of corresponding
+sources, notices, actual link inputs and relinking evidence. Source snapshots
+are partial. Review third-party licenses, source obligations and toolchain
+terms before redistributing either runtime.
