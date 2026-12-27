@@ -183,7 +183,7 @@ def verify_bytes(output,run,version,scope,t):
                and all(receipt.get(k)==v for k,v in identity.items()) and all(receipt.get(k) is False for k in handoff.NEGATIVE)
                and receipt["runtime_binary_sha256"]==doc["runtime"]["runtime_binary_sha256"]
                and receipt["source_companion_index_sha256"]==doc["source"]["index_sha256"],"Windows runtime/source companion receipt binding")
-    members={};index=None
+    members={};member_casefold=set();index=None
     for i,part in enumerate(doc["source"]["parts"]):
         with ZipFile(output/part["name"]) as z:
             rows=verify_inner_members(z,part["checksums_sha256"])
@@ -191,11 +191,95 @@ def verify_bytes(output,run,version,scope,t):
                 raw=z.read("source-companion-index.json");index=json.loads(raw,object_pairs_hook=whole.unique_json_object)
                 p.need(raw==whole.canonical(index),"Windows source index encoding differs")
                 del rows["source-companion-index.json"]
-            p.need(not set(members)&set(rows),"Windows duplicate source part member")
-            members.update(rows)
+            aliases={name.casefold() for name in rows}
+            p.need(not member_casefold&aliases,"Windows duplicate or casefold-aliased source part member")
+            member_casefold.update(aliases);members.update(rows)
     p.need(index is not None and members==index["members"],"Windows source index actual member identity differs")
     p.need(review.verify_public_package(output,env,scope,doc) is True,"Windows reviewed source/notice/relink/playback gate failed")
     return [output/doc["runtime"]["name"],*[output/r["name"] for r in doc["source"]["parts"]],output/"package-set.json"]
+
+
+def windows_release_title(version):return f"Rillframe Media Runtime windows {version}"
+
+
+def windows_release_notes(run,t):
+    return (f"Unchanged ordinary candidate from https://github.com/{REPO}/actions/runs/{run['id']} "
+            f"(attempt 1, source {run['head_sha']}). No rebuild or repacking.\n\n"
+            f"Reviewed artifact ID: {t['artifact_id']}\n"
+            f"Original artifact SHA-256: {t['artifact_sha256']}\n"
+            f"Package-set SHA-256: {t['package_set_sha256']}\n"
+            f"Historical reviewed scope SHA-256: {t['reviewed_scope_sha256']}\n\n"
+            "See SHA256SUMS and included matching sources, notices and representative rebuild/relink SDK. "
+            "Dependency release, not a complete source-only rebuild or commercial/Store rights assertion.")
+
+
+def windows_gh_upload(tag,path):
+    # Large immutable per-asset transfer, separate from 60s metadata commands.
+    # Never clobber or overwrite an existing asset. A lost response can be
+    # resolved by a new exact-ticket dispatch inspecting the existing draft.
+    return subprocess.check_output(["gh","release","upload",tag,str(path),"--repo",REPO],timeout=1800)
+
+
+def verify_draft_assets(draft,tag,title,notes,expected):
+    p.need(draft["tagName"]==tag and draft["name"]==title and draft["body"]==notes
+           and draft["isPrerelease"] is False and type(draft["isDraft"]) is bool,
+           "Windows existing release/draft ticket identity differs; leaving untouched")
+    assets=draft["assets"];actual={}
+    for row in assets:
+        name=row["name"]
+        p.need(name not in actual and name in expected and row["state"]=="uploaded"
+               and (row["size"],row["digest"])==expected[name],
+               "Windows draft asset incomplete, unexpected or digest mismatch; leaving untouched")
+        actual[name]=expected[name]
+    if not draft["isDraft"]:
+        p.need(actual==expected,"Windows published exact-ticket release asset coverage differs")
+    return actual
+
+
+def publish_windows(run,version,t,assets,out):
+    """Create/resume only the exact ticket draft, never overwrite old bytes."""
+    tag=f"windows-v{version}";title=windows_release_title(version);notes=windows_release_notes(run,t)
+    paths=list(assets);names={p.name for p in paths}
+    p.need(len(names)==len(paths) and "SHA256SUMS" not in names,"Windows conflicting release asset names")
+    checksums=out/"SHA256SUMS"
+    checksums.write_text("".join(f"{p.digest(path)}  {path.name}\n" for path in sorted(paths)),encoding="ascii",newline="\n")
+    paths.append(checksums)
+    expected={path.name:(path.stat().st_size,"sha256:"+p.digest(path)) for path in paths}
+    refname=f"refs/tags/{tag}";ref_endpoint=f"repos/{REPO}/git/ref/tags/{tag}"
+    def ref_check(ref):
+        p.need(ref["ref"]==refname and ref["object"]["type"]=="commit" and ref["object"]["sha"]==run["head_sha"],
+               "Windows release tag differs from approved producer commit")
+    def inspect():
+        ref_check(p.api(ref_endpoint))
+        draft=json.loads(p.gh("release","view",tag,"--repo",REPO,"--json","tagName,name,body,isDraft,isPrerelease,assets"))
+        return draft,verify_draft_assets(draft,tag,title,notes,expected)
+    remote=subprocess.run(["git","ls-remote","--exit-code","--tags",f"https://github.com/{REPO}.git",refname],capture_output=True,timeout=30)
+    p.need(remote.returncode in (0,2),"Could not verify Windows release tag")
+    listed=p.gh("api","--hostname","github.com","--paginate",f"repos/{REPO}/releases?per_page=100","--jq",".[].tag_name").decode().splitlines()
+    p.need(listed.count(tag)<=1,"Ambiguous existing Windows release/draft")
+    if remote.returncode==2:
+        p.need(tag not in listed,"Windows release/draft exists without matching tag; leaving untouched")
+        ref_check(json.loads(p.gh("api","--hostname","github.com","--method","POST",f"repos/{REPO}/git/refs","-f",f"ref={refname}","-f",f"sha={run['head_sha']}")))
+        ref_check(p.api(ref_endpoint))
+        p.gh("release","create",tag,"--repo",REPO,"--verify-tag","--title",title,"--notes",notes,"--draft","--latest=false")
+    else:
+        # A tag without the exact ticket-bearing draft cannot prove ownership.
+        p.need(tag in listed,"Windows existing tag lacks an exact resumable draft; leaving untouched")
+    draft,actual=inspect()
+    if not draft["isDraft"]:
+        print(f"Windows exact-ticket release already published and verified: {tag}");return
+    for path in sorted(paths):
+        if path.name in actual:continue
+        windows_gh_upload(tag,path)
+        draft,actual=inspect()
+        p.need(draft["isDraft"] and path.name in actual,"Windows uploaded asset not yet verified; leaving draft unpublished")
+    draft,actual=inspect()
+    p.need(draft["isDraft"] and actual==expected,"Windows draft asset coverage incomplete; leaving draft unpublished")
+    ref_check(p.api(ref_endpoint))
+    p.gh("release","edit",tag,"--repo",REPO,"--draft=false","--latest=false")
+    final,actual=inspect()
+    p.need(not final["isDraft"] and actual==expected,"Windows published release identity differs")
+    print(f"Windows exact-ticket release published and verified: {tag}")
 
 
 def promote(args):
@@ -213,4 +297,5 @@ def promote(args):
         unpack_outer(outer,output,args.version,t)
         assets=verify_bytes(output,run,args.version,scope,t)
         print(f"Verified exact original reviewed Windows candidate artifact {t['artifact_id']} and matching package-set/source assets without repacking")
-        p.release(REPO,f"windows-v{args.version}",f"Rillframe Media Runtime windows {args.version}",run,assets,out,args.publish)
+        if args.publish:publish_windows(run,args.version,t,assets,out)
+        else:p.release(REPO,f"windows-v{args.version}",windows_release_title(args.version),run,assets,out,False)

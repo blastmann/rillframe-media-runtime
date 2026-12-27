@@ -110,7 +110,7 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main' && inputs.publish && !inputs.review_unified_candidate
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.platform == 'windows' && 60 || 15 }}
+    timeout-minutes: ${{ inputs.platform == 'windows' && 180 || 15 }}
     permissions:
       actions: read
       contents: write

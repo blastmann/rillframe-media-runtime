@@ -33,7 +33,7 @@ def sums(files):
 def identity(raw):return {"bytes":len(raw),"sha256":w.whole.sha(raw)}
 
 
-def build_files(*, source_drift=False, runtime_drift=False, complete=False, bad_smoke=False):
+def build_files(*, source_drift=False, runtime_drift=False, complete=False, bad_smoke=False, case_collision=False):
     run=w.handoff.same_run(w.identity_env(RUN,VERSION),IMAGE)
     src_files={"rebuild/relink-smoke.json":b"{}\n","sources/fixture.tar.xz":b"source"}
 
@@ -79,6 +79,7 @@ def build_files(*, source_drift=False, runtime_drift=False, complete=False, bad_
         src_files["rebuild/gme-lgpl-profile.json"]=w.whole.canonical({**run,"verified":{"gpl_mame_member_absent":True}})
         extra_index={"source_cache_selection":selected,"unresolved_source_policy":[],
             "actual_linked_component_roles":[{"role_id":"e"*64,"source_role":"stage:00-fixture","required_source_status":"observed_stage_public_source_selection_review_required"}]}
+    if case_collision:src_files["sources/Fixture.tar.xz"]=b"aliased separate part source"
     idx={"schema":"windows-source-companion-candidate-v1",**run,**w.handoff.NEGATIVE,**extra_index,
          "members":{n:identity(b) for n,b in src_files.items()}}
     index=w.whole.canonical(idx)
@@ -92,11 +93,15 @@ def build_files(*, source_drift=False, runtime_drift=False, complete=False, bad_
         manifest=sums(contents);zip_raw=raw_zip({**contents,"SHA256SUMS":manifest})
         return {"name":name,**identity(zip_raw),"checksums_sha256":w.whole.sha(manifest)},zip_raw
     runtime,rt=asset(BASE+".zip",files);runtime["runtime_binary_sha256"]=digest
+    extra_parts=[];extra_files={}
+    if case_collision:
+        part,part_raw=asset(BASE+"-source-02.zip",{"sources/Fixture.tar.xz":src_files.pop("sources/Fixture.tar.xz")})
+        extra_parts.append(part);extra_files[part["name"]]=part_raw
     source,st=asset(BASE+"-source-01.zip",src_files)
     doc={"schema":"windows-consumer-candidate-package-set-v1",**run,**w.handoff.NEGATIVE,"status":"LOCAL_CONSUMER_LAYOUT_AND_FILTERED_SOURCE_ONLY",
-         "runtime":runtime,"source":{"index_sha256":w.whole.sha(index),"parts":[source]},"bytes_uploaded":False,
+         "runtime":runtime,"source":{"index_sha256":w.whole.sha(index),"parts":[source,*extra_parts]},"bytes_uploaded":False,
          "base_toolchain_full_source_verified":False,"public_source_policy_complete":False}
-    return {runtime["name"]:rt,source["name"]:st,"package-set.json":w.whole.canonical(doc)}
+    return {runtime["name"]:rt,source["name"]:st,**extra_files,"package-set.json":w.whole.canonical(doc)}
 
 
 class WindowsOrdinaryPromotion(unittest.TestCase):
@@ -228,6 +233,94 @@ class WindowsOrdinaryPromotion(unittest.TestCase):
                 self.assertEqual({p.name:p.read_bytes() for p in assets},files)
                 with self.assertRaisesRegex(ValueError,"unreviewed actual linked source role"):
                     w.verify_bytes(out,RUN,VERSION,{**scope,"reviewed_linked_source_roles":[]},t)
+
+    def test_global_casefold_collision_across_source_parts(self):
+        files=build_files(case_collision=True);out=self.root/"cross-part";out.mkdir()
+        for name,raw in files.items():(out/name).write_bytes(raw)
+        t={"package_set_sha256":w.whole.sha(files["package-set.json"])}
+        with patch.object(w.review,"verify_public_package") as gate:
+            with self.assertRaisesRegex(ValueError,"casefold-aliased source part"):
+                w.verify_bytes(out,RUN,VERSION,{},t)
+            gate.assert_not_called()
+
+    def test_exact_windows_draft_resumption_and_no_duplicate_upload(self):
+        a=self.args();t=w.ticket(a);tag="windows-v"+VERSION;title=w.windows_release_title(VERSION);notes=w.windows_release_notes(RUN,t)
+        paths=[self.root/"runtime.zip",self.root/"source.zip"]
+        for path in paths:path.write_bytes(path.name.encode())
+        def row(path):return {"name":path.name,"size":path.stat().st_size,"digest":"sha256:"+w.p.digest(path),"state":"uploaded"}
+        ref={"ref":"refs/tags/"+tag,"object":{"type":"commit","sha":HEAD}}
+        state={"tagName":tag,"name":title,"body":notes,"isDraft":True,"isPrerelease":False,"assets":[row(paths[0])]}
+        uploads=[];edits=[]
+        def gh(*args):
+            if args[0]=="api":return (tag+"\n").encode()
+            if args[:2]==("release","view"):return json.dumps(state).encode()
+            if args[:2]==("release","edit"):
+                edits.append(args);state["isDraft"]=False;return b"published"
+            raise AssertionError(args)
+        def upload(tag_value,path):uploads.append(path.name);self.assertEqual(tag_value,tag);state["assets"].append(row(path))
+        with patch.object(w.subprocess,"run",return_value=argparse.Namespace(returncode=0)), \
+             patch.object(w.p,"api",return_value=ref),patch.object(w.p,"gh",side_effect=gh), \
+             patch.object(w,"windows_gh_upload",side_effect=upload):
+            w.publish_windows(RUN,VERSION,t,paths,self.root)
+            self.assertEqual(set(uploads),{"source.zip","SHA256SUMS"});self.assertEqual(len(edits),1)
+            # Same exact already published ticket is read-only idempotent.
+            w.publish_windows(RUN,VERSION,t,paths,self.root)
+            self.assertEqual(len(uploads),2);self.assertEqual(len(edits),1)
+            state["isDraft"]=True;state["assets"]=[{**row(paths[0]),"state":"starter"}]
+            with self.assertRaisesRegex(ValueError,"incomplete, unexpected or digest mismatch"):
+                w.publish_windows(RUN,VERSION,t,paths,self.root)
+            state["assets"]=[];state["body"]="another ticket"
+            with self.assertRaisesRegex(ValueError,"ticket identity differs"):
+                w.publish_windows(RUN,VERSION,t,paths,self.root)
+            self.assertEqual(len(uploads),2);self.assertEqual(len(edits),1)
+        with patch.object(w.subprocess,"check_output",return_value=b"ok") as large:
+            w.windows_gh_upload(tag,paths[0]);self.assertEqual(large.call_args.kwargs["timeout"],1800)
+            self.assertNotIn("--clobber",large.call_args.args[0])
+
+    def test_fresh_draft_partial_upload_timeout_leaves_unpublished_then_resumes(self):
+        t=w.ticket(self.args());tag="windows-v"+VERSION;title=w.windows_release_title(VERSION);notes=w.windows_release_notes(RUN,t)
+        paths=[self.root/"runtime.zip",self.root/"source.zip"]
+        for path in paths:path.write_bytes(path.name.encode())
+        ref={"ref":"refs/tags/"+tag,"object":{"type":"commit","sha":HEAD}}
+        state={"exists":False,"created":False,"draft":{"tagName":tag,"name":title,"body":notes,
+               "isDraft":True,"isPrerelease":False,"assets":[]}}
+        edits=[];attempts=[]
+        def gh(*args):
+            if args[0]=="api":
+                if "POST" in args:state["exists"]=True;return json.dumps(ref).encode()
+                return (tag+"\n").encode() if state["created"] else b""
+            if args[:2]==("release","create"):
+                self.assertNotIn(str(paths[0]),args);state["created"]=True;return b"draft"
+            if args[:2]==("release","view"):return json.dumps(state["draft"]).encode()
+            if args[:2]==("release","edit"):
+                edits.append(args);state["draft"]["isDraft"]=False;return b"published"
+            raise AssertionError(args)
+        def upload(tag_value,path):
+            attempts.append(path.name)
+            state["draft"]["assets"].append({"name":path.name,"size":path.stat().st_size,
+                "digest":"sha256:"+w.p.digest(path),"state":"uploaded"})
+            if len(attempts)==1:raise subprocess.TimeoutExpired("upload",1800)
+        with patch.object(w.subprocess,"run",side_effect=lambda *a,**k:argparse.Namespace(returncode=0 if state["exists"] else 2)), \
+             patch.object(w.p,"api",return_value=ref),patch.object(w.p,"gh",side_effect=gh),patch.object(w,"windows_gh_upload",side_effect=upload):
+            with self.assertRaises(subprocess.TimeoutExpired):w.publish_windows(RUN,VERSION,t,paths,self.root)
+            self.assertTrue(state["draft"]["isDraft"]);self.assertEqual(edits,[])
+            w.publish_windows(RUN,VERSION,t,paths,self.root)
+            self.assertEqual(len(attempts),3);self.assertEqual(len(set(attempts)),3);self.assertEqual(len(edits),1)
+
+    def test_existing_tag_without_ticket_or_wrong_target_never_mutated(self):
+        t=w.ticket(self.args());tag="windows-v"+VERSION;path=self.root/"runtime.zip";path.write_bytes(b"runtime")
+        with patch.object(w.subprocess,"run",return_value=argparse.Namespace(returncode=0)), \
+             patch.object(w.p,"gh",return_value=b"") as gh,patch.object(w,"windows_gh_upload") as upload:
+            with self.assertRaisesRegex(ValueError,"lacks an exact resumable draft"):
+                w.publish_windows(RUN,VERSION,t,[path],self.root)
+            gh.assert_called_once();upload.assert_not_called()
+        wrong={"ref":"refs/tags/"+tag,"object":{"type":"commit","sha":"f"*40}}
+        with patch.object(w.subprocess,"run",return_value=argparse.Namespace(returncode=0)), \
+             patch.object(w.p,"api",return_value=wrong),patch.object(w.p,"gh",return_value=(tag+"\n").encode()) as gh, \
+             patch.object(w,"windows_gh_upload") as upload:
+            with self.assertRaisesRegex(ValueError,"tag differs from approved"):
+                w.publish_windows(RUN,VERSION,t,[path],self.root)
+            gh.assert_called_once();upload.assert_not_called()
 
     def test_release_never_called_after_required_gate_failure(self):
         args=self.args()
