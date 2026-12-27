@@ -1,0 +1,1144 @@
+{
+  "distribution_rights_reviewed": false,
+  "explicit_origin_candidates": {
+    "10-glib": {
+      "download_command_sha256": "e23ad7c6e1bf01c1f32ddb11327dd44207b9faa05707a8129e3e5f8adeab045b",
+      "origin": "https://github.com/GNOME/glib.git",
+      "pending": "verify submodule Gitlink and fixed downloaded wrap contents",
+      "wrap_git_blob": "d716aab5a1385203004e2343c8b4b2932acc6cc5",
+      "wrap_source_sha256": "f7a1cbd7579baaf575c66f9d99fb6295e9b0684a28b095967cfda17857595303",
+      "wrap_source_url": "https://github.com/frida/proxy-libintl/archive/refs/tags/0.5.tar.gz"
+    },
+    "20-libiconv": {
+      "download_command_sha256": "ed0fc8fefd2f49a1289579f9627360eaa76b82343a6e458911e45a9040482c9c",
+      "gnulib_commit": "8682727b796eb810e023bcdbe9a92f3ae6089952",
+      "gnulib_origin": "https://github.com/coreutils/gnulib.git",
+      "gnulib_tree": "a1939b311e2c67b58ec9259248ad777c3fc05ef1",
+      "origin": "https://git.savannah.gnu.org/git/libiconv.git",
+      "pending": "capture gnulib tracked source before Git metadata deletion"
+    },
+    "50-amf": {
+      "commit": "57ee0cfb0e1a08d9041f77435653794c1b012be0",
+      "download_command_sha256": "0a3d21afc1753f7c9484a2ede293000bc3129fbdd3dcd942ebe98ff7c59c9fed",
+      "excluded_path": "Thirdparty",
+      "origin": "https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git",
+      "pending": "capture exact public tracked source before Git metadata deletion",
+      "tree": "4161712c0c5059665d668ba6983e2367ec0edf1a"
+    },
+    "50-libmp3lame": {
+      "download_command_sha256": "0ad97d235b528b4ac125c3f8fbcc02e60b570111734e762687b4b5480e24a7fd",
+      "origin": "https://svn.code.sf.net/p/lame/svn/trunk/lame",
+      "pending": "verify pristine SVN BASE plus explicit generated autotools inputs",
+      "svn_revision": 7175
+    },
+    "50-libopus": {
+      "autogen_git_blob": "672ee2d819cb81b47425cddfbad0c38e645954a5",
+      "download_command_sha256": "5770953017fb5eec4340cf7320e60fc67883131b702b5601578c443160cbfe75",
+      "model_source_sha256": "a5177ec6fb7d15058e99e57029746100121f68e4890b1467d4094aa336b6013e",
+      "model_source_url": "https://media.xiph.org/opus/models/opus_data-a5177ec6fb7d15058e99e57029746100121f68e4890b1467d4094aa336b6013e.tar.gz",
+      "origin": "https://github.com/xiph/opus.git",
+      "pending": "verify fixed model archive paths/contents/terms; bound generated autotools inputs"
+    },
+    "50-rav1e": {
+      "download_command_sha256": "b2d3a4caec12576416c156eb16b4f83433caf3dc3a8270ed0bfe4fb74098dd54",
+      "git_repository": {
+        "commit": "31435de9d76fddd38f6dcc31d4014574cebb2092",
+        "git_tree_listing_sha256": "8c1b8d5de7215dd1d10986f032172cba6f183d6dee0a2b77e51b3a02dc399014",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "012296ac158c4ae24ddf0bdac0a3acfce476b68de321db3cfbc2a7d76fe95813",
+        "relative_repository": ".",
+        "tree": "4e0abf11a2c7b70d2af1479712febe8dcea01e9c"
+      },
+      "pending": "source/vendor license and nested archive scope still requires review",
+      "public_origin": "https://github.com/xiph/rav1e.git",
+      "vendor_receipt": {
+        "acquisition_cargo_version": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+        "cc_candidate_pin": "1.16.0",
+        "complete_source_verified": false,
+        "effective_lock_sha256": "e53a4531651956c5941fff23170e7f0668bbf78d6ecc7503c1b4e779996a36aa",
+        "source_commit": "31435de9d76fddd38f6dcc31d4014574cebb2092",
+        "tracked_lock_git_blob": "9c99a9e86a1a4d56877e60592ffcf4f5dc7b837b",
+        "tracked_lock_sha256": "4dc33950691aaf914acc9fd06b533170b73f93b3de5c0bb9abe48a7ed9276401",
+        "vendor": {
+          "commented_manifest_count": 275,
+          "legacy_manifest_count": 0,
+          "registry_inventory_sha256": "4d3b726b20f9050f3567dc8ca6496e0bf7ba3e45bc27d26665b3334d03677cd2",
+          "registry_packages": 275,
+          "vendor_config_sha256": "77e9219c27274120197571fd165cbe4121963b5ad3bc0b20b383c86ef0ce6c2b",
+          "vendor_members": 16023,
+          "vendor_payload_bytes": 379366850
+        }
+      }
+    },
+    "99-librsvg": {
+      "download_command_sha256": "a8666ba0cbc80a6133be55d99c6b51ca7b13b4f83f42b1ec4df951f40fc19685",
+      "git_repository": {
+        "commit": "96cfcc3fd91df21ba982117dc8459f293837c908",
+        "git_tree_listing_sha256": "c80c7f3c62d3c9dca81ba893a6a2e79987130ebc56b85d5c9dedfdf0b158842e",
+        "gitlink_count": 2,
+        "raw_commit_sha256": "4a03c4d711cb0f77368385b6e63ec3b0647e2c2f066a590a39233a469c763793",
+        "relative_repository": ".",
+        "tree": "4c675cf482a7ef88ff105ee0fe7b7ae5277bce72"
+      },
+      "pending": "source/vendor license and nested archive scope still requires review",
+      "public_origin": "https://github.com/GNOME/librsvg.git",
+      "vendor_receipt": {
+        "acquisition_cargo_version": null,
+        "cc_candidate_pin": null,
+        "complete_source_verified": false,
+        "effective_lock_sha256": "2e3e2f2b8dfba00a39ed90e64d04cdf7c1c9581da25ee60f771c0753c156a114",
+        "source_commit": "96cfcc3fd91df21ba982117dc8459f293837c908",
+        "tracked_lock_git_blob": "b262489d68e10fb89dae460a2caaf884d042ca19",
+        "tracked_lock_sha256": "2e3e2f2b8dfba00a39ed90e64d04cdf7c1c9581da25ee60f771c0753c156a114",
+        "vendor": {
+          "commented_manifest_count": 350,
+          "legacy_manifest_count": 0,
+          "registry_inventory_sha256": "cd56b450a57efeaa10d11fbeb963141401893b490f58fea8598ae05212015310",
+          "registry_packages": 350,
+          "vendor_config_sha256": "77e9219c27274120197571fd165cbe4121963b5ad3bc0b20b383c86ef0ce6c2b",
+          "vendor_members": 18678,
+          "vendor_payload_bytes": 321591793
+        }
+      }
+    }
+  },
+  "historical_run_id": 52050678436,
+  "metadata_artifact_sha256": "4bd4776fbb5cf2e3d8379742d70907b9a5433fed0f4342acb525eb1276d857ba",
+  "ordinary_git": {
+    "10-mingw-std-threads": {
+      "download_command_sha256": "f6fe5dc5a067e90cd8b37a748b33962ac2eb09f3b486b287265803070dbf02d2",
+      "git_repository": {
+        "commit": "c931bac289dd431f1dd30fc4a5d1a7be36668073",
+        "git_tree_listing_sha256": "79801c7cebe1c6126ce7d4d5628adc74cf2f0dd998c612f2700afa6dd22f17c9",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "f0112f27d54e285e77055fc0a3b65bafec518794dd8e3281ceaf590e106755a8",
+        "relative_repository": ".",
+        "tree": "2b63ffadbb8ecfa33f4b59873042b92fe075f4cf"
+      },
+      "public_origin": "https://github.com/meganz/mingw-std-threads.git",
+      "recipe": "scripts.d/10-mingw-std-threads.sh",
+      "recipe_git_blob": "84109a5c6f49bf822b3d426e1e7e002752f65d17",
+      "recipe_revision": "c931bac289dd431f1dd30fc4a5d1a7be36668073"
+    },
+    "20-cairo": {
+      "download_command_sha256": "3bb2b5c3e406b847e3c0edd5e009219da62a3c1001dbc9bbed51e9f1ca8da0d1",
+      "git_repository": {
+        "commit": "2b02ee86bd1595c1a354ec676324f7a323189fd3",
+        "git_tree_listing_sha256": "5a61f3e58d49ae4a6b8575a3b676021ab39c10bd74c76f4d5b4cd03144973dbe",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "c58f0f07fa3e7efa8d04038e9c0057fd3d1211ad5c1665b2ea703acfa8d8fc8a",
+        "relative_repository": ".",
+        "tree": "b322ef7ecd8f5d85dfe91ff9d34740faf9c74c01"
+      },
+      "public_origin": "https://gitlab.freedesktop.org/cairo/cairo.git",
+      "recipe": "scripts.d/50-librsvg/20-cairo.sh",
+      "recipe_git_blob": "f4e999bea13d8dd449127741a922d6edfd697937",
+      "recipe_revision": "2b02ee86bd1595c1a354ec676324f7a323189fd3"
+    },
+    "20-zlib": {
+      "download_command_sha256": "ac4b20a67a7028971cf922e7681ecb3b070b3d3521baa39dd8fdff0c43bb88e7",
+      "git_repository": {
+        "commit": "3a4e51569cbdf19726935cd308e69d395d051935",
+        "git_tree_listing_sha256": "35a388ae31d6f355383230d0e2f2af90f957d5d0073c53d5c6d6c8472356d173",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "140b1a0f46b3bf3bfa3bbe1e9097737338345486cca111fc7a00337deab3fe26",
+        "relative_repository": ".",
+        "tree": "ae63bca03b80a7bcaad0afb79200836811328fc6"
+      },
+      "public_origin": "https://github.com/madler/zlib.git",
+      "recipe": "scripts.d/20-zlib.sh",
+      "recipe_git_blob": "2814431aef2d943b1c4412273d364e260bf17a5f",
+      "recipe_revision": "3a4e51569cbdf19726935cd308e69d395d051935"
+    },
+    "25-fribidi": {
+      "download_command_sha256": "924a7ec7a3bcaf1ffc119726881b5184b9d1b863d6527c9eb8f8f4974c72de11",
+      "git_repository": {
+        "commit": "15393e4937aa95bcf865d92143735746aeb654fa",
+        "git_tree_listing_sha256": "ec832a5669a73a647ba07e5c4894b2e49f53d81296c1467f903cc83b3cf952c7",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "083f68cd12a8124e9e8ced53bb986b688ae223fcb0d924fe5cb3e491fa0642b3",
+        "relative_repository": ".",
+        "tree": "adeb99f1d2cca22790e151451aaa844db4214e5c"
+      },
+      "public_origin": "https://github.com/fribidi/fribidi.git",
+      "recipe": "scripts.d/25-fribidi.sh",
+      "recipe_git_blob": "15faa161adcaf73a0b4dbdd73c938b2940a7b415",
+      "recipe_revision": "15393e4937aa95bcf865d92143735746aeb654fa"
+    },
+    "25-gmp": {
+      "download_command_sha256": "1d5cbab57e558f8c8a2f54ae3db944036f2ee527e62f98267dcce76d44ab6db8",
+      "git_repository": {
+        "commit": "f9095918ead819c0a2340232891b5acac24b8085",
+        "git_tree_listing_sha256": "9d0d4b81bac191704e1a4adb67c6796cdb3631139cbbab6ec016eb745deaa175",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "abe850c78f66c815115dd64c96cdaa7bf27b09b3e52bb0dfdaa5ab2011ebf0cb",
+        "relative_repository": ".",
+        "tree": "9487f9bc0086cf7d05de22c322c74431b2a63ff5"
+      },
+      "public_origin": "https://github.com/BtbN/gmplib.git",
+      "recipe": "scripts.d/25-gmp.sh",
+      "recipe_git_blob": "41373fc4b7d50e5b58d2dac2db943f0623686b8c",
+      "recipe_revision": "f9095918ead819c0a2340232891b5acac24b8085"
+    },
+    "25-libogg": {
+      "download_command_sha256": "bdea5ee518d129340be457dcc11c2cef63053ac3c827e71311caff1dd3c43339",
+      "git_repository": {
+        "commit": "06a5e0262cdc28aa4ae6797627a783b5010440f0",
+        "git_tree_listing_sha256": "2317b458770c6dd012a096344a10f462fe1c936684d8cbfecb21a85920fad99b",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "589341a3c5d069211419a8a259822c0b4a8b69b93301bb2dc917650933d3774b",
+        "relative_repository": ".",
+        "tree": "64942becdcbd17cf063a72027b89f71f94accbb8"
+      },
+      "public_origin": "https://github.com/xiph/ogg.git",
+      "recipe": "scripts.d/25-libogg.sh",
+      "recipe_git_blob": "141bfe97034461aeedcb27749605ee458ecd5b3f",
+      "recipe_revision": "06a5e0262cdc28aa4ae6797627a783b5010440f0"
+    },
+    "25-libpng": {
+      "download_command_sha256": "e9f22d34e699fb3b458c06c897281db5547471fcc6729639227ebe006471d04e",
+      "git_repository": {
+        "commit": "cd08bc1a156bbea2a981977936c7405d985a06f6",
+        "git_tree_listing_sha256": "d50a1a677f209c646895b6f2e3e1784e769695f35edc62a317e91511d104d182",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "ad3584bc2dc705315eee2377b3a4bdac974d623977180cc7425a96eb228bf869",
+        "relative_repository": ".",
+        "tree": "3137b85cd39507443a082b17cec1f0fa7ee13e13"
+      },
+      "public_origin": "https://github.com/glennrp/libpng.git",
+      "recipe": "scripts.d/25-libpng.sh",
+      "recipe_git_blob": "2445b12c55660036a1e6b749a77f78ea41811205",
+      "recipe_revision": "cd08bc1a156bbea2a981977936c7405d985a06f6"
+    },
+    "25-libxml2": {
+      "download_command_sha256": "2c4327d1c14b573665f8f506280f667d6157e1e8adbd36d345fe4912384d9ec2",
+      "git_repository": {
+        "commit": "83ef3a465137a5cbddd9a41a3f426ffb105d6510",
+        "git_tree_listing_sha256": "3370abbc526d947aef5bd79a5f3662d110e00f62d71b549e32303ac733986a2e",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "3cbe99a15b91c67b36e7942aff9fbd7414eb7ec249d33f5b4ba34c2f564622cf",
+        "relative_repository": ".",
+        "tree": "be449448cad73bc1abb609c1224bc0695efbc2f7"
+      },
+      "public_origin": "https://github.com/GNOME/libxml2.git",
+      "recipe": "scripts.d/25-libxml2.sh",
+      "recipe_git_blob": "c5fa6929880075e799e4c2cee5685213f32957d7",
+      "recipe_revision": "83ef3a465137a5cbddd9a41a3f426ffb105d6510"
+    },
+    "25-xz": {
+      "download_command_sha256": "f0d38c85af190c3db0af5f9b8737f162c488fba16ea40c8d47435740339e5b05",
+      "git_repository": {
+        "commit": "59fe283691c0d18793e3aad43cdf45ea700a3972",
+        "git_tree_listing_sha256": "bb6bca6f3f1aef66cf4c962450c157f98325b6090cda25ff29ecfb4f7fee9ba3",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "479ea381a0836723d00e33ab8030abf54ca10ab9c747576af2dd3126ef68f2fc",
+        "relative_repository": ".",
+        "tree": "da12aa5e66365d669f31b9b545895733a6ee626d"
+      },
+      "public_origin": "https://github.com/tukaani-project/xz.git",
+      "recipe": "scripts.d/25-xz.sh",
+      "recipe_git_blob": "cb69ec02a722c822f1ac011a4b4d6eacacea203f",
+      "recipe_revision": "59fe283691c0d18793e3aad43cdf45ea700a3972"
+    },
+    "30-pango": {
+      "download_command_sha256": "ef16896497202a90d7c99da9aece8299713ff0d4963fd12f9b94ae4ce15912fe",
+      "git_repository": {
+        "commit": "f6fbb7cc45e577fa95c95ee434282613b87822a7",
+        "git_tree_listing_sha256": "312a86e4af36454918268abd2553ecbdfa67102a7a1a837fc6bc10e6778eb2af",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "60076fc8784e56071a911071e2f777f0664685c05c83a5e85771366279608f01",
+        "relative_repository": ".",
+        "tree": "197bbe5c051ff1f98f588b9f438833d884f17691"
+      },
+      "public_origin": "https://github.com/GNOME/pango.git",
+      "recipe": "scripts.d/50-librsvg/30-pango.sh",
+      "recipe_git_blob": "96eca6fb6af4db69bf7209fd7a3b2de10cb4b408",
+      "recipe_revision": "f6fbb7cc45e577fa95c95ee434282613b87822a7"
+    },
+    "35-fontconfig": {
+      "download_command_sha256": "5e260e4cea011db2702e00a63924c6aed1f063b595a8faff49555577b4e620ec",
+      "git_repository": {
+        "commit": "170b98cfabfb988b9e83b5e2b79f57b1b0e24f7a",
+        "git_tree_listing_sha256": "172de66b9da1582289491ffcad31f1a56483c10dfa4786907c775dc8db986173",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "e97f032031a9bcce992eddddc85bca1c09ad743b1eeb3a6a8d12df267c0e3413",
+        "relative_repository": ".",
+        "tree": "c96ecc5b31a86869655d2dc8c8107402951c64d2"
+      },
+      "public_origin": "https://gitlab.freedesktop.org/fontconfig/fontconfig.git",
+      "recipe": "scripts.d/45-fonts/35-fontconfig.sh",
+      "recipe_git_blob": "fef5e4bfc77da07826a166bb675e9cf0779851da",
+      "recipe_revision": "170b98cfabfb988b9e83b5e2b79f57b1b0e24f7a"
+    },
+    "40-vulkan-headers": {
+      "download_command_sha256": "c4d8bf605e03c24296734629156584d432d7601379bbbed15423c006ad3f5156",
+      "git_repository": {
+        "commit": "b32b336a4e540ca06c830c48deee337b6f5bca20",
+        "git_tree_listing_sha256": "c548c4ce0d25113476c3e2635d9d31ae662ad58453946503fd3a31d3d63a5711",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "f3b96b53b00e11d2dfe4cca0289f6babdd6c3f8d78d7b0e2ded949a1a6b0869f",
+        "relative_repository": ".",
+        "tree": "545fa82dd52f6c2bba72d6add4dd0aa2452918ac"
+      },
+      "public_origin": "https://github.com/KhronosGroup/Vulkan-Headers.git",
+      "recipe": "scripts.d/47-vulkan/40-vulkan-headers.sh",
+      "recipe_git_blob": "5d25030dee6d3acfcb198efc3196a4a45bb8d95e",
+      "recipe_revision": "v1.4.372"
+    },
+    "45-brotli": {
+      "download_command_sha256": "0a3d3082fbec71e6eb3fe913e627eb0e382164e88f6029d526dff309d0daa0ce",
+      "git_repository": {
+        "commit": "eb91887887564007363be8e098a1809bae3967b0",
+        "git_tree_listing_sha256": "ede1c3b19496bc6614b7fc2262cb98d74bb52cbd60c5df26e2d50cf36592344a",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "27ea52a64c6f70eca2db71b2411510143ed79bc1b1cb8728a07fbe328e70758f",
+        "relative_repository": ".",
+        "tree": "b2d36507c2af5c52da038d01fe0f57033a5dd05b"
+      },
+      "public_origin": "https://github.com/google/brotli.git",
+      "recipe": "scripts.d/45-brotli.sh",
+      "recipe_git_blob": "8ebb0db407457444bbe1423e416c44fb2618e98c",
+      "recipe_revision": "eb91887887564007363be8e098a1809bae3967b0"
+    },
+    "45-harfbuzz": {
+      "download_command_sha256": "d2df4bc77a856ccb1ed2451c3171ab9e97b71bddfd78e460916a601a040dc826",
+      "git_repository": {
+        "commit": "8b91135df759d0a43ae1774ca9a9f4d2e07eb7fd",
+        "git_tree_listing_sha256": "71a5b0fc17c02feaba61a672f8006423dcaaa9a6acb42c528eff32a4e8eb6f03",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "7f8f462a2e5c4a26731be64aafb97481dceb95fe4b74426b1ac2973e4962b291",
+        "relative_repository": ".",
+        "tree": "7250c730590a40fa8d90927426e652d0b65f498e"
+      },
+      "public_origin": "https://github.com/harfbuzz/harfbuzz.git",
+      "recipe": "scripts.d/45-fonts/45-harfbuzz.sh",
+      "recipe_git_blob": "9c4edae4c629d88eea962587fe7380949aa928f3",
+      "recipe_revision": "8b91135df759d0a43ae1774ca9a9f4d2e07eb7fd"
+    },
+    "45-lcms2": {
+      "download_command_sha256": "d47d3f97c1f738e84f359c0ef02aa30f470af81b61c272675b068e0fed8b0db5",
+      "git_repository": {
+        "commit": "98220431139b5d71a9543fa8505e94846dc8fcdf",
+        "git_tree_listing_sha256": "7d203289eb6db68301608c289beb1dad24eb1c0571a76f9594cc1b8899564a63",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "36ed49d5e7c5eca27a078fd3e3e91b0f01c5697098f18c7c97ab381a874875f9",
+        "relative_repository": ".",
+        "tree": "18034b97cbaf5179779daff2bb85e427fbcc3056"
+      },
+      "public_origin": "https://github.com/mm2/Little-CMS.git",
+      "recipe": "scripts.d/45-lcms2.sh",
+      "recipe_git_blob": "9be342e46d13abb037cef6966d43d39f46b12b79",
+      "recipe_revision": "98220431139b5d71a9543fa8505e94846dc8fcdf"
+    },
+    "45-libffi": {
+      "download_command_sha256": "f651b2738b8fcb72a5e976b96cc388db7cff247fcf04ea8191cd752f9909fb7a",
+      "git_repository": {
+        "commit": "720d8f0c4f3f9b22135ab766c47fb5769cfcd41f",
+        "git_tree_listing_sha256": "98d7889f45ee5defca30c69a904a6e60c5b0b5bce4cf0214c6d141bed1381c09",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "a38d57db71946e8ecc150c4ec8bee17e1f08e76b7b446d4a35604bc95c32bf58",
+        "relative_repository": ".",
+        "tree": "c3c20c63f1e65b05c92a29376617425f9f08b0a7"
+      },
+      "public_origin": "https://github.com/libffi/libffi.git",
+      "recipe": "scripts.d/45-libffi.sh",
+      "recipe_git_blob": "f8504f21194e7dba2c72531fc298881c186efb17",
+      "recipe_revision": "720d8f0c4f3f9b22135ab766c47fb5769cfcd41f"
+    },
+    "45-libsamplerate": {
+      "download_command_sha256": "0810498d6a2fa7146ea7d224b33501c0e4ea37740e12902f1ffa9ab432f4213c",
+      "git_repository": {
+        "commit": "0844c208f683527c08ea8a80acc13b398aa9c8bf",
+        "git_tree_listing_sha256": "f7541417603e182e729319f408d214784bc4e364e269421c88cf3cea9dc6fee6",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "677eabda5f3371f58b2684915e5344a8cb19885acd1331ad87f57c879317d1e6",
+        "relative_repository": ".",
+        "tree": "aaeafa8675eca452a6b38dfa1918290e0e495137"
+      },
+      "public_origin": "https://github.com/libsndfile/libsamplerate.git",
+      "recipe": "scripts.d/45-libsamplerate.sh",
+      "recipe_git_blob": "c1c78c018e70c73b0d69cb5c608fdc5df56e1785",
+      "recipe_revision": "0844c208f683527c08ea8a80acc13b398aa9c8bf"
+    },
+    "45-libudfread": {
+      "download_command_sha256": "c6c01a152a322ab298ddc631427b1a57e6f676edcf783e2fa93b61c637cde2af",
+      "git_repository": {
+        "commit": "8394f9d70c83138e87a688b65af07f4caa6119ec",
+        "git_tree_listing_sha256": "ec41d93e9984c6311bdbd131f34b61fbd4ef70ba2e68df1e38ac2ebde71196fc",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "ba56d416611211e1e00e503c26a005ae68579f4a1530cc72869bc8fdac64e545",
+        "relative_repository": ".",
+        "tree": "ef2b709f6f8d964cfca34438d0329d3bbf4b8589"
+      },
+      "public_origin": "https://code.videolan.org/videolan/libudfread.git",
+      "recipe": "scripts.d/45-libudfread.sh",
+      "recipe_git_blob": "65134aab30cbaf3644405d50dcec817cf415917d",
+      "recipe_revision": "8394f9d70c83138e87a688b65af07f4caa6119ec"
+    },
+    "45-libunibreak": {
+      "download_command_sha256": "6316a70ebfb996d0971d65568317f46f36fe4e0466108f349c76452f8342055e",
+      "git_repository": {
+        "commit": "9266fa15190eb2017476e6315b5176143a8f80b3",
+        "git_tree_listing_sha256": "5f541945c2e1029325e11288261881f02f7d4c8ae241c88ddc918d0ae8e75ce0",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "50be417fd20c74c5720914bb3ae3a21876b41b8d2e40a5c83475b21d4083b7b8",
+        "relative_repository": ".",
+        "tree": "e08db17a199760e3ef5469e4335a3d5447a7f428"
+      },
+      "public_origin": "https://github.com/adah1972/libunibreak.git",
+      "recipe": "scripts.d/45-libunibreak.sh",
+      "recipe_git_blob": "a6b6a9cb007b0c1a6c25fc05f887320e27cdaef0",
+      "recipe_revision": "9266fa15190eb2017476e6315b5176143a8f80b3"
+    },
+    "45-libvorbis": {
+      "download_command_sha256": "0ab43e5711b2585b0c19dd71023f5852d755c633bda0215caad53dc63c62a644",
+      "git_repository": {
+        "commit": "1b75110b5a2754ba1931d82dd83cb822b266a21d",
+        "git_tree_listing_sha256": "d958c95776dae8391d541a74c106b6689539a6fa2cf3bb3f402d24b50619bc6c",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "005c5086e98b71a9b91e46251ce09460319f5cf71166f7ae7392f0eba0321a88",
+        "relative_repository": ".",
+        "tree": "163b2816d1146dca8513c13cab6faa8dfdfe7df6"
+      },
+      "public_origin": "https://github.com/xiph/vorbis.git",
+      "recipe": "scripts.d/45-libvorbis.sh",
+      "recipe_git_blob": "1d716ec1b1c65e6fd39a64b1e393fcf64d4ee8d3",
+      "recipe_revision": "1b75110b5a2754ba1931d82dd83cb822b266a21d"
+    },
+    "45-pixman": {
+      "download_command_sha256": "a4f16920307ea3cbc2959ae98ff36d8ca366b4d3b9ab8baf8ab4d7ba97348019",
+      "git_repository": {
+        "commit": "b88b92e512a33a222e08352e87ff90a57d33c7b5",
+        "git_tree_listing_sha256": "dda2125f97d7cd57cbdcfebfaa556e6b333eae06b103d18a0cf037b2bf4f04fd",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "630e57a4cbf5a2833a4370eaa3d2f18ea1da78d8bccf0fcaf4421a32746c1dcf",
+        "relative_repository": ".",
+        "tree": "48daea303de00bca30a593cb4dc1a69a927b69c8"
+      },
+      "public_origin": "https://gitlab.freedesktop.org/pixman/pixman.git",
+      "recipe": "scripts.d/45-pixman.sh",
+      "recipe_git_blob": "e374a5f50fca5e7a591ece7f38b79133e7c19963",
+      "recipe_revision": "b88b92e512a33a222e08352e87ff90a57d33c7b5"
+    },
+    "45-xxhash": {
+      "download_command_sha256": "bd6cb2c4a3818a2c9aff0a6e71938353859e5dd853899b68b21f1bf05c93473c",
+      "git_repository": {
+        "commit": "2ec67caeb18ec15ae60c0853174331089acddfc0",
+        "git_tree_listing_sha256": "7b7e5e75a79e09b067e34c313e85eeb44dce602dadd666c8f3cce400cbbcc77d",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "6609f4834b9117955c2fabac7cd5533f75917a9bec3780de961dab486bf7b756",
+        "relative_repository": ".",
+        "tree": "6c6fe971ca6b8d310abadcc62f1291e6ab34964a"
+      },
+      "public_origin": "https://github.com/Cyan4973/xxHash.git",
+      "recipe": "scripts.d/45-xxhash.sh",
+      "recipe_git_blob": "781b210b51ab08779ad3c6d9db501c8c4c9cbabd",
+      "recipe_revision": "2ec67caeb18ec15ae60c0853174331089acddfc0"
+    },
+    "45-zstd": {
+      "download_command_sha256": "97d8e9f7d80c694ac144b31773f137ee1c0e22b1da651ac690c5ca99aa7bd2b6",
+      "git_repository": {
+        "commit": "9943ea1f2693dc150750b9b90ab728544431091d",
+        "git_tree_listing_sha256": "b4024129472b1c82f3d5b824381b6af691c41dd1df04a6e4aa99c4038ba64fd6",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "debafb50da99cdd905dc95f37512a28a1ae409c8368de099cd54433d7c0d8b61",
+        "relative_repository": ".",
+        "tree": "fb73124be58775f9a9e5a5070b8fdde99fc5170b"
+      },
+      "public_origin": "https://github.com/facebook/zstd.git",
+      "recipe": "scripts.d/45-zstd.sh",
+      "recipe_git_blob": "950ce62fccd9cd8e95309a7529b24e4cc38a7a3e",
+      "recipe_revision": "9943ea1f2693dc150750b9b90ab728544431091d"
+    },
+    "50-aom": {
+      "download_command_sha256": "54d5463736813f1462b3096ddceb12dd733d02973eeacfb0483e116d8c54438f",
+      "git_repository": {
+        "commit": "e0998479b3383b3e7f1cc62b5d8d44594e99287e",
+        "git_tree_listing_sha256": "818187d0ab3cc994205958ba9bfb26db07b62b65a7a1d4f4247d5fa6957b36b7",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "afd528844e30bf8bd4fba21cea0607a8902b50c03f0647d7644e40c6150ef651",
+        "relative_repository": ".",
+        "tree": "24174614ec7a1f883c97ef7976b48fbd1b661521"
+      },
+      "public_origin": "https://aomedia.googlesource.com/aom",
+      "recipe": "scripts.d/50-aom.sh",
+      "recipe_git_blob": "a5b3e894166b475bf262a19ff2c0d73b67c51237",
+      "recipe_revision": "e0998479b3383b3e7f1cc62b5d8d44594e99287e"
+    },
+    "50-chromaprint": {
+      "download_command_sha256": "79d7c7c976ae5fe8caf2f98804282f4517c7e7366a05287d4a46893593abe42e",
+      "git_repository": {
+        "commit": "3b38c100022bdfb49be7797c4828a476f1621d55",
+        "git_tree_listing_sha256": "874590f0097ed482b92e7d6c8f834ab0c5465734956b4cc1bbed3c75ec649d0b",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "98437520ec9cf4033df97d366ddc77a13ed47818cf6d6e3a37994b91d9d50307",
+        "relative_repository": ".",
+        "tree": "52ca025c174074674e6908a31dbf6c94939fa663"
+      },
+      "public_origin": "https://github.com/acoustid/chromaprint.git",
+      "recipe": "scripts.d/50-chromaprint.sh",
+      "recipe_git_blob": "c641a32208f7638e951af600753fe1fd5b70f178",
+      "recipe_revision": "3b38c100022bdfb49be7797c4828a476f1621d55"
+    },
+    "50-dav1d": {
+      "download_command_sha256": "85a7dc1ceccc80dafd5da5915c5f78f590400e1f8e12eee3b93c7daec0d754ad",
+      "git_repository": {
+        "commit": "5d6387559f488f5f5216b8d057a917979c768e2b",
+        "git_tree_listing_sha256": "d2ed5052aabdb32f4ce8bb441a9065c903a3122e1d1c92a46b2fe9c1a30a3219",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "f64aa55d4819ee2deda3b5e05285f42faf844b518d1af65f0e2800788cbf2dd7",
+        "relative_repository": ".",
+        "tree": "e2f7bb5fa360c32ed83ec9d293121413667c1be2"
+      },
+      "public_origin": "https://code.videolan.org/videolan/dav1d.git",
+      "recipe": "scripts.d/50-dav1d.sh",
+      "recipe_git_blob": "30b46a373382383da54c3f0d9d090342d5a7b452",
+      "recipe_revision": "5d6387559f488f5f5216b8d057a917979c768e2b"
+    },
+    "50-gme": {
+      "download_command_sha256": "4ae872f47b0c2aef0f0332497a375d9ec85f0a16505d3db86b6a5586dc502cfd",
+      "git_repository": {
+        "commit": "579fc3b64ae20fe3c1adbd4561c44c9f222136b9",
+        "git_tree_listing_sha256": "42d7f74779d1471c65a8b8c501c23c5201a76629783fa9940abcf7e8d4877beb",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "70c36f9e4b937e78db13e3514a05835b1834a82b9099d8ff7ba97d3f31712fad",
+        "relative_repository": ".",
+        "tree": "107734e7a7db255ac686afaa8bf77d68e611147d"
+      },
+      "public_origin": "https://github.com/libgme/game-music-emu.git",
+      "recipe": "scripts.d/50-gme.sh",
+      "recipe_git_blob": "d625baf3eec3d19c866e827b6b0a9cde8261d6e1",
+      "recipe_revision": "579fc3b64ae20fe3c1adbd4561c44c9f222136b9"
+    },
+    "50-lcevcdec": {
+      "download_command_sha256": "d3d96822d02347f7f8b027590b856af56cb85eb3208f1a542dec7e578ee086a1",
+      "git_repository": {
+        "commit": "86aa4348d8418b04e25dba622bb74d57639a7dfb",
+        "git_tree_listing_sha256": "263e9fccf1ebd61c5fdc30180ac1f46741ec68ce68ff50787f481f14b70c2a50",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "7fe18f2a5f03e8be01933905cc585d512184d7b0728caaaaaf130cb8de27e10f",
+        "relative_repository": ".",
+        "tree": "6b1e88e15449de14fa0b6c96cd4a7b4a5373fd90"
+      },
+      "public_origin": "https://github.com/v-novaltd/LCEVCdec.git",
+      "recipe": "scripts.d/50-lcevcdec.sh",
+      "recipe_git_blob": "6a13ee8d514c5e4428104e3a3524db99f3ce0c80",
+      "recipe_revision": "86aa4348d8418b04e25dba622bb74d57639a7dfb"
+    },
+    "50-libaribb24": {
+      "download_command_sha256": "3dd74ffb861f7ef9133dab074b9845408d84ebc49db9aee5d91829efba6d52ce",
+      "git_repository": {
+        "commit": "5e9be272f96e00f15a2f3c5f8ba7e124862aec38",
+        "git_tree_listing_sha256": "3c98472d151d60b798047e6d8d64e001b8af6f354ce731a560e734417f5b9fae",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "6d355d6544d8d70238796d68befb76fcd02ecbc92447bf20ec6af642d6f35de5",
+        "relative_repository": ".",
+        "tree": "587c7be763f2b645c75703e2a117de7bc97a3573"
+      },
+      "public_origin": "https://github.com/nkoriyama/aribb24.git",
+      "recipe": "scripts.d/50-libaribb24.sh",
+      "recipe_git_blob": "dbcdc3aa8e72341f9ddb8e6c54b22b725068772b",
+      "recipe_revision": "5e9be272f96e00f15a2f3c5f8ba7e124862aec38"
+    },
+    "50-libaribcaption": {
+      "download_command_sha256": "efa3c01b3d98fd2fd09caf21ad2fb40de3b309471e974c721b85e210eccf0735",
+      "git_repository": {
+        "commit": "f1fb3be467dab1418a114439e2e74924d93bfbb0",
+        "git_tree_listing_sha256": "6501dbe1908797b9858028b5c0de97af0ee65744c2f09875d754fcb275578a35",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "d64c4a6ed05a95dc3d4e21a44bdfcb360688911785325301d83b8aad7b3250bf",
+        "relative_repository": ".",
+        "tree": "18055e22f6f4ee1600e727bc9bbf91cb11bed810"
+      },
+      "public_origin": "https://github.com/xqq/libaribcaption.git",
+      "recipe": "scripts.d/50-libaribcaption.sh",
+      "recipe_git_blob": "98d1577c97d6de480410b70b0783db3c31ad736c",
+      "recipe_revision": "f1fb3be467dab1418a114439e2e74924d93bfbb0"
+    },
+    "50-libass": {
+      "download_command_sha256": "1810748802513e18dd564d29c1e3ad9cff1bd13be7e81bdf85a3621b23362a45",
+      "git_repository": {
+        "commit": "cd8fce77b7d7886cee431d8a8b168779df518596",
+        "git_tree_listing_sha256": "e2885a26e4f1bce0161eba05dedfa5846b3fc3530b61abb378d9da3ff2379077",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "d258489611ff6f8d2aa35e115253b977ab5dc171824561ecf1a3463136496b8e",
+        "relative_repository": ".",
+        "tree": "4b07c24df6bf647dbc0193a8521b4fa361333ea2"
+      },
+      "public_origin": "https://github.com/libass/libass.git",
+      "recipe": "scripts.d/50-libass.sh",
+      "recipe_git_blob": "2b43e2ac51d5d85f98f73cf5e033a34bfb5ac2d3",
+      "recipe_revision": "cd8fce77b7d7886cee431d8a8b168779df518596"
+    },
+    "50-libcurl": {
+      "download_command_sha256": "6b9577503d8fa72d55ab599ba0332311b1d558830826c9f5b2c008fe5428cc53",
+      "git_repository": {
+        "commit": "94d770a2381180ae43a2e9a747a513a36face97d",
+        "git_tree_listing_sha256": "2b8ef44eaf0efefefd8da457f4e1662fbaef7cd9b8b8189e5577165b8cf74c77",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "fd60597221f4c90d2321ffbd337a29f271b9d70294753de0c7ce8a9326084794",
+        "relative_repository": ".",
+        "tree": "fc196dd1e44b02d15aa210066347a10474439ccc"
+      },
+      "public_origin": "https://github.com/curl/curl.git",
+      "recipe": "scripts.d/50-libcurl/50-libcurl.sh",
+      "recipe_git_blob": "f05ac531dfdc77eeb1edd5729172f1a3d0f98fde",
+      "recipe_revision": "94d770a2381180ae43a2e9a747a513a36face97d"
+    },
+    "50-librist": {
+      "download_command_sha256": "f0810f64519ad31e1705f836900574c8a993682b8eb21e62b9b0519536876a84",
+      "git_repository": {
+        "commit": "3f2755d1e0946a256553f024b3d438587ee78ede",
+        "git_tree_listing_sha256": "8f45e988620fe0416c4b1860766d18e76153bc6caee5bd1b44a06e4a95b1f1d7",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "f806757c0d6e633f2941790367434d42e9cc958c18833245203b0947ab86ab65",
+        "relative_repository": ".",
+        "tree": "7e00fcc2cd8b79cfbfe5e752d7e5ae241ae7def4"
+      },
+      "public_origin": "https://code.videolan.org/rist/librist.git",
+      "recipe": "scripts.d/50-librist/50-librist.sh",
+      "recipe_git_blob": "59bb51c597abd00c4744946956c3c1e62b988255",
+      "recipe_revision": "3f2755d1e0946a256553f024b3d438587ee78ede"
+    },
+    "50-libssh": {
+      "download_command_sha256": "2d3e719fb120ce146a4b173f3ae18baf7fd5a645588347c6534b5ebdf2343f6a",
+      "git_repository": {
+        "commit": "61243d661d938c8aada4983039ec05ce31822b2d",
+        "git_tree_listing_sha256": "1371e2c01c237699f4f178cf9aac7d6bcddfc13bae7eb8a92bc4cbc7a35878be",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "ac8a78c9e4c557d374d95c8a6d0069ae1049773386f70c44be1efaef272fde02",
+        "relative_repository": ".",
+        "tree": "fc2c7640b340e30f9f168bc8eb5094271cad1f64"
+      },
+      "public_origin": "https://gitlab.com/libssh/libssh-mirror.git",
+      "recipe": "scripts.d/50-libssh.sh",
+      "recipe_git_blob": "d8c8dfd9d5d80fce7a74d8a7a9540c6ec006fcb3",
+      "recipe_revision": "61243d661d938c8aada4983039ec05ce31822b2d"
+    },
+    "50-libtheora": {
+      "download_command_sha256": "c5b1505081f2493a61c94a64ef8eef6de9b851447fab834bd5f9b6e35ee1d008",
+      "git_repository": {
+        "commit": "28fd5ec77f0ad0e07a371cef1047828116f6bd8a",
+        "git_tree_listing_sha256": "1fd905e2357d26fac8d8b5556f135af98678b579eb8acb8dfeaa5bbf88473f14",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "1d884211fc3b9903348bdeff376da5f075c0022e40c3009756d9fb4ace170364",
+        "relative_repository": ".",
+        "tree": "44c39d6c2b6cc482e51066360104077eed8a8975"
+      },
+      "public_origin": "https://github.com/xiph/theora.git",
+      "recipe": "scripts.d/50-libtheora.sh",
+      "recipe_git_blob": "919eb92bc724b2aa1317f969144e1fa91339f71a",
+      "recipe_revision": "28fd5ec77f0ad0e07a371cef1047828116f6bd8a"
+    },
+    "50-libva": {
+      "download_command_sha256": "e31825f281abe5a90f007a33f92fbc8be4d75d9ecab73e4f2c458ba454ca785a",
+      "git_repository": {
+        "commit": "ef55beca983c7a6b0fa43ca6ae45a5a8e27a5a42",
+        "git_tree_listing_sha256": "943a51bf28f0ef817005cc0eb5f88aa79453670205551d6325bb58962fe284e9",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "4a47b190ce3fb5218135bb8680b331bac648d364ebee1127c9c6e30b46539d43",
+        "relative_repository": ".",
+        "tree": "acbc76a16b43743f130fd0f59437bba1c93353c4"
+      },
+      "public_origin": "https://github.com/intel/libva.git",
+      "recipe": "scripts.d/50-vaapi/50-libva.sh",
+      "recipe_git_blob": "c42d3c0614949b5641365573cbbb3b3e818ea6b7",
+      "recipe_revision": "ef55beca983c7a6b0fa43ca6ae45a5a8e27a5a42"
+    },
+    "50-libvpx": {
+      "download_command_sha256": "3d24d09993caf9ff88e74d68f83ea31b3709afd05e4c63817c16ca1521256f82",
+      "git_repository": {
+        "commit": "58d53b38c782b67b774b31a4701cfb0890aa6c40",
+        "git_tree_listing_sha256": "9cf48ff61cdfa32cbcd3ce37250a8aae96701b9092398c76602cbe0c8cb20f78",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "a1b9c69698222c7de44c1290ffb4dbd4dff50276db028d41c8b6d708224166a1",
+        "relative_repository": ".",
+        "tree": "e99974dacf9fcef85dd0c222c3207191b2581772"
+      },
+      "public_origin": "https://chromium.googlesource.com/webm/libvpx",
+      "recipe": "scripts.d/50-libvpx.sh",
+      "recipe_git_blob": "be2f6ccb181ce5e953bf0bf08ff23d46dae0f9ad",
+      "recipe_revision": "58d53b38c782b67b774b31a4701cfb0890aa6c40"
+    },
+    "50-libwebp": {
+      "download_command_sha256": "9f0be36968aa189825b0e1c8e4eb0d33c74ec267ddab8e1e0c0ba91f8e37401b",
+      "git_repository": {
+        "commit": "7dbad401961690e1803006f638add386ac38e6c4",
+        "git_tree_listing_sha256": "9d77ae424b81dce9eaca84bf0c6c8d5e248ff38b2ae305a32085672ad49d85fd",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "ac13e48c72508c1a28de4f458aac35a592324156d56a7ed0cdf31e27e6f7c76e",
+        "relative_repository": ".",
+        "tree": "45da2930b2b7b24c3e9799dd012737d23d5d4d74"
+      },
+      "public_origin": "https://chromium.googlesource.com/webm/libwebp",
+      "recipe": "scripts.d/50-libwebp.sh",
+      "recipe_git_blob": "5b5fee76c3d27ca1add9e57cd570466db04396ad",
+      "recipe_revision": "7dbad401961690e1803006f638add386ac38e6c4"
+    },
+    "50-libzmq": {
+      "download_command_sha256": "e68f6ea67cc2e84e0b320f3a4b5538dc90d97142264dc310dd8bbcb5f989d9e2",
+      "git_repository": {
+        "commit": "46493370217ac135246617fa2f6ac819d8b61bfc",
+        "git_tree_listing_sha256": "98694ceb643830420469bda9eb07417709d32872369ff3410d6913bb1e9a4e1e",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "e74930ae0fb9dbeece33eb5fd8d009b86051eb8bb3c6afbc091b4a51eb0f8825",
+        "relative_repository": ".",
+        "tree": "2a00f8103e6247b7eecd55a51bc8e3ddddb24091"
+      },
+      "public_origin": "https://github.com/zeromq/libzmq.git",
+      "recipe": "scripts.d/50-libzmq.sh",
+      "recipe_git_blob": "879a39eeeb156409567e82015bb50848b3d5fcfb",
+      "recipe_revision": "46493370217ac135246617fa2f6ac819d8b61bfc"
+    },
+    "50-onevpl": {
+      "download_command_sha256": "89dc4a5ad43305ffd288b68cfc86b8186f4ad1424727699d6bc03008efd06c08",
+      "git_repository": {
+        "commit": "ec718e8ede859f16d29c3cdeba3a3025031bc83d",
+        "git_tree_listing_sha256": "8527cd19d4fb0972cec164e80fbeb3f36513d5ca9b921be9f42df109ff9ca199",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "f977cfae602da52c25419d1af07afad8266488d54cf6db436e9fcb86ea7a6ca2",
+        "relative_repository": ".",
+        "tree": "13247e546ac95ee4882df7f2ebdc24cfad83ffd8"
+      },
+      "public_origin": "https://github.com/intel/libvpl.git",
+      "recipe": "scripts.d/50-onevpl.sh",
+      "recipe_git_blob": "8494e39cd06a9959cffc4dbc19666c7a64026e08",
+      "recipe_revision": "ec718e8ede859f16d29c3cdeba3a3025031bc83d"
+    },
+    "50-openal": {
+      "download_command_sha256": "88b15bcea106bfce82607283027cefb8b8d47aa9c61f5279cec0d5340716ab30",
+      "git_repository": {
+        "commit": "a4e571f67b1a0315d31585aea88609260d7402ab",
+        "git_tree_listing_sha256": "be6830a9d9abfd2ffb5d354d2b978bb735ada201886e5aa969b082ffe4d1becb",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "fa87627f65588f464f2f8233db3fd919423f60e8cf1c33528a1ae595974a9dd3",
+        "relative_repository": ".",
+        "tree": "baa06f058a07adce6acd6dd88b0cff86c85b02a4"
+      },
+      "public_origin": "https://github.com/kcat/openal-soft.git",
+      "recipe": "scripts.d/50-openal.sh",
+      "recipe_git_blob": "c7b7b931954fef59142973952c6950d675555a4b",
+      "recipe_revision": "a4e571f67b1a0315d31585aea88609260d7402ab"
+    },
+    "50-opencore-amr": {
+      "download_command_sha256": "5d7ec3b8ffdd0f32309a659256916e3286724f08acf0f625a4b4f1f9c17ebf7c",
+      "git_repository": {
+        "commit": "7dba8c32238418ce0b316a852b2224df586ca896",
+        "git_tree_listing_sha256": "ba989a88a513a919d028ca80826be2fc2c60b8bf4752e9229105f0e44be440f5",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "b2cdf439ccdb8a389a463fab0e178c5a4770e70cd00caf449e30d143a44ceb14",
+        "relative_repository": ".",
+        "tree": "ae89f99153d41d895dfe5ca1a324b2d45d38b7db"
+      },
+      "public_origin": "https://git.code.sf.net/p/opencore-amr/code",
+      "recipe": "scripts.d/50-opencore-amr.sh",
+      "recipe_git_blob": "5d6bef1e769538c0c63e9a83435dc68a69e280ab",
+      "recipe_revision": "7dba8c32238418ce0b316a852b2224df586ca896"
+    },
+    "50-openh264": {
+      "download_command_sha256": "d2314637d896afe49df9cf2a2e8ca50c9c2b059c912dc080936851aed6b39cab",
+      "git_repository": {
+        "commit": "d6f1960cdd746f6dc2702d90a4162d483b932782",
+        "git_tree_listing_sha256": "3867acb6c9740f9b6aaabc6ad82df70be936e3ae5a8dd14b6c69c4c390d1878b",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "1ee7ab139d1c303b2f67aef0c79733b907f86b5e547327d925629a5262112ee9",
+        "relative_repository": ".",
+        "tree": "15b07b0e7cf5f927b72e57a69a7b02420d222de1"
+      },
+      "public_origin": "https://github.com/cisco/openh264.git",
+      "recipe": "scripts.d/50-openh264.sh",
+      "recipe_git_blob": "86ec343d0137501e525ed2e49e3f07c6fef6905f",
+      "recipe_revision": "d6f1960cdd746f6dc2702d90a4162d483b932782"
+    },
+    "50-openjpeg": {
+      "download_command_sha256": "b35ab3ef10d52ce49eb8146e05af61e7560bf3b18aa2dd750cb5b083079caac4",
+      "git_repository": {
+        "commit": "8314119b067c0fc77834731168daaebd379fdb12",
+        "git_tree_listing_sha256": "6bfcb5326b4e7cc0a49d96337d56bf1e7f7784d95266966826e6cfde243b1b6d",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "0b1cda1fd8737377651343be405e93584bdc9b2cb5186f56b0ee450bbb2332b9",
+        "relative_repository": ".",
+        "tree": "1902b3d74678ff099ebf649b8070f4260fb76bef"
+      },
+      "public_origin": "https://github.com/uclouvain/openjpeg.git",
+      "recipe": "scripts.d/50-openjpeg.sh",
+      "recipe_git_blob": "5066eda5341f8e528c2229df0feff6e3a2810755",
+      "recipe_revision": "8314119b067c0fc77834731168daaebd379fdb12"
+    },
+    "50-openmpt": {
+      "download_command_sha256": "30de6baa9e2127e8d5a4685c2da75bff5ff02cebd39028b2d5593738f170dd2a",
+      "git_repository": {
+        "commit": "816a028e2c5c26ad49819b49ee4c04c2c324e35f",
+        "git_tree_listing_sha256": "047dcf596d89f1c81fdf92cace310637f6ae68fdacb2cd98b029f1cc42ab6704",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "b553c682e5c34719d7d24ce7dcf2967d98b125ebf1778b5f54ccf3d593915319",
+        "relative_repository": ".",
+        "tree": "3eb314a1b896206602b3cb9c12cc42f267338738"
+      },
+      "public_origin": "https://github.com/OpenMPT/openmpt.git",
+      "recipe": "scripts.d/50-openmpt.sh",
+      "recipe_git_blob": "1b4479b9ebaefca06b9208c39d44475d687644d6",
+      "recipe_revision": "816a028e2c5c26ad49819b49ee4c04c2c324e35f"
+    },
+    "50-sdl": {
+      "download_command_sha256": "bdc7d644910e2403f3e4085c2a77aa87ce1bf238dacd8a6e40b28528386cc10b",
+      "git_repository": {
+        "commit": "e6b2d02cab7a6e0948a607deeb9bcca795cc43f1",
+        "git_tree_listing_sha256": "b3627238fd466b06048ff75574fa24f88b586732fc6cdb5ef1662d761b12c451",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "d785307770bc2e3dc51faa3a3a397a9dec1c84843e8b5d4a2dd73816fa78840b",
+        "relative_repository": ".",
+        "tree": "15aeefb611b26305d624d30a6e7dfa6f43fe270c"
+      },
+      "public_origin": "https://github.com/libsdl-org/SDL.git",
+      "recipe": "scripts.d/50-sdl.sh",
+      "recipe_git_blob": "cbea5114bf46a97a592c465f6fb5cfe99b56ce30",
+      "recipe_revision": "e6b2d02cab7a6e0948a607deeb9bcca795cc43f1"
+    },
+    "50-soxr": {
+      "download_command_sha256": "d24c000584012b62b406f09325af85575932219b972b87ab3e2b1037bdc97c6a",
+      "git_repository": {
+        "commit": "945b592b70470e29f917f4de89b4281fbbd540c0",
+        "git_tree_listing_sha256": "a2173fd644942d61a5a9296ed17da16e659fb1548c3c104d6a4c0ef785865662",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "a02ff75a48c6b1b115c2094e5ce06ff3e308acde92bce3b84186d89d3a1b6024",
+        "relative_repository": ".",
+        "tree": "985943d6bf2fcc6a18375dee7140488e1659eef9"
+      },
+      "public_origin": "https://git.code.sf.net/p/soxr/code",
+      "recipe": "scripts.d/50-soxr.sh",
+      "recipe_git_blob": "651d88fe04b6253c2fc53137b54908e5ea203994",
+      "recipe_revision": "945b592b70470e29f917f4de89b4281fbbd540c0"
+    },
+    "50-twolame": {
+      "download_command_sha256": "7eefae72ba2f48fb1e90f4e492b8f9a3e2d70f3b068c515bbe4aeabdf6752f43",
+      "git_repository": {
+        "commit": "8715b3b365ea2294d0c86b341c6e03960e35ede1",
+        "git_tree_listing_sha256": "20debd69989e5a28c549e61350b2cd2eee9b9345d00112153c73a83ee61604e0",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "516b0afe6c853d166ab914ec0d951ec73d5c2e26d2c755bc3e30482bdfb5ae6d",
+        "relative_repository": ".",
+        "tree": "b65c7aca9d76480e1eb46e0345bbf851381ab2db"
+      },
+      "public_origin": "https://github.com/njh/twolame.git",
+      "recipe": "scripts.d/50-twolame.sh",
+      "recipe_git_blob": "c4ac23867bca1859870ba9bd5d68c3d431049c8b",
+      "recipe_revision": "8715b3b365ea2294d0c86b341c6e03960e35ede1"
+    },
+    "50-vapoursynth": {
+      "download_command_sha256": "f4eee5d1a9eee892e98591d1d5f16b2996098e481920a44246d39a1535e0ef19",
+      "git_repository": {
+        "commit": "e0fadcc1c8977e99b11ce2e478996a867a939874",
+        "git_tree_listing_sha256": "c5ef42a87e3684028098980838b302eb1282bd1b76cd35e4fefc1feadec48d31",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "3028cbc962356ab0068855cf5fdb1f71a9cef23d1168cb89c278c67717f189ee",
+        "relative_repository": ".",
+        "tree": "3a695297737a28c0f7734ed8594924e7e1e93a25"
+      },
+      "public_origin": "https://github.com/vapoursynth/vapoursynth.git",
+      "recipe": "scripts.d/50-vapoursynth.sh",
+      "recipe_git_blob": "82fc69c947cc0133154ae17ff9cd2a0115526130",
+      "recipe_revision": "R82"
+    },
+    "50-vvenc": {
+      "download_command_sha256": "c7d3055c2a9bbee921a4b3679451c618470eac5b36316a87564bb341ddd031c1",
+      "git_repository": {
+        "commit": "529cef5f31baf6cf3cdd602c701e6314548164e7",
+        "git_tree_listing_sha256": "1944bf3b833396227916a0ae1017c322761eabfa22ccf66d5cc9ea4e381c1af0",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "8a815d593c3adf6501e326ce4cf43dca085e30aec89508ca0ed1605d2265fe33",
+        "relative_repository": ".",
+        "tree": "c32e82a7b131b1fe107302d63b10c960a626c1d2"
+      },
+      "public_origin": "https://github.com/fraunhoferhhi/vvenc.git",
+      "recipe": "scripts.d/50-vvenc.sh",
+      "recipe_git_blob": "629ace57b6fe33a48e2ec31788aa403cac85f1a0",
+      "recipe_revision": "529cef5f31baf6cf3cdd602c701e6314548164e7"
+    },
+    "55-spirv-cross": {
+      "download_command_sha256": "5dfdaeaf992183378df96783b2dc660ecb48fd2bb13d62e1acdf16e62457d6a0",
+      "git_repository": {
+        "commit": "41c2648c7d1d45b9c97922af2f6ad75e26802c29",
+        "git_tree_listing_sha256": "db749c5af427e403984721415e3510701e3adf2dd42fe85ff2332f704b2ca020",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "9cb271e66c62041a69274af8eb8945e3bfc899e1d5a364d243bef89b8710c94b",
+        "relative_repository": ".",
+        "tree": "bf523e1228db22dd2c385413d206022032f03c71"
+      },
+      "public_origin": "https://github.com/KhronosGroup/SPIRV-Cross.git",
+      "recipe": "scripts.d/47-vulkan/55-spirv-cross.sh",
+      "recipe_git_blob": "19751c8352fa2666c8c3ff6cf67d211489f38b3f",
+      "recipe_revision": "41c2648c7d1d45b9c97922af2f6ad75e26802c29"
+    },
+    "60-spirv-headers": {
+      "download_command_sha256": "bf2c9210ffa311d6aa9c9644332017fe63c9eb566137664e4cad24dc7511edd8",
+      "git_repository": {
+        "commit": "ce4f29cd5a7b810166292fcf2bb0f7fb9918c60e",
+        "git_tree_listing_sha256": "762b6f5ccb4068fe6af194cd20302481d5dc5b87faa0be6b46df5f7d5fabe23b",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "5caf9df6b00d851e8095bb245a8a0e61d0940b71817ea426e62cf54f9a187354",
+        "relative_repository": ".",
+        "tree": "afb0297ca7ac942422feea2930c6787b7e112ffe"
+      },
+      "public_origin": "https://github.com/KhronosGroup/SPIRV-Headers.git",
+      "recipe": "scripts.d/47-vulkan/60-spirv-headers.sh",
+      "recipe_git_blob": "71ea1aa9c9bc16296a31eac86d228646eb9be04b",
+      "recipe_revision": "ce4f29cd5a7b810166292fcf2bb0f7fb9918c60e"
+    },
+    "96-lv2": {
+      "download_command_sha256": "1833e554a5a1760aa41062569225bbb9856f09f3c23d37301074d82a17b0624e",
+      "git_repository": {
+        "commit": "3c57dae600a5ad8d05acd53ee3490f7d91cb7be6",
+        "git_tree_listing_sha256": "2a5852e5104d29ca641a2c88b9ef4a7faad625c25f9584cfdc1384d8aba8ef7c",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "f76883658ad0e57403480bf7f88fd085aa02830d72f2a6339b50db8ae5f39b15",
+        "relative_repository": ".",
+        "tree": "86484ed3f21139bac6991397d0c1746caaa3b9d1"
+      },
+      "public_origin": "https://github.com/lv2/lv2.git",
+      "recipe": "scripts.d/50-lilv/96-lv2.sh",
+      "recipe_git_blob": "10d0a2ed5d3f1c90e26395a341187b891007a657",
+      "recipe_revision": "3c57dae600a5ad8d05acd53ee3490f7d91cb7be6"
+    },
+    "96-serd": {
+      "download_command_sha256": "624d350c6909d8a0e1eaae2a6feced935de5e2c5662ebb0730817db83e549974",
+      "git_repository": {
+        "commit": "3c7e7b1c1376083c4236e95f13e4f495dfb2e5cc",
+        "git_tree_listing_sha256": "43d6392bfc1c362af49a721aa2af59f188bf7536ad6ee24ea264811ec1416a66",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "c09c04890de0a2454f5e1695f2900a441feae30e3199dfbc6ee5fc5578ab5951",
+        "relative_repository": ".",
+        "tree": "932976ed5d7469772b190b79381ea9fa4454319e"
+      },
+      "public_origin": "https://github.com/drobilla/serd.git",
+      "recipe": "scripts.d/50-lilv/96-serd.sh",
+      "recipe_git_blob": "d5d3d0ce5c0644a51d8caec167de9eed62aa8e7d",
+      "recipe_revision": "3c7e7b1c1376083c4236e95f13e4f495dfb2e5cc"
+    },
+    "96-zix": {
+      "download_command_sha256": "ba62b6dce125ef2962aa24e78abd88244b51c01f14090de21efa5a397cb1aa77",
+      "git_repository": {
+        "commit": "3a026cd65b26eba0c8c60c7f8fdaa9acd97ba4b6",
+        "git_tree_listing_sha256": "4653b610eaf5438d26a33d129562d3c1282072284fc786320faa677ae28c4265",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "6ae4c8cacbe6679788a8eb8e9a7e1880a2568706afeb46f45d8b744dfc11e2ec",
+        "relative_repository": ".",
+        "tree": "20446bff2a4b23945d2ebfdbccd303003e280e54"
+      },
+      "public_origin": "https://github.com/drobilla/zix.git",
+      "recipe": "scripts.d/50-lilv/96-zix.sh",
+      "recipe_git_blob": "6169a0068dc2071b820eb3ac9442811fb09cc1a6",
+      "recipe_revision": "3a026cd65b26eba0c8c60c7f8fdaa9acd97ba4b6"
+    },
+    "97-sord": {
+      "download_command_sha256": "6ef433b3c59e64a645002e31f929dfec02cbd979f0d70b5373173e1ca217125d",
+      "git_repository": {
+        "commit": "4b5232bb91e7f2f1b84df384494d073fabbcd312",
+        "git_tree_listing_sha256": "5bd0a227c0e3671224781bb30137d670ddc6d45ff44d3f4f31a5a19c4ec850e5",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "f62228d0d77c62d8ef50a309f6ed72f72219267eebd4991701a225d09c0a3c74",
+        "relative_repository": ".",
+        "tree": "1982312618c051d95785ef68299a2fca533ca7c5"
+      },
+      "public_origin": "https://github.com/drobilla/sord.git",
+      "recipe": "scripts.d/50-lilv/97-sord.sh",
+      "recipe_git_blob": "d99939956e8ae6aa999135f46f821f0e4da4fb31",
+      "recipe_revision": "4b5232bb91e7f2f1b84df384494d073fabbcd312"
+    },
+    "98-sratom": {
+      "download_command_sha256": "a7e01a157b247bfecbce4a5c63016fa503ddd5703ffc208af3f81805a7d30535",
+      "git_repository": {
+        "commit": "9e8ee84eed502e6030ce8bb49694fd28542b08fc",
+        "git_tree_listing_sha256": "21bf8b7a3133314d9fc692408bac2b76b28c05e775e0dd9a287e0246d0364d6d",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "91ed12e7b57a9f062bce96fe1423cb2b24865d5a1636af3dc54432cd14241d63",
+        "relative_repository": ".",
+        "tree": "320f9de31741ea0c8ec3c25d363c1f31bfccb3e3"
+      },
+      "public_origin": "https://github.com/lv2/sratom.git",
+      "recipe": "scripts.d/50-lilv/98-sratom.sh",
+      "recipe_git_blob": "99838620475afaaad84c51f9878a6cabbd924ea2",
+      "recipe_revision": "9e8ee84eed502e6030ce8bb49694fd28542b08fc"
+    },
+    "99-lilv": {
+      "download_command_sha256": "0543a3c15e7971c2371260e51aad5ead6ffbc7a539de39540a906ebf944d829d",
+      "git_repository": {
+        "commit": "4b8f30055fa5cb4134a2eb45fc1555bc04289314",
+        "git_tree_listing_sha256": "cb033501fef7dbc9c4332524b2559e539f53b9635659fe301a6531e58ddbe5e4",
+        "gitlink_count": 0,
+        "raw_commit_sha256": "8260a04c60a58ebdee0405e65044f50ac1ec751a441db0bafbd19205d4a0aa3b",
+        "relative_repository": ".",
+        "tree": "b0aabb1691b1ff17f6882b56be62255a7774d408"
+      },
+      "public_origin": "https://github.com/lv2/lilv.git",
+      "recipe": "scripts.d/50-lilv/99-lilv.sh",
+      "recipe_git_blob": "cbff7ee8620653334687df6ed17cc38bf4e72656",
+      "recipe_revision": "4b8f30055fa5cb4134a2eb45fc1555bc04289314"
+    }
+  },
+  "public_origin_scope_reviewed": false,
+  "schema": "windows-public-ordinary-git-origin-pins-v1",
+  "unresolved_stages": {
+    "10-glib": {
+      "observed_git_repositories": 2,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-librsvg/10-glib.sh"
+    },
+    "10-mingw": {
+      "observed_git_repositories": 1,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/10-mingw.sh"
+    },
+    "20-libiconv": {
+      "observed_git_repositories": 1,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/20-libiconv.sh"
+    },
+    "25-freetype": {
+      "observed_git_repositories": 2,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/45-fonts/25-freetype.sh"
+    },
+    "25-openssl": {
+      "observed_git_repositories": 17,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/25-openssl.sh"
+    },
+    "40-libpsl": {
+      "observed_git_repositories": 2,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-libcurl/40-libpsl.sh"
+    },
+    "40-mbedtls": {
+      "observed_git_repositories": 5,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-librist/40-mbedtls.sh"
+    },
+    "40-nghttp2": {
+      "observed_git_repositories": 1,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-libcurl/40-nghttp2.sh"
+    },
+    "40-nghttp3": {
+      "observed_git_repositories": 3,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-libcurl/40-nghttp3.sh"
+    },
+    "40-ngtcp2": {
+      "observed_git_repositories": 1,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-libcurl/40-ngtcp2.sh"
+    },
+    "45-opencl": {
+      "observed_git_repositories": 2,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/45-opencl.sh"
+    },
+    "45-pcre2": {
+      "observed_git_repositories": 1,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/45-pcre2.sh"
+    },
+    "45-vmaf": {
+      "observed_git_repositories": 1,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/45-vmaf.sh"
+    },
+    "45-vulkan-loader": {
+      "observed_git_repositories": 2,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/47-vulkan/45-vulkan-loader.sh"
+    },
+    "50-amf": {
+      "observed_git_repositories": 0,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-amf.sh"
+    },
+    "50-ffnvcodec": {
+      "observed_git_repositories": 3,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-ffnvcodec.sh"
+    },
+    "50-freetype": {
+      "observed_git_repositories": 2,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/45-fonts/50-freetype.sh"
+    },
+    "50-kvazaar": {
+      "observed_git_repositories": 2,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-kvazaar.sh"
+    },
+    "50-libbluray": {
+      "observed_git_repositories": 1,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-libbluray.sh"
+    },
+    "50-libjxl": {
+      "observed_git_repositories": 2,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-libjxl/50-libjxl.sh"
+    },
+    "50-libmp3lame": {
+      "observed_git_repositories": 0,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-libmp3lame.sh"
+    },
+    "50-libopus": {
+      "observed_git_repositories": 1,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-libopus.sh"
+    },
+    "50-libplacebo": {
+      "observed_git_repositories": 7,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-libplacebo.sh"
+    },
+    "50-openapv": {
+      "observed_git_repositories": 1,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-openapv.sh"
+    },
+    "50-rav1e": {
+      "observed_git_repositories": 1,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-rav1e.sh"
+    },
+    "50-shaderc": {
+      "observed_git_repositories": 8,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/47-vulkan/50-shaderc.sh"
+    },
+    "50-snappy": {
+      "observed_git_repositories": 1,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-snappy.sh"
+    },
+    "50-srt": {
+      "observed_git_repositories": 1,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-srt.sh"
+    },
+    "50-svtav1": {
+      "observed_git_repositories": 1,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-svtav1.sh"
+    },
+    "50-uavs3d": {
+      "observed_git_repositories": 1,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-uavs3d.sh"
+    },
+    "50-zimg": {
+      "observed_git_repositories": 4,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-zimg.sh"
+    },
+    "99-librsvg": {
+      "observed_git_repositories": 1,
+      "reason": "requires_explicit_public_source_policy",
+      "recipe": "scripts.d/50-librsvg/99-librsvg.sh"
+    }
+  },
+  "upstream_recipe_commit": "a205323295fe2ab7b3b7c459c73cd5b025fdce48"
+}

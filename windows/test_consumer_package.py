@@ -1,16 +1,19 @@
 import hashlib
 import io
 import lzma
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 import consumer_package as c
 import whole_candidate_handoff as h
 import fresh_whole_prefix as whole
 import staged_source_manifest as manifest
+import source_archive_member_manifest as archive
+import public_source_policy as policy
 
 
 class PackageFixtures(unittest.TestCase):
@@ -23,22 +26,38 @@ class PackageFixtures(unittest.TestCase):
     def tar(self,name, *, bad_link=False):
         path=self.root/name
         with tarfile.open(path,"w:xz",format=tarfile.GNU_FORMAT) as z:
-            for n,b in (("src/main.c",b"int main(void){}"),("src/.git/config",b"private"),(".git/HEAD",b"ref"),("src/.gitmodules",b"pinned submodule")):
+            for n,b in (("src/main.c",b"int main(void){}"),("src/.git/config",b"private"),(".git/HEAD",b"ref"),("src/.gitmodules",b"pinned submodule"),("src/.env",b"private untracked"),("src/nested.data",b"PK\x03\x04nested archive")):
                 info=tarfile.TarInfo(n);info.mode=0o644;info.size=len(b);z.addfile(info,io.BytesIO(b))
             info=tarfile.TarInfo("src/link");info.type=tarfile.SYMTYPE;info.linkname="../.git/HEAD" if bad_link else "main.c";info.mode=0o777;z.addfile(info)
         return path
 
+    def witness(self,path):
+        rows=archive.checked_manifest(path,h.file_identity(path)["sha256"])["members"]
+        return {"schema":policy.SCHEMA,"status":"PINNED_PUBLIC_GIT_TRACKED_SELECTION","source_rights_reviewed":False,
+                "complete_corresponding_source_verified":False,"tracked_selection_complete":False,"stage":"fixture","download_command_sha256":"a"*64,
+                "selected":[r for r in rows if r["path"] in ("src/main.c","src/.gitmodules","src/link")]}
+
     def test_source_filter_preserves_nonadmin_and_rejects_escape(self):
         source=self.tar("source.tar.xz");dest=self.root/"clean.tar.xz"
-        result=c.source_without_git(source,h.file_identity(source),dest)
+        result=c.source_without_git(source,h.file_identity(source),dest,self.witness(source))
         self.assertEqual(result["excluded_git_admin_members"],2);self.assertEqual(result["members"],3)
+        self.assertEqual(result["excluded_other_members"],2)
+        self.assertEqual(result["unknown_payload_member_count"],2)
         with tarfile.open(dest,"r:xz") as z:
             self.assertEqual(set(z.getnames()),{"src/main.c","src/.gitmodules","src/link"})
             self.assertEqual(z.extractfile("src/main.c").read(),b"int main(void){}")
             self.assertEqual(z.getmember("src/link").linkname,"main.c")
         bad=self.tar("bad.tar.xz",bad_link=True)
         with self.assertRaisesRegex(ValueError,"Git-admin source link"):
-            c.source_without_git(bad,h.file_identity(bad),self.root/"bad-clean.tar.xz")
+            c.source_without_git(bad,h.file_identity(bad),self.root/"bad-clean.tar.xz",self.witness(bad))
+
+    def test_chained_source_symlink_cannot_escape(self):
+        rows={"dir":{"path":"dir","type":"directory","link_target":None},
+              "dir/ln":{"path":"dir/ln","type":"symlink","link_target":".."},
+              "dir/link":{"path":"dir/link","type":"symlink","link_target":"ln/../outside"}}
+        c.safe_source_link(rows["dir/ln"],rows)
+        with self.assertRaisesRegex(ValueError,"escaping"):
+            c.safe_source_link(rows["dir/link"],rows)
 
     def test_runtime_zip_consumer_contract_excludes_raw_link_receipt(self):
         root=self.root/"runtime";root.mkdir();run={"recipe_revision":"a"*40,"run_id":42,"run_attempt":1,"candidate_version":"0.6.0","fresh_local_image_id":"sha256:"+"b"*64}
@@ -80,7 +99,8 @@ class PackageFixtures(unittest.TestCase):
         result=c.direct_source_tar(root,rows,name,dest,run)
         self.assertEqual(result,h.file_identity(dest))
         with tarfile.open(dest,"r:xz") as z:
-            for role in manifest.ROLES:self.assertEqual(z.extractfile(role+"/file").read(),role.encode())
+            self.assertEqual(z.extractfile("sources/file").read(),b"sources")
+            self.assertNotIn("recipes/file",z.getnames());self.assertNotIn("tools/file",z.getnames())
 
     def test_full_local_package_stage_binds_same_run_and_produces_consumer_assets(self):
         env={"GITHUB_ACTIONS":"true","GITHUB_REPOSITORY":whole.REPO,"GITHUB_WORKFLOW_REF":whole.WORKFLOW,
@@ -92,26 +112,38 @@ class PackageFixtures(unittest.TestCase):
             raw=config if name=="build/config.h" else (run["recipe_revision"]+"\n").encode() if name=="build/recipe.txt" else name.encode()
             runtime_rows["out/"+name]=h.file_identity(self.put("handoff/runtime/out/"+name,raw))
         runtime={"members":runtime_rows,"runtime_binary_sha256":runtime_rows["out/runtime/libmpv-2.dll"]["sha256"]}
-        path=self.tar("graph-source.tar.xz");graph_name="source-cache/fixture.tar.xz"
+        path=self.tar("graph-source.tar.xz");graph_name="source-cache/fixture_"+"a"*64+".tar.xz"
         graph_rows={graph_name:h.file_identity(self.put("handoff/graph/"+graph_name,path.read_bytes())),
+                    "source-policy/"+PurePosixPath(graph_name).name+".json":h.file_identity(self.put("handoff/graph/source-policy/"+PurePosixPath(graph_name).name+".json",whole.canonical(self.witness(path)))),
                     "recipe/build.sh":h.file_identity(self.put("handoff/graph/recipe/build.sh",b"public build recipe"))}
         graph={"members":graph_rows,"selected_graph_source_archives":1}
-        direct_rows={};entries=[]
-        for role in manifest.ROLES:
-            entries.append({"role":role,"path":role,"kind":"directory","mode":0o755})
-            raw=role.encode();digest=whole.sha(raw);blob="blobs/"+digest
-            direct_rows[blob]=h.file_identity(self.put("handoff/direct/"+blob,raw))
-            entries.append({"role":role,"path":role+"/file","kind":"file","mode":0o644,"bytes":len(raw),"sha256":digest})
-        doc=manifest.manifest_from_entries(run["recipe_revision"],entries)
-        for role in (*c.profile.PARTITIONS,"producer"):
-            name="manifests/"+role+".json";direct_rows[name]=h.file_identity(self.put("handoff/direct/"+name,manifest.canonical_json(doc)))
+        direct_rows={}
+        fixed=b"fixed public source archive";crate=b"fixed public crate";lock=b"fixture Cargo.lock"
+        archive_digest=whole.sha(fixed);crate_digest=whole.sha(crate)
+        for partition in (*c.profile.PARTITIONS,"producer"):
+            entries=[]
+            for role in manifest.ROLES:
+                entries.append({"role":role,"path":role,"kind":"directory","mode":0o755})
+                name=role+"/file";raw=role.encode()
+                if role=="sources" and partition==c.profile.ARCHIVE_PARTITION:name="sources/fixture.tar.gz";raw=fixed
+                elif role=="sources" and partition==c.profile.VENDOR_PARTITION:name="sources/example-1.0.0.crate";raw=crate
+                elif role=="recipes" and partition==c.profile.VENDOR_PARTITION:name="recipes/Cargo.lock";raw=lock
+                elif role=="sources" and partition=="producer":
+                    entries.append({"role":role,"path":"sources/producer","kind":"directory","mode":0o755})
+                    name="sources/producer/build.sh"
+                digest=whole.sha(raw);blob="blobs/"+digest
+                direct_rows[blob]=h.file_identity(self.put("handoff/direct/"+blob,raw))
+                entries.append({"role":role,"path":name,"kind":"file","mode":0o644,"bytes":len(raw),"sha256":digest})
+            doc=manifest.manifest_from_entries(run["recipe_revision"],entries)
+            name="manifests/"+partition+".json";direct_rows[name]=h.file_identity(self.put("handoff/direct/"+name,manifest.canonical_json(doc)))
         direct={"members":direct_rows}
         result={**run,**h.NEGATIVE,"runtime_build_network_none":True}
         for part,name,key,doc in (("runtime",h.RUNTIME_RECEIPT,"runtime_stage_sha256",runtime),("graph",h.FINAL_RECEIPT,"graph_stage_sha256",graph),("direct",h.DIRECT_INPUT_RECEIPT,"direct_input_stage_sha256",direct)):
             result[key]=h.file_identity(self.put("handoff/"+part+"/"+name,whole.canonical(doc)))["sha256"]
         self.put("handoff/local-handoff.json",whole.canonical(result))
         output=self.root/"package-output"
-        package=c.stage_consumer_candidate(root,result,output,self.root/"scratch-source",env)
+        with patch.object(c.profile,"WRAP_ASSETS",()),patch.object(c.profile,"CPP_ARCHIVE",("fixture.tar.gz","https://public.example/source",1024,archive_digest)),patch.object(c.profile,"material_plan",return_value={"partitions":[{"name":c.profile.VENDOR_PARTITION,"crates":[{"name":"example","version":"1.0.0","sha256":crate_digest}]}]}):
+            package=c.stage_consumer_candidate(root,result,output,self.root/"scratch-source",env)
         self.assertFalse(package["release_authorized"]);self.assertFalse(package["bytes_uploaded"])
         self.assertEqual(c.verify_package_set(output,env),package)
         extra=output/"raw-map.txt";extra.write_text("unexpected")

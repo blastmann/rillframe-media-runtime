@@ -544,7 +544,7 @@ def bind_direct_input(root, direct_receipt, runtime, run, expected):
 
 def graph_stage(root, up, sources, recipes, base_path, work, original,
                 generated_sha, acquisition_sha, prefix_shas, env, image, expected, runtime_roots,
-                upstream_recipe_archive, upstream_tree, producer_recipe_archive, producer_tree, *, direct_runtime_receipt=None, stage_observation=None):
+                upstream_recipe_archive, upstream_tree, producer_recipe_archive, producer_tree, *, direct_runtime_receipt=None, stage_observation=None, public_source_witnesses=None):
     """Run on the host before source-cache scratch disappears; verify both parts."""
     run = same_run(env, image)
     runtime_root = root / "runtime"
@@ -591,6 +591,12 @@ def graph_stage(root, up, sources, recipes, base_path, work, original,
         actual = json.loads(raw, object_pairs_hook=whole.unique_json_object)
         need(whole.canonical(actual) == whole.canonical(expected), "graph source receipt differs")
         stage.add("source-cache/" + receipt, path, whole.sha(raw))
+    if public_source_witnesses is not None:
+        need(type(public_source_witnesses) is dict and set(public_source_witnesses)=={row["cache_archive"] for row in sources},"public source witness coverage")
+        for source,record in sorted(public_source_witnesses.items()):
+            expected_name="rillframe-public-source-"+source.removesuffix(".tar.xz")+".json"
+            need(set(record)=={"path","sha256","bytes"} and record["path"]==expected_name,"public source witness name")
+            stage.add("source-policy/"+source+".json",up/".cache/downloads"/expected_name,record["sha256"],record["bytes"])
     for name, row in sorted(recipes.items()):
         need(whole.STAGE.fullmatch(name) is not None, "unknown effective stage recipe")
         stage.add("recipe/" + name, up.joinpath(*relative(name).parts), row.get("effective_sha256", row["sha256"]))

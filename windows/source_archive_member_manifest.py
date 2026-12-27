@@ -197,9 +197,11 @@ def long_text(raw):
     return valid_text(raw[:-1].decode("utf-8",errors="strict"))
 
 
-def checked_manifest(path, expected_sha256, *, filtered_tar=None):
+def checked_manifest(path, expected_sha256, *, filtered_tar=None, allowed_paths=None, validate_content=None):
     # Optional caller-owned TAR stream receives exactly non-.git members;
     # it is not a publication nor a proof of corresponding-source completeness.
+    need(allowed_paths is None or (filtered_tar is not None and type(allowed_paths) is set),"archive selection requires output stream")
+    need(validate_content is None or (filtered_tar is not None and callable(validate_content)),"archive content validation requires output stream")
     need(type(expected_sha256) is str and whole.SHA.fullmatch(expected_sha256), "expected independent archive SHA-256")
     expected = handoff.file_identity(path)
     need(expected["sha256"] == expected_sha256 and expected["bytes"] > 0, "source archive digest mismatch")
@@ -265,7 +267,7 @@ def checked_manifest(path, expected_sha256, *, filtered_tar=None):
             need(name not in rows and len(rows) < MAX_ENTRIES, "duplicate TAR path or member count bound")
             target = local.get("linkpath",link_override if link_override is not None else raw_target)
             digest = None
-            emit=filtered_tar is not None and ".git" not in name.split("/")
+            emit=filtered_tar is not None and ".git" not in name.split("/") and (allowed_paths is None or name in allowed_paths)
             if emit:
                 member=tarfile.TarInfo(name)
                 member.type={"file":tarfile.REGTYPE,"directory":tarfile.DIRTYPE,
@@ -276,8 +278,11 @@ def checked_manifest(path, expected_sha256, *, filtered_tar=None):
                 need(not target, "unexpected regular TAR member link")
                 content_hash = hashlib.sha256()
                 remaining = size
+                first=True
                 while remaining:
                     content = stream.exact(min(CHUNK,remaining))
+                    if first and emit and validate_content is not None:validate_content(name,content[:512])
+                    first=False
                     content_hash.update(content);remaining -= len(content)
                     if emit:filtered_tar.write(content)
                 digest = content_hash.hexdigest()
