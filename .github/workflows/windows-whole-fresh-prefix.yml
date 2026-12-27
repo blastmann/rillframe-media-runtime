@@ -19,7 +19,7 @@ on:
         type: boolean
         default: false
       upload_reviewed_candidate_package:
-        description: After independent distribution-scope review, retain only the staged candidate ZIPs and source companion (not a release)
+        description: Disabled pending full public source-policy review; must remain false
         type: boolean
         default: false
       candidate_version:
@@ -53,6 +53,10 @@ jobs:
           python3 -B windows/test_whole_export_monitor.py
           python3 -B windows/test_source_archive_member_manifest.py
           python3 -B windows/test_consumer_package.py
+          python3 -B windows/test_public_source_policy.py
+      - name: Block package egress until full public source policy is reviewed
+        if: inputs.upload_reviewed_candidate_package == true
+        run: exit 1
       - name: Require compatible whole observation mode
         if: (inputs.enable_stage_ownership_observation == true && inputs.enable_direct_offline_local_review == false) || (inputs.stage_consumer_package == true && (inputs.enable_stage_ownership_observation == false || inputs.enable_direct_offline_local_review == false)) || (inputs.upload_reviewed_candidate_package == true && inputs.stage_consumer_package == false)
         run: exit 1
@@ -84,34 +88,6 @@ jobs:
           RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
           RILLFRAME_FRESH_WHOLE_PREFIX: "true"
         run: python3 -B windows/fresh_whole_prefix.py run-direct-offline-observed-package
-      - name: Reverify exact conventional candidate assets before opt-in retention
-        if: inputs.upload_reviewed_candidate_package == true && inputs.stage_consumer_package == true
-        env:
-          RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
-          RILLFRAME_FRESH_WHOLE_PREFIX: "true"
-        run: python3 -B windows/consumer_package.py verify-upload-set
-      - name: Retain only reviewed consumer runtime candidate ZIP
-        if: inputs.upload_reviewed_candidate_package == true && inputs.stage_consumer_package == true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: windows-consumer-runtime-candidate-${{ inputs.candidate_version }}-${{ github.sha }}
-          path: ${{ runner.temp }}/rillframe-windows-consumer-${{ inputs.candidate_version }}-${{ github.sha }}/rillframe-media-windows-x64-${{ inputs.candidate_version }}.zip
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-          overwrite: false
-      - name: Retain only reviewed candidate source parts and package receipt
-        if: inputs.upload_reviewed_candidate_package == true && inputs.stage_consumer_package == true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: windows-consumer-source-candidate-${{ inputs.candidate_version }}-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/rillframe-windows-consumer-${{ inputs.candidate_version }}-${{ github.sha }}/rillframe-media-windows-x64-${{ inputs.candidate_version }}-source-*.zip
-            ${{ runner.temp }}/rillframe-windows-consumer-${{ inputs.candidate_version }}-${{ github.sha }}/package-set.json
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-          overwrite: false
       - name: Upload only bounded candidate quarantine metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

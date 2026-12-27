@@ -158,70 +158,76 @@ same-run raw material handoff; historical 0.5.8/0.5.9 raw bytes were discarded
 and cannot be retrospectively recovered or marked verified by this tool.
 
 
-## Conventional package staging (local-only)
+## Conventional package staging (local-only, public egress blocked)
 
 `stage_consumer_package=true` is an opt-in extension of the existing offline
-observed whole-graph build. It is not a second build and does not upload bytes.
-The old modes and metadata artifact stay unchanged. Once original local
-handoff verification passes, create a fixed runner-owned candidate directory
-with an ordinary versioned runtime ZIP and numbered versioned source ZIPs
-(each below 1,900 MiB). The default-false separate input
-`upload_reviewed_candidate_package=true` is available only with the staging
-mode, and must not be selected until the exact candidate distribution scope
-has been independently approved (including nested public archive contents).
-It reverifies fixed asset membership and digests immediately before narrowly
-retaining the runtime and source artifacts; no raw scratch or release. Do
-**not** dispatch another expensive graph solely to discard these packages.
+observed whole-graph build. It is not a second build. The old modes and
+metadata artifact stay unchanged. Once original local handoff verification
+passes, stage a fixed runner-owned versioned runtime ZIP and numbered source
+ZIPs (each below 1,900 MiB). The public upload flag is hard-disabled before any
+expensive build and no package upload steps exist. Do not dispatch another
+expensive graph solely to discard these incomplete packages.
 
-The consumer ZIP contains the existing app's exact required runtime, direct
-source snapshots, `build/recipe.txt`, `build/config.h`, `build/intro-dependencies.json`,
-observed direct license files (including LGPL 2.1/3 and GPL 3 text), a bounded
-candidate identity and exact root `SHA256SUMS`. It excludes link maps,
-response files, raw locator paths, prefix dumps and scratch. Config requires
-`GPL=0`, `NONFREE=0`, `VERSION3=1`, `LCMS2=1`, `VULKAN=1` from the same build.
-The existing Little-CMS core-only guards remain mandatory. Every ZIP member is
-actually read back and compared with its source digest/size.
+The runtime ZIP retains the existing app's exact required runtime files,
+mpv/FFmpeg source snapshots, `build/recipe.txt`, `build/config.h`,
+`build/intro-dependencies.json`, observed direct license files (including LGPL
+2.1/3 and GPL 3 text), a bounded identity and root `SHA256SUMS`. It excludes
+raw maps/response files/prefix/scratch. Actual config requires `GPL=0`,
+`NONFREE=0`, `VERSION3=1`, `LCMS2=1`, `VULKAN=1`; each ZIP member is read back.
+The raw pinned mpv/FFmpeg Git snapshots still need independent nested archive
+and license review before permitting public delivery.
 
-The separate source ZIP parts carry ordinary filtered source-cache TAR/XZ
-archives, exact public original/effective recipes and acquisition receipts,
-ordinary TAR/XZ direct source+vendor trees reconstructed from exact retained
-manifest-addressed blobs, original direct manifests and offline adapter,
-producer source snapshots and relevant configuration/patch/notice material.
-The strict archive parser removes only exact `.git` administrative members and
-proves the emitted non-admin member observation matches the retained original;
-unsafe modes/escaping links or unsupported archive formats fail closed. No
-files are extracted during staging. An emitted source index records original
-and transformed archive identities; every ZIP part has exact checksums.
+### Initial verified source-selection cohort
 
-This remains a **candidate source assembly**, not complete corresponding-source,
-notice, rights or relink proof. The package excludes raw unreviewed build/link
-scratch, and cannot assert historical source equivalence, nested source archive
-rights, required generated inputs, base toolchain completeness or successful
-rebuild/relink. The intended package permits replacement of the independently
-built `libmpv-2.dll`; verify a source rebuild/replacement plus actual playback
-and HDR/ICC on the existing app before adoption. Uploading the candidate ZIPs is itself public distribution; this code does
-not authorize it. Independent review must approve exact material selection and
-applicable obligations before opting in. A local `bytes_uploaded=false` is the
-pre-egress staging receipt state; verify actual Actions artifact metadata and
-original downloads to determine retention. No release, consumer lock or
-promotion authorization is provided. In particular,
-no one should misinterpret a locally present candidate runtime ZIP as a
-published, formally cleared dependency.
+`public-source-origin-pins.json` records 58 ordinary single-root Git stages
+with no custom acquisition or Gitlinks and 32 explicit exceptions, derived
+from exact historical 0.5.9 run `52050678436` artifact `17955107757` digest
+`4bd4776fbb5cf2e3d8379742d70907b9a5433fed0f4342acb525eb1276d857ba`
+and original upstream recipe commit `a205323295fe2ab7b3b7c459c73cd5b025fdce48`.
+The package mode binds actual checkout policy bytes and exact selected recipe/
+download hashes; after acquisition, witness exact public Git commit/tree and
+Git blob bytes, file modes and symlinks before the cache archive is created.
+Only selected tracked paths plus parent directories enter the new TAR, and
+its actual resulting member identities must match the same-run witness. No
+untracked file is selected even if it is not named `.git`; secret-looking
+names and unknown nested archive signatures/filenames are withheld. Link
+chains must resolve within the selected archive (including `..` *after*
+symlink expansion); escapes, cycles and unresolved targets fail closed.
 
-For the one later independently approved first-attempt run on current main,
-select `enable_whole_fresh_prefix`, `enable_direct_offline_local_review`,
-`enable_stage_ownership_observation`, `stage_consumer_package`, and (only after
-independent candidate-distribution approval) `upload_reviewed_candidate_package`.
-Choose a new version. Expected artifacts:
+Two explicit vendor exceptions (rav1e and librsvg) additionally bind the
+already verified historical effective Cargo.lock and registry/file manifest
+inventory. Selected vendor contents must originate in that lock/checksum
+set; `.cargo/config.toml` is the exact validated offline vendor configuration.
+Unknown nested material or secret-looking names remain excluded. This is
+source identity, not a review of every crate's license or test-data rights.
 
-- `windows-consumer-runtime-candidate-<version>-<sha>`: only the actual inner
-  versioned runtime ZIP (the Actions download has an outer ZIP wrapper).
-- `windows-consumer-source-candidate-<version>-<sha>`: only numbered versioned
-  source ZIPs and their `package-set.json` binding original inner digests.
-- Existing `windows-whole-fresh-prefix-review-<version>-<sha>` metadata.
+Remaining 30 stage strategies are unresolved, not blindly copied. The
+highest priority known fixed identities are AMF `57ee0cfb...` tree
+`4161712c...` (source acquisition deletes `.git`/Thirdparty), gnulib
+`8682727b...` tree `a1939b31...` (deleted Git admin after clone), LAME SVN
+revision 7175 + autoreconf, GLib proxy-libintl wrap with SHA
+`f7a1cbd7...`, and Opus's fixed `opus_data-a5177ec6...tar.gz` model archive.
+Their exact URLs, full digests, and remaining proof conditions are recorded in
+the pin file; those exceptions still require explicit pre-deletion/source
+archive/BASE/generated-input policies. Others contain Gitlinks, recursive or
+extra Git repositories or custom acquisition and must receive corresponding
+exact origin+tracked/source-member coverage. No change to codec or HDR feature
+set has been made to remove unsupported source-policy work.
 
-These are candidate artifacts, not GitHub Releases. The existing Windows
-promotion gate remains blocked; a reviewed release must pin exact original
-artifact identities and the inner runtime ZIP SHA/checksums before a versioned
-release/consumer lock can be updated. Actual playback/source replacement and
-Store delivery remain separate gates.
+The source ZIP parts now carry selected graph archives, narrowly selected
+public recipe scripts/acquisition receipts, direct source TARs reconstructed
+from explicit verified public source blob roles, exact known direct crate/
+wrap archive checksums, selected producer recipes, direct notice/configuration
+and patch materials. Broad direct recipes/tools/admin, original recipe TAR dumps,
+raw maps/link/prefix/scratch and unknown nested archives are not copied to the
+source ZIP indiscriminately. The source index records excluded or unresolved
+graph material. Raw pinned nested archives that are explicitly selected (such
+as direct vendor and wrap inputs) require independent content/terms review.
+
+`public_source_policy_complete=false` is mandatory in these local package
+receipts. The local verifier is diagnostics only. Source correspondence,
+complete notices, generated inputs/base toolchain source, relink/replacement,
+rights and consumer-lock authorization remain false. Only after the remaining
+actual source policy and rights review passes may a future reviewed workflow
+change re-enable exact versioned public candidate ZIP upload. Release promotion,
+actual playback and Store delivery remain separate gates.

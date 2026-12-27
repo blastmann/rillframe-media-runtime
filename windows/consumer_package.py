@@ -9,7 +9,6 @@ import json
 import lzma
 import os
 from pathlib import PurePosixPath
-import posixpath
 import re
 import tarfile
 import sys
@@ -20,6 +19,7 @@ import whole_candidate_handoff as h
 import source_archive_member_manifest as archive
 import staged_source_manifest as direct_manifest
 import direct_media_profile as profile
+import public_source_policy as public_policy
 
 MANDATORY={"runtime/libmpv-2.dll","runtime/LICENSE.LGPL","runtime/build-details.md",
            "sources/mpv.tar.gz","sources/ffmpeg.tar.gz","build/recipe.txt",
@@ -104,32 +104,77 @@ def stage_runtime_zip(root, runtime, run, companion_sha, output):
 def safe_source_link(row, rows):
     target=row["link_target"]
     if target is None:return
-    h.need(not target.startswith("/") and "\\" not in target and not re.match(r"^[A-Za-z]:",target),"external source archive link")
-    # Hardlinks are root-relative; symlinks are relative to their containing directory.
-    base="" if row["type"]=="hardlink" else posixpath.dirname(row["path"])
-    resolved=posixpath.normpath(posixpath.join(base,target))
-    h.need(resolved not in ("..",) and not resolved.startswith("../") and ".git" not in resolved.split("/"),"escaping or Git-admin source link")
+    def target_parts(text):
+        h.need(text and not text.startswith("/") and "\\" not in text and not re.match(r"^[A-Za-z]:",text),"external source archive link")
+        return text.split("/")
+    implicit_dirs={p.as_posix() for n in rows for p in PurePosixPath(n).parents}|{"."}
     if row["type"]=="hardlink":
-        h.need(resolved in rows and rows[resolved]["type"]=="file","unresolved source archive hardlink")
+        parts=[]
+        raw_parts=[x for x in target_parts(target) if x not in ("", ".")]
+        for i,part in enumerate(raw_parts):
+            if part in ("", "."):continue
+            h.need(part!=".." and part.casefold() not in (".git",".svn",".hg"),"escaping or Git-admin source hardlink")
+            parts.append(part);current="/".join(parts)
+            if current in rows and i<len(raw_parts)-1:
+                h.need(rows[current]["type"]=="directory","hardlink traverses non-directory")
+        path="/".join(parts)
+        h.need(path in rows and rows[path]["type"]=="file","unresolved source archive hardlink")
+        return
+    current=list(PurePosixPath(row["path"]).parent.parts)
+    pending=target_parts(target);seen={row["path"]};steps=0
+    while pending:
+        steps+=1;h.need(steps<=256,"source symlink resolution bound")
+        part=pending.pop(0)
+        if part in ("", "."):continue
+        if part=="..":
+            h.need(bool(current),"escaping or Git-admin source link")
+            current.pop();continue
+        h.need(part.casefold() not in (".git",".svn",".hg"),"escaping or Git-admin source link")
+        current.append(part);name="/".join(current)
+        item=rows.get(name)
+        if item and item["type"]=="symlink":
+            h.need(name not in seen,"cyclic source archive link")
+            seen.add(name);current.pop();pending=target_parts(item["link_target"])+pending
+        elif pending:
+            h.need((item and item["type"]=="directory") or (item is None and name in implicit_dirs),"source link traverses non-directory")
+        else:
+            h.need(item is not None or name in implicit_dirs,"unresolved source archive link")
 
 
-def source_without_git(source,row,dest):
+def source_without_git(source,row,dest,witness):
+    """Emit only exact acquisition-authenticated tracked source members."""
+    h.need(witness.get("schema")==public_policy.SCHEMA and witness.get("status")=="PINNED_PUBLIC_GIT_TRACKED_SELECTION"
+           and witness.get("source_rights_reviewed") is False and witness.get("complete_corresponding_source_verified") is False,
+           "no pinned public Git source selection")
+    expected={r["path"]:r for r in witness["selected"]}
+    h.need(expected and len(expected)==len(witness["selected"]),"empty or duplicate tracked source selection")
+    allowed=set(expected)|{p.as_posix() for name in expected for p in PurePosixPath(name).parents}
+    for name,record in expected.items():
+        h.need(record.get("type") in ("file","symlink"),"tracked source witness kind")
+        public_policy.path_parts(name)
+        h.need(not public_policy.secret_name(name) and not public_policy.archive_name(name,b""),"unreviewed sensitive or nested archive selection")
     h.ordinary(dest.parent,True)
     with lzma.open(dest,"xb",preset=1) as filtered:
-        old=archive.checked_manifest(source,row["sha256"],filtered_tar=filtered)
-    actual=h.file_identity(dest)
-    new=archive.checked_manifest(dest,actual["sha256"])
-    wanted=[r for r in old["members"] if ".git" not in r["path"].split("/")]
+        def check_source_content(name,head):
+            h.need(not public_policy.archive_name(name,head),"unreviewed nested archive payload")
+        old=archive.checked_manifest(source,row["sha256"],filtered_tar=filtered,allowed_paths=allowed,validate_content=check_source_content)
+    observed={r["path"]:r for r in old["members"]}
+    h.need(all(observed.get(name)==value for name,value in expected.items()),"tracked source acquisition bytes/mode differ from cache")
+    actual=h.file_identity(dest);new=archive.checked_manifest(dest,actual["sha256"])
+    wanted=[r for r in old["members"] if r["path"] in allowed]
     h.need(wanted and new["members"]==wanted and new["git_admin_member_count"]==0,"filtered source member equivalence differs")
     names={r["path"]:r for r in wanted}
     for r in wanted:
         h.need(r["mode"]<=0o777,"unsafe special source archive mode")
+        h.need(r["path"] in expected or r["type"]=="directory","unselected source payload")
         safe_source_link(r,names)
-        # No child of a symlink or file may masquerade as an ordinary path.
         for parent in PurePosixPath(r["path"]).parents:
             if parent.as_posix() in names:h.need(names[parent.as_posix()]["type"]=="directory","source member below non-directory")
-    return {"original":old["archive"],"filtered":actual,"non_git_member_manifest_sha256":old["non_git_admin_member_manifest_sha256"],
-            "members":len(wanted),"excluded_git_admin_members":old["git_admin_member_count"]}
+    excluded_paths={r["path"] for r in witness.get("excluded",[])}
+    h.need(not excluded_paths&set(expected),"conflicting source witness disposition")
+    unknown=sum(r["type"]!="directory" and ".git" not in r["path"].split("/") and r["path"] not in expected and r["path"] not in excluded_paths for r in old["members"])
+    return {"original":old["archive"],"filtered":actual,"selected_member_manifest_sha256":new["member_manifest_sha256"],
+            "members":len(wanted),"excluded_git_admin_members":old["git_admin_member_count"],"excluded_other_members":len(old["members"])-len(wanted)-old["git_admin_member_count"],"unknown_payload_member_count":unknown}
 
 
 def direct_source_tar(root, rows, name, dest, run):
@@ -139,17 +184,49 @@ def direct_source_tar(root, rows, name, dest, run):
     doc=direct_manifest.parse_manifest(whole.read(path,direct_manifest.MAX_MANIFEST),identity["sha256"])
     h.need(doc["recipe_revision"]==run["recipe_revision"] and doc["counts"]["symlinks"]==0,"direct archive ownership")
     expected=[];h.ordinary(dest.parent,True)
+    partition=PurePosixPath(name).stem
+    known_archives={}
+    if partition==profile.ARCHIVE_PARTITION:
+        known_archives={"sources/"+n:digest for n,_,_,digest in profile.WRAP_ASSETS}
+        known_archives["sources/"+profile.CPP_ARCHIVE[0]]=profile.CPP_ARCHIVE[3]
+    elif partition==profile.VENDOR_PARTITION:
+        lock=[e for e in doc["entries"] if e["path"]=="recipes/Cargo.lock" and e["kind"]=="file"]
+        h.need(len(lock)==1,"missing exact direct vendor Cargo.lock")
+        lock_raw=whole.read(root/"blobs"/lock[0]["sha256"],128*1024)
+        h.need(whole.sha(lock_raw)==lock[0]["sha256"],"direct vendor lock digest")
+        plan=profile.material_plan(lock_raw)
+        vendor=next(p for p in plan["partitions"] if p["name"]==profile.VENDOR_PARTITION)
+        known_archives={"sources/"+r["name"]+"-"+r["version"]+".crate":r["sha256"] for r in vendor["crates"]}
+    producer_files={"sources/producer/build.sh","sources/producer/windows/ffmpeg-vulkan-portability-subset.patch",
+                    "sources/producer/windows/fresh_whole_prefix.py","sources/producer/windows/direct_media_offline_adapter.py",
+                    "sources/producer/windows/public_source_policy.py","sources/producer/windows/public-source-origin-pins.json",
+                    "sources/producer/windows/consumer_package.py","sources/producer/windows/source_archive_member_manifest.py",
+                    "sources/producer/windows/link_evidence.py","sources/producer/windows/archive_evidence.py",
+                    "sources/producer/windows/candidate_manifest.py","sources/producer/windows/link_material_preservation.py"}
+    selected=[];selected_paths=set()
+    for e in doc["entries"]:
+        if e["kind"]!="file" or not (e["path"].startswith("sources/") or (partition==profile.VENDOR_PARTITION and e["path"]=="recipes/Cargo.lock")):continue
+        if partition=="producer" and e["path"] not in producer_files:continue
+        blob="blobs/"+e["sha256"];expected_row={"sha256":e["sha256"],"bytes":e["bytes"]}
+        h.need(rows[blob]==expected_row and h.file_identity(root/blob)==expected_row,"direct source blob identity")
+        with (root/blob).open("rb") as stream:head=stream.read(512)
+        if public_policy.secret_name(e["path"]):continue
+        if public_policy.archive_name(e["path"],head):
+            if known_archives.get(e["path"])!=e["sha256"]:continue
+        elif e["path"] in known_archives:h.need(known_archives[e["path"]]==e["sha256"],"direct fixed public archive checksum")
+        selected.append(e);selected_paths.add(e["path"])
+    h.need(selected and set(known_archives)<=selected_paths,"missing direct fixed public source subset")
+    directory_paths={p.as_posix() for n in selected_paths for p in PurePosixPath(n).parents}
+    entries=[e for e in doc["entries"] if e["path"] in selected_paths or (e["kind"]=="directory" and e["path"] in directory_paths)]
     with tarfile.open(dest,"x:xz",format=tarfile.PAX_FORMAT,preset=1) as z:
-        for e in doc["entries"]:
+        for e in entries:
             member=tarfile.TarInfo(e["path"]);member.mode=e["mode"]
             if e["kind"]=="directory":
                 member.type=tarfile.DIRTYPE;z.addfile(member)
                 expected.append({"path":e["path"],"type":"directory","mode":e["mode"],"bytes":0,"content_sha256":None,"link_target":None})
             else:
                 h.need(e["kind"]=="file","unsupported direct source kind")
-                blob="blobs/"+e["sha256"];expected_row={"sha256":e["sha256"],"bytes":e["bytes"]}
-                h.need(rows[blob]==expected_row and h.file_identity(root/blob)==expected_row,"direct source blob identity")
-                member.size=e["bytes"]
+                blob="blobs/"+e["sha256"];member.size=e["bytes"]
                 with (root/blob).open("rb") as stream:z.addfile(member,stream)
                 expected.append({"path":e["path"],"type":"file","mode":e["mode"],"bytes":e["bytes"],"content_sha256":e["sha256"],"link_target":None})
     output=h.file_identity(dest)
@@ -161,18 +238,32 @@ def direct_source_tar(root, rows, name, dest, run):
 def stage_source_companion(root, graph, direct, runtime, output, run):
     """Explicit known public-acquisition roles only; never raw map/scratch/prefix."""
     stage=h.Stage(output)
-    selected={}
+    selected={};unresolved=[]
     source_rows=graph["members"]
     for name,row in sorted(source_rows.items()):
         if name.startswith("source-cache/") and name.endswith(".tar.xz"):
+            witness_name="source-policy/"+PurePosixPath(name).name+".json"
+            h.need(witness_name in source_rows,"missing acquisition public source subset witness")
+            witness_path=root/"graph"/witness_name;witness_row=source_rows[witness_name]
+            h.need(h.file_identity(witness_path)==witness_row,"public source witness stage integrity")
+            witness=h.read_json(witness_path)
+            match=whole.CACHE.fullmatch(".cache/downloads/"+PurePosixPath(name).name)
+            h.need(match is not None and witness.get("stage")==match.group(1) and witness.get("download_command_sha256")==match.group(2),"source witness archive identity")
+            if witness.get("status")!="PINNED_PUBLIC_GIT_TRACKED_SELECTION":
+                unresolved.append({"source":name,"reason":"explicit_public_source_policy_missing"});continue
+            if not witness.get("tracked_selection_complete"):
+                unresolved.append({"source":name,"reason":"tracked_nested_or_sensitive_members_unreviewed"})
             dest=stage.root/name;dest.parent.mkdir(parents=True,exist_ok=True)
-            record=source_without_git(root/"graph"/name,row,dest)
+            record=source_without_git(root/"graph"/name,row,dest,witness)
+            record["acquisition_tracked_witness_sha256"]=witness_row["sha256"]
+            if record["unknown_payload_member_count"]:
+                unresolved.append({"source":name,"reason":"untracked_acquisition_payload_unreviewed"})
             stage.rows[name]=record["filtered"];stage.total+=record["filtered"]["bytes"]
             h.need(stage.total<=stage.budget,"source companion byte bound")
             selected[name]=record
-        elif name.startswith("recipe/") or name=="original-graph.Dockerfile" or (name.startswith("source-cache/rillframe-meta-") and name.endswith(".json")):
+        elif (name.startswith("recipe/scripts.d/") and name.endswith(".sh")) or name in {"recipe/Dockerfile","recipe/download.sh","recipe/util/dl_functions.sh","recipe/util/run_stage.sh","recipe/util/vars.sh","recipe/generate.sh","original-graph.Dockerfile"} or (name.startswith("source-cache/rillframe-meta-") and name.endswith(".json")):
             stage.add(name,root/"graph"/name,row["sha256"],row["bytes"])
-    h.need(len(selected)==graph["selected_graph_source_archives"],"source companion graph archive coverage")
+    h.need(len(selected|{x["source"]:None for x in unresolved})==graph["selected_graph_source_archives"],"source companion graph coverage accounting")
     # Materialize direct source roles into conventional TARs rather than
     # publish an opaque content store; include original manifests separately.
     direct_rows=direct["members"]
@@ -186,19 +277,20 @@ def stage_source_companion(root, graph, direct, runtime, output, run):
             item=direct_source_tar(root/"direct",direct_rows,name,output_file,run)
             stage.rows[archive_name]=item;stage.total+=item["bytes"]
             h.need(stage.total<=stage.budget,"source companion direct byte bound")
-        elif name.startswith("adapter/"):
+        elif name in {"adapter/"+x for x in h.OFFLINE_ADAPTER_ROLES}:
             stage.add("direct/"+name,root/"direct"/name,row["sha256"],row["bytes"])
     for name,row in sorted(runtime["members"].items()):
-        if name.startswith(("out/sources/","out/licenses/")) or name in {"out/build/build.sh","out/build/config.h","out/build/mpv-build.patch","out/build/ffmpeg-vulkan-portability-subset.patch","out/build/build-offline.sh","out/build/forward-offline.patch","out/build/subrandr-offline.patch","out/runtime/LICENSE.LGPL"}:
+        if name.startswith("out/licenses/") or name in {"out/build/build.sh","out/build/config.h","out/build/mpv-build.patch","out/build/ffmpeg-vulkan-portability-subset.patch","out/build/build-offline.sh","out/build/forward-offline.patch","out/build/subrandr-offline.patch","out/runtime/LICENSE.LGPL"}:
             stage.add("producer/"+name[4:],root/"runtime"/name,row["sha256"],row["bytes"])
     h.bytes_member(stage,"README.txt",b"""Windows media runtime source companion candidate
 
 Extract all numbered source ZIP parts into one directory (no runtime installation).
 source-companion-index.json binds original acquisition and filtered source identities.
-source-cache/*.tar.xz preserve recorded non-Git-admin members; acquisition metadata
-records pinned Git origins/identities. recipe/ records original/effective build inputs.
-direct/*.tar.xz are ordinary path/mode trees reconstructed from exact retained
-manifest-addressed source blobs; original direct manifests and adapter are included.
+source-cache/*.tar.xz preserve only acquisition-witnessed selected Git/locked-vendor
+source bytes; unknown and nested/sensitive material remains unresolved.
+recipe/ records selected original/effective build inputs.
+direct/*.tar.xz are ordinary selected public-source path/mode trees reconstructed
+from exact retained source blobs; original direct manifests and fixed adapter are included.
 producer/ contains observed source snapshots, direct notices, configuration/patches.
 This is not a complete-source or license/rights/relink approval. Exact Git-admin
 reconstitution, generated inputs, base toolchain source and a successful independent
@@ -206,6 +298,7 @@ source rebuild/relink have not been verified. Do not publish or update client lo
 """)
     receipt=stage.receipt("source-companion-index.json",{"schema":"windows-source-companion-candidate-v1",**run,**h.NEGATIVE,
              "status":"LOCAL_FILTERED_SOURCE_ASSEMBLY_NOT_COMPLETENESS","source_cache_selection":selected,
+             "unresolved_source_policy":unresolved,"public_source_policy_complete":False,
              "base_toolchain_full_source_verified":False,"bytes_uploaded":False})
     return stage,receipt
 
@@ -256,24 +349,24 @@ def stage_consumer_candidate(root,result,output,scratch,env):
     runtime=stage_runtime_zip(root/"runtime",stage_receipts["runtime"],run,source["index_sha256"],
                               output/f"rillframe-media-windows-x64-{run['candidate_version']}.zip")
     manifest={"schema":"windows-consumer-candidate-package-set-v1",**run,**h.NEGATIVE,"status":"LOCAL_CONSUMER_LAYOUT_AND_FILTERED_SOURCE_ONLY",
-              "runtime":runtime,"source":source,"bytes_uploaded":False,"base_toolchain_full_source_verified":False}
+              "runtime":runtime,"source":source,"bytes_uploaded":False,"base_toolchain_full_source_verified":False,"public_source_policy_complete":False}
     whole.write(output/"package-set.json",manifest)
     h.need(whole.read(root/"local-handoff.json")==frozen,"candidate receipt changed during packaging")
     return manifest
 
 
 def verify_package_set(output, env):
-    """Rehash exactly the fixed package assets immediately before approved upload."""
+    """Rehash fixed local candidate assets; not authority to upload them."""
     h.ordinary(output,True)
     raw=whole.read(output/"package-set.json",64*1024)
     doc=json.loads(raw,object_pairs_hook=whole.unique_json_object)
     run=h.same_run(env,doc["fresh_local_image_id"])
-    fields={"schema","status",*run,*h.NEGATIVE,"runtime","source","bytes_uploaded","base_toolchain_full_source_verified"}
+    fields={"schema","status",*run,*h.NEGATIVE,"runtime","source","bytes_uploaded","base_toolchain_full_source_verified","public_source_policy_complete"}
     h.need(set(doc)==fields and raw==whole.canonical(doc) and all(doc.get(k)==v for k,v in run.items())
            and doc.get("schema")=="windows-consumer-candidate-package-set-v1"
            and doc.get("status")=="LOCAL_CONSUMER_LAYOUT_AND_FILTERED_SOURCE_ONLY"
            and all(doc.get(k) is False for k in h.NEGATIVE)
-           and doc.get("bytes_uploaded") is False and doc.get("base_toolchain_full_source_verified") is False,"candidate package-set identity")
+           and doc.get("bytes_uploaded") is False and doc.get("base_toolchain_full_source_verified") is False and doc.get("public_source_policy_complete") is False,"candidate package-set identity")
     prefix=f"rillframe-media-windows-x64-{run['candidate_version']}"
     runtime=doc["runtime"];source=doc["source"]
     h.need(set(source)=={"index_sha256","parts"} and type(source["parts"]) is list and 0<len(source["parts"])<=16
@@ -311,8 +404,8 @@ def verify_package_set(output, env):
 
 
 if __name__=="__main__":
-    if sys.argv[1:]!=["verify-upload-set"]:raise SystemExit("unsupported candidate package operation")
+    if sys.argv[1:]!=["verify-local-package-set"]:raise SystemExit("unsupported candidate package operation")
     _,temp=whole.hosted(os.environ)
     output=temp/f"rillframe-windows-consumer-{os.environ['RILLFRAME_CANDIDATE_VERSION']}-{os.environ['GITHUB_SHA']}"
     verify_package_set(output,os.environ)
-    print("Verified fixed candidate package output assets; not release approval")
+    print("Verified local candidate package assets; public upload is disabled")

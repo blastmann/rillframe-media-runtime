@@ -530,7 +530,7 @@ def prepare_rust_stage(root,name):
             "acquisition_cargo_version":cargo_version,"vendor":vendor,"complete_source_verified":False}
 
 
-def acquisition_script(raw):
+def acquisition_script(raw, *, track_public_sources=False):
     need(git_blob(raw)==PINS["download.sh"],"upstream download recipe bytes")
     s=raw.decode("utf-8")
     s=replace_once(s,'\tSTAGENAME="$(basename "$STAGE" | sed \'s/.sh$//\')"',
@@ -539,10 +539,14 @@ def acquisition_script(raw):
     s=replace_once(s,'"${REGISTRY}/${REPO}/base:latest${DOCKER_TAG_SUFFIX:-}"','-v "${RILLFRAME_OBSERVER}":/rillframe-fresh.py:ro "'+ACQUISITION_BASE+'"')
     for old in (':/stages ',':/scripts.d ',':/dl_functions.sh '):
         s=replace_once(s,old,old[:-1]+':ro ')
+    if track_public_sources:
+        s=replace_once(s,"/rillframe-fresh.py observe-download ","/rillframe-fresh.py observe-public-download ")
+        s=replace_once(s,'-v "${RILLFRAME_OBSERVER}":/rillframe-fresh.py:ro ',
+            '-v "${RILLFRAME_OBSERVER}":/rillframe-fresh.py:ro -v "${RILLFRAME_PUBLIC_SOURCE_OBSERVER}":/public_source_policy.py:ro -v "${RILLFRAME_PUBLIC_SOURCE_PINS}":/public-source-origin-pins.json:ro ')
     return s
 
 
-def source_observation(root,name,dh):
+def source_observation(root,name,dh, *, public_policy=False):
     need(re.fullmatch(r"[A-Za-z0-9_.+-]+",name) and SHA.fullmatch(dh),"source stage identity")
     root=root.resolve(strict=True);repos=[];visited=0
     rust=prepare_rust_stage(root,name)
@@ -569,6 +573,11 @@ def source_observation(root,name,dh):
           {"stage":name,"download_command_sha256":dh,"git_repositories":repos,
            "observed_git_commit_tree_metadata_only":True,"complete_source_verified":False,
            "cargo_vendor":rust,"pinned_submodule":submodule})
+    if public_policy:
+        import public_source_policy as policy
+        pins=policy.public_pins(Path("/public-source-origin-pins.json"))
+        selected=policy.witness(root,name,dh,repos,pins,rust=rust)
+        write(Path("/dldir")/f"rillframe-public-source-{name}_{dh}.json",selected)
 
 
 def validate_submodule_witness(name,metadata):
@@ -705,7 +714,7 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
         recipe_records[LCMS2_RECIPE]["effective_sha256"]=sha(effective)
         (up/"Dockerfile").write_bytes(generated.encode())
         names=top/"selected-stages.txt";names.write_text("".join(n+"\n" for n,_ in caches),encoding="ascii")
-        acquisition=acquisition_script(read(up/"download.sh"));(up/"download.sh").write_bytes(acquisition.encode())
+        acquisition=acquisition_script(read(up/"download.sh"),track_public_sources=stage_consumer);(up/"download.sh").write_bytes(acquisition.encode())
         for base,config in ((ACQUISITION_BASE,ACQUISITION_CONFIG),(BASE,BASE_CONFIG)):
             cmd(["docker","pull","--platform","linux/amd64",base],timeout=1800)
             need(cmd(["docker","image","inspect","--format","{{.Id}}",base],capture=True).decode().strip()==config,"pinned base config ID")
@@ -714,8 +723,20 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
              "--mount",f"type=bind,src={base_evidence},dst=/evidence",BASE,"python3","-B","/observer.py",
              "observe-base-prefix","/opt/ffbuild","/evidence/base-prefix.json"],timeout=180)
         base_raw=read(base_evidence/"base-prefix.json");base_inventory=json.loads(base_raw)
-        cmd(["bash","download.sh"],cwd=up,env={**gen_env,"RILLFRAME_STAGE_NAMES":str(names),"RILLFRAME_OBSERVER":str(here)},timeout=7200)
-        cache_root=up/".cache/downloads";sources=[];total=0
+        acq_env={**gen_env,"RILLFRAME_STAGE_NAMES":str(names),"RILLFRAME_OBSERVER":str(here)}
+        if stage_consumer:
+            for public_file in ("windows/public_source_policy.py","windows/public-source-origin-pins.json"):
+                need(read(work/public_file)==cmd(["git","-C",str(work),"show","HEAD:"+public_file],capture=True),"public source policy checkout drift")
+            import public_source_policy as policy
+            origin_pins=policy.public_pins(work/"windows/public-source-origin-pins.json")
+            need(set(origin_pins["ordinary_git"])|set(origin_pins["unresolved_stages"])=={name for name,_ in caches},"public source stage policy coverage")
+            cache_names=dict(caches)
+            for name,pin in origin_pins["ordinary_git"].items():
+                need(cache_names[name]==pin["download_command_sha256"] and recipe_records[pin["recipe"]]["git_blob"]==pin["recipe_git_blob"],"public ordinary recipe/source pin drift")
+            acq_env.update(RILLFRAME_PUBLIC_SOURCE_OBSERVER=str(work/"windows/public_source_policy.py"),
+                           RILLFRAME_PUBLIC_SOURCE_PINS=str(work/"windows/public-source-origin-pins.json"))
+        cmd(["bash","download.sh"],cwd=up,env=acq_env,timeout=7200)
+        cache_root=up/".cache/downloads";sources=[];total=0;public_witnesses={}
         for name,dh in caches:
             archive=cache_root/f"{name}_{dh}.tar.xz";row=file_identity(archive);total+=row["bytes"]
             need(total<=6*GIB,"source cache aggregate cap")
@@ -729,6 +750,12 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
             else:need(m.get("cargo_vendor") is None,"unrecognized Rust source observation")
             validate_submodule_witness(name,m)
             sources.append({**m,"cache_archive":archive.name,**row})
+            if stage_consumer:
+                witness_path=cache_root/f"rillframe-public-source-{name}_{dh}.json"
+                witness_raw=read(witness_path);witness=json.loads(witness_raw,object_pairs_hook=unique_json_object)
+                need(witness_raw==canonical(witness) and witness.get("stage")==name and witness.get("download_command_sha256")==dh
+                     and witness.get("source_rights_reviewed") is False and witness.get("complete_corresponding_source_verified") is False,"public source witness identity")
+                public_witnesses[archive.name]={"path":witness_path.name,"sha256":sha(witness_raw),"bytes":len(witness_raw)}
         need(shutil.disk_usage(temp).free>=15*GIB,"insufficient scratch after source acquisition")
         observer_context=None;observer_plan=None;observer_collection=None;observer_receipts=None;observer_summary=None
         observer_bundle=None;graph_filename="Dockerfile"
@@ -833,7 +860,8 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
                 {"direct_build":Path("/work/producer/work/mpv/build" if direct_offline_runtime else "/workspace/producer/work/mpv/build"),
                     "opaque_ffbuild_prefix":Path("/opt/ffbuild"),"cross_toolchain":Path("/opt/ct-ng")},
                 original_recipe_archive,tree,producer_recipe_archive,producer_tree,direct_runtime_receipt=direct_runtime_receipt,
-                stage_observation=(observer_bundle,observer_summary) if observe_stages else None)
+                stage_observation=(observer_bundle,observer_summary) if observe_stages else None,
+                public_source_witnesses=public_witnesses if stage_consumer else None)
             # The hook receives the local byte tree before scratch cleanup.
             # Only the fixed reviewed callback can contribute uploaded metadata.
             # This module does not transfer underlying staged bytes.
@@ -912,6 +940,7 @@ if __name__=="__main__":
     elif args==["run-direct-offline-observed-review"]:run_direct_offline_review(observe_stages=True)
     elif args==["run-direct-offline-observed-package"]:run_direct_offline_review(observe_stages=True,stage_consumer=True)
     elif len(args)==4 and args[0]=="observe-download":source_observation(Path(args[1]),args[2],args[3])
+    elif len(args)==4 and args[0]=="observe-public-download":source_observation(Path(args[1]),args[2],args[3],public_policy=True)
     elif len(args)==3 and args[0]=="observe-prefix":prefix_inventory(Path(args[1]),Path(args[2]))
     elif len(args)==3 and args[0]=="observe-base-prefix":prefix_inventory(Path(args[1]),Path(args[2]),True)
     else:raise SystemExit("unsupported fresh whole producer operation")
