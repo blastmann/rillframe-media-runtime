@@ -135,7 +135,8 @@ class IndexTests(unittest.TestCase):
             after=filled if i in (0,1) else empty
             receipts.append({"schema":p.SCHEMA,"descriptor":d,"before":before,"after":after,
                              **p.delta(before,after),**p.NEGATIVE})
-        root=self.root/"handoff";root.mkdir();r=handoff.Stage(root/"runtime")
+        package=self.root/"private-package";package.mkdir()
+        root=package/"local-handoff";root.mkdir();r=handoff.Stage(root/"runtime")
         run={**RUN,"fresh_local_image_id":"sha256:"+"b"*64}
         def add(stage,name,data):
             handoff.bytes_member(stage,name,data)
@@ -155,9 +156,14 @@ class IndexTests(unittest.TestCase):
                   "candidate_archive_intake_sha256":r.rows["review-evidence/archive-member-intake.json"]["sha256"]}
         add(r,"out/build/link-material-preservation.json",whole.canonical(material))
 
+        bound_digests={"producer_output_checksums_sha256":whole.sha(b"fixture checksum list"),
+                       "candidate_manifest_sha256":whole.sha(b"fixture candidate manifest"),
+                       "producer_link_intake_sha256":whole.sha(b"fixture link intake"),
+                       "link_material_receipt_sha256":r.rows["out/build/link-material-preservation.json"]["sha256"]}
         r.receipt(handoff.RUNTIME_RECEIPT,{"schema":handoff.SCHEMA,"part":"runtime",**run,**handoff.NEGATIVE,
+                 **bound_digests,
                  "runtime_binary_sha256":bin_sha,"all_observed_resolved_input_bytes_staged":True,"offline_adapter_sha256":adapter_sha,
-                 "link_material_receipt_sha256":r.rows["out/build/link-material-preservation.json"]["sha256"]})
+                 })
         runtime_sha=handoff.file_identity(r.root/handoff.RUNTIME_RECEIPT)["sha256"]
         direct=handoff.Stage(root/"direct")
         add(direct,"blobs/direct-input",b"actual direct input")
@@ -253,12 +259,82 @@ class IndexTests(unittest.TestCase):
         self.assertNotIn("source-notice-index.json",handoff.members(root))
         with self.assertRaises(FileExistsError):
             handoff.review_direct_stage(root,local,env=env)
+        # Later review must read the original retained index, not regenerate it
+        # in place or trust a matching inventory supplied alongside the bytes.
+        import whole_private_handoff_verify as private
+        raw_index=package/"source-notice-index.json"
+        raw_index_bytes=raw_index.read_bytes()
+        raw_index_state=handoff.state(raw_index)
+        metadata=self.root/"original-ci.json"
+        meta={"schema":"rillframe-windows-whole-fresh-prefix-review-v1",**run,
+            "status":"ACTUAL_WHOLE_PREFIX_AND_RUNTIME_QUARANTINE_METADATA_ONLY",
+            **{k:False for k in private.NEGATIVE_METADATA},
+            "runtime_build_network_none":True,"variant_build_run_network_none":True,
+            "actual_runtime_binary":r.rows["out/runtime/libmpv-2.dll"],**bound_digests,
+            "local_stage_inventory_review":checked,"local_observed_byte_stage":local,
+            "stage_ownership_observation":summary}
+        whole.write(metadata,meta)
+        original_sha=whole.sha(metadata.read_bytes())
+        before={name:handoff.state(package/name) for name in handoff.members(package)}
+        independent=private.verify(package,metadata,original_sha)
+        self.assertEqual(independent["status"],"ORIGINAL_RETAINED_BYTES_AND_LOCATORS_REVERIFIED_ONLY")
+        self.assertTrue(all(independent[k] is False for k in handoff.NEGATIVE))
+        self.assertFalse(independent["transfer_performed"])
+        # The synthetic root-copy graph requires an in-process patched pin.
+        # Independently exercise the real CLI with the unpatched ordinary fixture.
+        if not scope_enabled:
+            import subprocess
+            import sys
+            cli=subprocess.run([sys.executable,"-B",str(Path(private.__file__).resolve()),
+                                "--package",str(package),"--metadata",str(metadata),
+                                "--metadata-sha256",original_sha],capture_output=True)
+            self.assertEqual(cli.returncode,0,cli.stderr.decode(errors="replace"))
+            self.assertEqual(cli.stdout,whole.canonical(independent))
+        self.assertEqual(before,{name:handoff.state(package/name) for name in handoff.members(package)})
+        self.assertEqual(handoff.state(raw_index),raw_index_state)
+        self.assertEqual(raw_index.read_bytes(),raw_index_bytes)
+        with self.assertRaisesRegex(ValueError,"original CI metadata digest mismatch"):
+            private.verify(package,metadata,"0"*64)
+        # Correctly hashed but incomplete/tampered package still fails.
+        raw_index.write_bytes(b"altered retained index")
+        with self.assertRaisesRegex(ValueError,"original CI raw index identity mismatch"):
+            private.verify(package,metadata,original_sha)
+        # Even a self-consistent replacement index and replacement metadata
+        # digest cannot change the independently recomputed locator inventory.
+        wrong_review={**checked,"source_notice_index_review":{
+            **reported,"source_notice_index_bytes":len(b"altered retained index"),
+            "source_notice_index_sha256":whole.sha(b"altered retained index")}}
+        metadata.write_bytes(whole.canonical({**meta,"local_stage_inventory_review":wrong_review}))
+        with self.assertRaisesRegex(ValueError,"source index retained bytes differ"):
+            private.verify(package,metadata,whole.sha(metadata.read_bytes()))
+        self.assertEqual(raw_index.read_bytes(),b"altered retained index")
+        metadata.write_bytes(whole.canonical(meta))
+        raw_index.write_bytes(raw_index_bytes)
+        # A missing original index is not generated during independent review.
+        raw_index.unlink()
+        with self.assertRaisesRegex(ValueError,"private intake package membership"):
+            private.verify(package,metadata,original_sha)
+        self.assertFalse(raw_index.exists())
+        raw_index.write_bytes(raw_index_bytes)
+        surprise=package/"unexpected-file"
+        surprise.write_bytes(b"junk")
+        with self.assertRaisesRegex(ValueError,"private intake package membership"):
+            private.verify(package,metadata,original_sha)
+        surprise.unlink()
+        # Changed metadata cannot be accepted merely because source bytes match.
+        wrong_meta={**meta,"actual_runtime_binary":{"bytes":1,"sha256":"1"*64}}
+        metadata.write_bytes(whole.canonical(wrong_meta))
+        with self.assertRaisesRegex(ValueError,"original CI runtime evidence mismatch"):
+            private.verify(package,metadata,whole.sha(metadata.read_bytes()))
+        metadata.write_bytes(whole.canonical(meta))
         wrong_plan=[{**d,"stage_alias":"other-owner"} if i==0 else d for i,d in enumerate(plan)]
         with self.assertRaisesRegex(ValueError,"canonical original graph plan differs"):
             n.review(root,run,wrong_plan,receipts)
         with self.assertRaisesRegex(ValueError,"canonical original graph plan differs"):
             n.review(root,run,plan[:-1],receipts[:-1])
         (g.root/"source-cache"/sources[0]["cache_archive"]).write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError,"staged member digest mismatch"):
+            private.verify(package,metadata,original_sha)
         with self.assertRaisesRegex(ValueError,"staged member digest mismatch"):
             n.review(root,run,plan,receipts)
 
