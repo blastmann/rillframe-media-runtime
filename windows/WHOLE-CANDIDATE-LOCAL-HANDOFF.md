@@ -237,13 +237,13 @@ not a complete corresponding-source finding.
 Unresolved or escaping tracked symlinks and any dependents are explicitly
 withheld by the acquisition witness; emitted TARs still re-verify actual
 link-chain containment. Unknown nested material and sensitive-looking names
-remain excluded. Overall 87 of 90 strategies now support selected source members (58
+remain excluded. Overall 88 of 90 strategies now support selected source members (58
 ordinary Git, rav1e, 17 recursive including librsvg, two joined AMF/gnulib
-pre-deletion capture strategies, GLib's verified wrap, and eight explicit
-fixed custom Git strategies). Ten recursive strategies still have missing
-Gitlinks; two explicit Gitlink overrides record original parent commits not
-acquired. Three whole strategies remain explicitly unresolved: LAME SVN,
-Opus model/autotools source and shaderc DEPS. Never interpret supported
+pre-deletion capture strategies, GLib's verified wrap, eight explicit
+fixed custom Git strategies, and shaderc DEPS). Ten recursive strategies
+still have missing Gitlinks; two explicit Gitlink overrides record original
+parent commits not acquired. Two whole strategies remain explicitly
+unresolved: LAME SVN and Opus model/autotools source. Never interpret supported
 selection as complete source or public distribution rights.
 
 ### Fixed custom Git root selection
@@ -274,12 +274,26 @@ source tree is selected from exact witnessed Git blobs. No feature or
 build input is altered, and this provenance does not establish distribution
 rights or the original parent's source obligation.
 
+### Fixed shaderc DEPS source selection
+
+The pinned `50-shaderc` recipe runs the public parent checkout's
+`utils/git-sync-deps`. Exact parent commit `3a6c74a0bd91523d55f9b7a134a5e87a353743c1`
+contains DEPS blob `2af69007118207968399b02842038ba5cfeb4904` and driver
+blob `14b069aa446e51fcf9d9b6e6bc96c33b003be8db`. Both are reverified against
+actual acquired tracked Git bytes. The fixed DEPS parser reads only the
+literal assignments, string variables, concatenation and `Var()` references
+needed by this declaration, and never executes Python. Its seven public URL/
+commit pairs (abseil-cpp, effcee, glslang, googletest, re2, SPIRV-Headers,
+SPIRV-Tools) must exactly match the pinned historical acquisition root map.
+The ordinary multi-root witness verifies all eight actual Git repositories
+and archive root; no source fetch, build recipe or feature changes are added.
+
 The AMF `57ee0cfb...` and gnulib `8682727b...` pre-deletion witnesses
 are handled by the separate special-source capture (no modification of
 post-deletion build inputs). Remaining fixed identities include LAME SVN
-revision 7175 + autoreconf, Opus model archive SHA `a5177ec6...`, and
-shaderc public DEPS (seven explicit Git sources). GLib proxy-libintl wrap SHA
-`f7a1cbd7...` is now handled by its separately verified source helper. Their exact URLs, full digests and
+revision 7175 + autoreconf and Opus model archive SHA `a5177ec6...`. GLib
+proxy-libintl wrap SHA `f7a1cbd7...` is now handled by its separately verified
+source helper. Their exact URLs, full digests and
 pending source-policy conditions are recorded in the pin file. No codec or
 HDR feature is removed to avoid source-policy work.
 
