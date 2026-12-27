@@ -200,6 +200,7 @@ def direct_source_tar(root, rows, name, dest, run):
     producer_files={"sources/producer/build.sh","sources/producer/windows/ffmpeg-vulkan-portability-subset.patch",
                     "sources/producer/windows/fresh_whole_prefix.py","sources/producer/windows/direct_media_offline_adapter.py",
                     "sources/producer/windows/public_source_policy.py","sources/producer/windows/public-source-origin-pins.json",
+                    "sources/producer/windows/special_source_policy.py",
                     "sources/producer/windows/consumer_package.py","sources/producer/windows/source_archive_member_manifest.py",
                     "sources/producer/windows/link_evidence.py","sources/producer/windows/archive_evidence.py",
                     "sources/producer/windows/candidate_manifest.py","sources/producer/windows/link_material_preservation.py"}

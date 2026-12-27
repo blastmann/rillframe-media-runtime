@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import public_source_policy as ordinary
 import special_source_policy as special
+import fresh_whole_prefix as whole
 
 
 def git(root,*args):
@@ -48,6 +49,24 @@ class SpecialSourceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 special.instrument_command(stage,digest,original+"\necho injected",pins=pins)
         self.assertEqual(special.instrument_command("ordinary","x","echo x",pins=pins),"echo x")
+
+    def test_observed_package_shell_mount_and_original_hash_order(self):
+        fixture = r"""
+	STAGENAME="$(basename "$STAGE" | sed 's/.sh$//')"
+		DLHASH="\$(sha256sum <<<"\$STG" | cut -d" " -f1)"
+		eval "set -e; \$STG"
+docker run -v "${DL_SCRIPT_DIR}":/stages -v "${PWD}/scripts.d":/scripts.d -v "${PWD}/util/dl_functions.sh":/dl_functions.sh "${REGISTRY}/${REPO}/base:latest${DOCKER_TAG_SUFFIX:-}"
+""".encode()
+        with patch.dict(whole.PINS,{"download.sh":whole.git_blob(fixture)}):
+            ordinary=whole.acquisition_script(fixture)
+            observed=whole.acquisition_script(fixture,track_public_sources=True)
+        self.assertNotIn("/special_source_policy.py",ordinary)
+        self.assertIn(':/special_source_policy.py:ro ',observed)
+        hook='STG="\\$(python3 -B /special_source_policy.py instrument "\\$DLNAME" "\\$DLHASH" "\\$STG")"'
+        self.assertIn(hook,observed)
+        self.assertLess(observed.index("DLHASH="),observed.index(hook))
+        self.assertLess(observed.index(hook),observed.index('eval "set -e; \\$STG"'))
+        self.assertIn("observe-public-download",observed)
 
     def test_amf_preserves_only_verified_retained_bytes(self):
         with tempfile.TemporaryDirectory() as d:
