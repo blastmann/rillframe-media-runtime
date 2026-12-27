@@ -73,12 +73,15 @@ def omit_unused_models(witness, proof):
     """Only call after same-run actual archive/config and prefix verification."""
     need(witness.get("stage")==model.STAGE and witness.get("download_command_sha256")==model.DOWNLOAD_SHA
          and witness.get("model_source_sha256")==model.MODEL_ARCHIVE_SHA
+         and witness.get("model_source_url")=="https://media.xiph.org/opus/models/opus_data-"+model.MODEL_ARCHIVE_SHA+".tar.gz"
          and witness.get("model_source_bytes")==model.MODEL_ARCHIVE_BYTES
          and witness.get("opaque_model_checkpoints_verified") is True
          and witness.get("public_model_checkpoint_terms_reviewed") is False
          and proof.get("schema")=="rillframe-opus-default-off-v1"
          and proof.get("disabled_macros")==list(MACROS)
-         and proof.get("core_decoder_members")==sorted(CORE),
+         and proof.get("core_decoder_members")==sorted(CORE)
+         and proof.get("source_rights_reviewed") is False
+         and proof.get("complete_corresponding_source_verified") is False,
          "Opus model omission requires exact verified default-off profile")
     removed=[row for row in witness["selected"] if row["path"] in model.MODEL_MEMBERS]
     need(len(removed)==len(model.MODEL_MEMBERS) and {row["path"] for row in removed}==set(model.MODEL_MEMBERS)
