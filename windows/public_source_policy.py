@@ -427,6 +427,44 @@ def verify_shaderc_deps(root,pin):
     need(actual==expected and len(actual)==7,"shaderc DEPS exact fixed dependency scope differs")
 
 
+# The pinned libffi checkout explicitly requests CRLF for four MSVC files.
+# Git's worktree bytes therefore differ from the public LF blob bytes even on
+# the Linux acquisition runner. No other repository/path receives this rule.
+LIBFFI_CRLF_COMMIT="720d8f0c4f3f9b22135ab766c47fb5769cfcd41f"
+LIBFFI_ATTRIBUTES_BLOB="f7d3833e78677816b69113970f13020e4507aa1b"
+LIBFFI_ATTRIBUTES=b"*\ttext=auto\n\n*.sln\ttext eol=crlf\n*.vcxproj*\ttext eol=crlf\n"
+LIBFFI_CRLF={
+    "msvc_build/aarch64/Ffi_staticLib.sln":("d9119dfac297d989a769bcc98cec3ef0fc76b461","e23ef14e6baa2785fce0a8e9f9759f9380a1034ee7c0fcb9514e0b633e88fae5"),
+    "msvc_build/aarch64/Ffi_staticLib.vcxproj":("3187699ca178ff942dc40887f46e64114f49c1f0","8171504c3712e969101fd723e24b287a60261593e214bcedbb886c37e3f6543a"),
+    "msvc_build/aarch64/Ffi_staticLib.vcxproj.filters":("1f8c6e13ef59bdf8d4c9e6b311b8f5975de7f6d1","46b406c298fbbdba6212e8d8aabae0bda2d5a2ffe337c77b85ecf8dd3055ee0d"),
+    "msvc_build/aarch64/Ffi_staticLib.vcxproj.user":("be2507870701e486845b81bbf2a525758fa0e980","e953b026d0f383188c753487df0a4d879fa5da5ba82ac979aa877db84e89a060"),
+}
+
+
+def libffi_checkout_scope(root,pin,listing):
+    need(pin["git_repository"]["commit"]==LIBFFI_CRLF_COMMIT and
+         pin["public_origin"]=="https://github.com/libffi/libffi.git", "unexpected libffi checkout transform source")
+    rows=listing.split(b"\0")
+    attrs=b"100644 blob "+LIBFFI_ATTRIBUTES_BLOB.encode()+b"\t.gitattributes"
+    need(rows.count(attrs)==1 and not any(row.endswith(b"/.gitattributes") for row in rows),"libffi checkout attributes scope differs")
+    row,reason=tracked_record(root,".gitattributes","100644",LIBFFI_ATTRIBUTES_BLOB)
+    need(reason is None and row["content_sha256"]==hashlib.sha256(LIBFFI_ATTRIBUTES).hexdigest(),"libffi checkout attributes content drift")
+    for name,(oid,_) in LIBFFI_CRLF.items():
+        need(rows.count(b"100644 blob "+oid.encode()+b"\t"+name.encode())==1,"libffi CRLF tree member drift")
+
+
+def libffi_checkout_record(root,name,mode,oid):
+    need(name in LIBFFI_CRLF and mode=="100644" and oid==LIBFFI_CRLF[name][0],"unreviewed libffi CRLF checkout member")
+    raw=subprocess.check_output(["git","-c","core.hooksPath="+os.devnull,"-C",str(root),"cat-file","blob",oid],timeout=60)
+    need(len(raw)<=64*1024 and b"\r" not in raw and hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()==oid,
+         "libffi public CRLF source blob changed")
+    transformed=raw.replace(b"\n",b"\r\n");digest=hashlib.sha256(transformed).hexdigest()
+    need(digest==LIBFFI_CRLF[name][1],"libffi pinned checkout transform digest differs")
+    row,reason=generated_record(root,name,digest)
+    need(row["bytes"]==len(transformed) and row["mode"]&0o111==0,"libffi CRLF checkout mode or length drift")
+    return row,reason
+
+
 def witness(root,name,dh,repos,pins,rust=None):
     base={"schema":SCHEMA,"stage":name,"download_command_sha256":dh,"source_rights_reviewed":False,
           "complete_corresponding_source_verified":False,"public_origin_scope_reviewed":False}
@@ -447,6 +485,8 @@ def witness(root,name,dh,repos,pins,rust=None):
     need(pin["public_origin"].startswith("https://") and "@" not in pin["public_origin"] and "?" not in pin["public_origin"],"public origin URL scope")
     listing=subprocess.check_output(["git","-c","core.hooksPath="+os.devnull,"-C",str(root),"ls-tree","-r","-z","--full-tree",pin["git_repository"]["commit"]],timeout=60)
     need(len(listing)<=16*1024**2 and hashlib.sha256(listing).hexdigest()==pin["git_repository"]["git_tree_listing_sha256"],"pinned public Git tree listing drift")
+    libffi=name=="45-libffi"
+    if libffi:libffi_checkout_scope(root,pin,listing)
     selected=[];excluded=[];total=0;seen=set()
     def add(row,reason):
         nonlocal total
@@ -463,6 +503,7 @@ def witness(root,name,dh,repos,pins,rust=None):
         if vendor and name_text=="Cargo.lock":
             need(rust is not None and oid==rust["tracked_lock_git_blob"],"vendor source tracked lock blob")
             add(*generated_record(root,name_text,rust["effective_lock_sha256"]))
+        elif libffi and name_text in LIBFFI_CRLF:add(*libffi_checkout_record(root,name_text,mode,oid))
         else:add(*tracked_record(root,name_text,mode,oid))
     if vendor:
         need(rust is not None,"missing reviewed vendor observation")
