@@ -22,7 +22,7 @@ class LicenceProfileTests(TestCase):
         self.assertEqual(default,"rillframe-media-android-candidate-0.5.0-"+ "a"*40)
         self.assertEqual(candidate.identity(experimental)["runtime_artifact_name"],
                          "rillframe-media-android-candidate-lgpl-0.5.0-"+ "a"*40)
-        for k,v in (("GITHUB_WORKFLOW_REF","blastmann/rillframe-media-runtime/.github/workflows/android.yml@refs/heads/main"),
+        for k,v in (("GITHUB_WORKFLOW_REF","blastmann/rillframe-media-runtime/.github/workflows/build-runtime-candidate.yml@refs/heads/main"),
                     ("GITHUB_REF","refs/heads/topic"),("GITHUB_RUN_ATTEMPT","2"),("RILLFRAME_CANDIDATE_VERSION",""),
                     ("RILLFRAME_ANDROID_PROFILE","LGPL")):
             with self.assertRaises(ValueError): profile.profile_identity({**experimental,k:v})
@@ -82,10 +82,12 @@ class LicenceProfileTests(TestCase):
 
     def test_workflow_experiment_not_publish_or_default(self):
         root=Path(__file__).resolve().parents[1]
-        main=(root/".github/workflows/build-runtime-candidate.yml").read_text()
+        main=(root/"docs/experiments/workflows/build-runtime-candidate.yml").read_text()
         android=(root/".github/workflows/android.yml").read_text()
         self.assertIn("options: [gpl, lgpl]",main)
         self.assertIn("default: gpl",main)
+        self.assertIn("options: [gpl, lgpl]",android)
+        self.assertIn("default: gpl",android)
         self.assertIn(' "$PLATFORM" == android ',main)
         self.assertEqual(main.count("publish_release: false"),2)
         self.assertIn("candidate-lgpl-$VERSION-$GITHUB_SHA",android)

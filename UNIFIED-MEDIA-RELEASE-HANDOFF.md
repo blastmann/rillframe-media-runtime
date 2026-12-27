@@ -1,5 +1,9 @@
 # Unified media candidate review and fixed release handoff
 
+> Historical workflow and run record. The unified dispatcher has been archived
+> byte-for-byte; use the independent Android and Windows whole-runtime workflows
+> for new builds. Its inspection identity is retained for historical runs only.
+
 The existing `Promote versioned media runtime` workflow now supports a
 **validation-only** `review_unified_candidate` mode. Select exact platform,
 version, original run ID, expected head, original runtime artifact ID and its

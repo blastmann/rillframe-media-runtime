@@ -138,7 +138,7 @@ class Foundation(unittest.TestCase):
             with self.assertRaises(ValueError):f.zdep.check_boundary(actual,sp,component_profile=role)
 
     def test_workflow_opt_in_dag_and_literal_upload_scope(self):
-        workflow=Path(__file__).resolve().parent.parent/".github/workflows/fresh-ffbuild-source-stage-proof.yml"
+        workflow=Path(__file__).resolve().parent.parent/"docs/experiments/workflows/fresh-ffbuild-source-stage-proof.yml"
         t=workflow.read_text(encoding="utf8")
         self.assertIn("      foundation:\n",t)
         self.assertIn('[[ "$FOUNDATION" == false || ( "$FOUNDATION" == true',t)

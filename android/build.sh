@@ -14,7 +14,7 @@ if [[ "$profile" == lgpl ]]; then
     python3 -B android/licence_profile.py validate-request
 fi
 if [[ -n "$candidate" ]]; then
-    cp android/{source_cache.py,candidate_manifest.py,source_evidence.py,licence_profile.py} .github/workflows/build-runtime-candidate.yml out/build/
+    cp android/{source_cache.py,candidate_manifest.py,source_evidence.py,licence_profile.py} docs/experiments/workflows/build-runtime-candidate.yml out/build/
     python3 -B android/source_cache.py validate
 fi
 src=$root/work/mpv-android

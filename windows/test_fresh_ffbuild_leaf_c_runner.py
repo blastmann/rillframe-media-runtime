@@ -183,7 +183,7 @@ class LeafCRunner(unittest.TestCase):
 
     def test_explicit_workflow_dag_and_guard(self):
         root=Path(__file__).resolve().parent.parent
-        f=(root/".github/workflows/fresh-ffbuild-leaf-c-proof.yml").read_text()
+        f=(root/"docs/experiments/workflows/fresh-ffbuild-leaf-c-proof.yml").read_text()
         self.assertIn("        default: false",f)
         self.assertIn("    needs: [stage, consume, zlib, iconv]\n    uses: ./.github/workflows/fresh-ffbuild-libxml2-component.yml",f)
         self.assertIn("    needs: [stage, consume, zlib, iconv, lcms2, libxml2]",f)
@@ -193,7 +193,7 @@ class LeafCRunner(unittest.TestCase):
         for job in ("zlib","iconv","libxml2","aggregate"):self.assertIn("  "+job+":\n    if: inputs.leaf_c\n",f)
         self.assertEqual(f.count("source_group: base-leaf-c"),6)
         for role in ("lcms2","libxml2"):
-            wf=(root/(".github/workflows/fresh-ffbuild-"+role+"-component.yml")).read_text()
+            wf=(root/("docs/experiments/workflows/fresh-ffbuild-"+role+"-component.yml")).read_text()
             self.assertNotIn("workflow_dispatch:",wf);self.assertIn("candidate_artifact_id:",wf)
             self.assertIn("python3 -B windows/fresh_ffbuild_"+role+"_component.py",wf)
             if role=="lcms2":

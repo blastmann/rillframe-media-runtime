@@ -4,7 +4,7 @@ set -euo pipefail
 root=$PWD
 mkdir work out
 mkdir out/{runtime,sources,licenses,build}
-cp build.sh .github/workflows/windows.yml windows/link_evidence.py windows/archive_evidence.py windows/candidate_manifest.py out/build/
+cp build.sh docs/experiments/workflows/windows.yml windows/link_evidence.py windows/archive_evidence.py windows/candidate_manifest.py out/build/
 echo "${GITHUB_SHA:-$(git rev-parse HEAD)}" > out/build/recipe.txt
 cd work
 fetch_source() {

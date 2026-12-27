@@ -167,7 +167,7 @@ mkdir out
     raw=replace_one(raw,b'cp cppwinrt-*.tar.gz subprojects/packagecache/mujs* "$root/out/sources/"\n',b'''cp cppwinrt-2.0.250303.1.tar.gz subprojects/mujs.wrap subprojects/packagecache/mujs-1.3.8.tar.gz subprojects/packagecache/mujs_1.3.8-1_patch.zip "$root/out/sources/"
 git -C subrandr diff -- xtask/src/build.rs > "$root/out/build/subrandr-offline.patch"
 ''')
-    raw=replace_one(raw,b'cp build.sh .github/workflows/windows.yml windows/link_evidence.py windows/archive_evidence.py windows/candidate_manifest.py out/build/\n',b'cp build.sh .github/workflows/windows.yml windows/link_evidence.py windows/archive_evidence.py windows/candidate_manifest.py out/build/\ncp /stage/adapter/producer/build-offline.sh /stage/adapter/forward-offline.patch /stage/adapter/adapter-receipt.json out/build/\n')
+    raw=replace_one(raw,b'cp build.sh .github/workflows/windows.yml windows/link_evidence.py windows/archive_evidence.py windows/candidate_manifest.py out/build/\n',b'cp docs/experiments/workflows/{build.sh,windows.yml} windows/link_evidence.py windows/archive_evidence.py windows/candidate_manifest.py out/build/\ncp /stage/adapter/producer/build-offline.sh /stage/adapter/forward-offline.patch /stage/adapter/adapter-receipt.json out/build/\n')
     # Newer producer candidates must preserve the post-test actual input
     # inventory and candidate generation; unlike the earlier build recipe,
     # do not derive a script that silently omits the former.  Pin the exact

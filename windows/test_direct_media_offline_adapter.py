@@ -73,13 +73,15 @@ class OfflineAdapter(unittest.TestCase):
     def test_current_tracked_producer_retains_candidate_evidence(self):
         # Real current producer recipe; upstream derived-script bytes are
         # synthetic here to avoid acquiring third-party material in unit tests.
-        raw = (Path(__file__).resolve().parent.parent / "build.sh").read_bytes()
+        raw = (Path(__file__).resolve().parent.parent / "docs/experiments/workflows/build.sh").read_bytes()
         profile.verify_small(d.PRODUCER, raw)
         self.assertEqual(len(raw), 5543)
         self.assertEqual(d.sha(raw), "b4e20d2fbc7b4fd16657f96310d70439aefcaaaa545c01f66052df5f5e770987")
         original = {r: b"original fixture\n" for r in (d.MINGW,d.COMMON,d.RUSTC,d.VULKAN)}
         derived = {r: b"derived fixture\n" for r in (d.MINGW,d.COMMON,d.RUSTC)}
         actual = d.transform_producer(raw, original, derived)
+        self.assertIn(b"cp docs/experiments/workflows/{build.sh,windows.yml} windows/link_evidence.py windows/archive_evidence.py windows/candidate_manifest.py out/build/",actual)
+        self.assertNotIn(b"cp build.sh .github/workflows/windows.yml",actual)
         self.assertIn(b"verify_staged_source mpv", actual)
         self.assertIn(b"verify_staged_source winmd https://github.com/microsoft/winmd.git 0f1eae3bfa63fa2ba3c2912cbfe72a01db94cc5a", actual)
         self.assertLess(actual.index(b"verify_staged_source winmd "),actual.index(b"LC_ALL=C ./ci/build-mingw64-full.sh"))
@@ -107,6 +109,24 @@ class OfflineAdapter(unittest.TestCase):
         self.assertEqual(d.sha(old),"6110e53e546027a4d86ac9e6d733eb50e8600de3cca72a825f21087a28ecb268")
         with self.assertRaises(ValueError):profile.verify_small(d.PRODUCER,old)
         with self.assertRaises(ValueError):d.transform_producer(old,original,derived)
+
+    def test_archived_workflows_preserve_exact_bytes_and_active_set(self):
+        root=Path(__file__).resolve().parent.parent
+        active={p.name for p in (root/".github/workflows").glob("*.yml")}
+        self.assertEqual(active,{"android.yml","windows-whole-fresh-prefix.yml","promote-runtime.yml"})
+        archive=root/"docs/experiments/workflows"
+        rows=dict(line.split("  ",1)[::-1] for line in (archive/"SHA256SUMS").read_text().splitlines())
+        self.assertEqual(len(rows),17)
+        self.assertEqual(set(rows),{p.name for p in archive.glob("*.yml")})
+        self.assertFalse(active & set(rows))
+        for name,expected in rows.items():
+            self.assertEqual(d.sha((archive/name).read_bytes()),expected)
+        self.assertEqual(d.sha((archive/"build.sh").read_bytes()),"b4e20d2fbc7b4fd16657f96310d70439aefcaaaa545c01f66052df5f5e770987")
+        package=(root/"windows/consumer_package.py").read_text()
+        for name in ("build.sh","windows.yml"):
+            self.assertIn("sources/producer/docs/experiments/workflows/"+name,package)
+        local=(root/"build.sh").read_text()
+        self.assertIn("cp build.sh docs/experiments/workflows/windows.yml",local)
 
     def test_exact_handoff_is_not_a_build_authorization(self):
         h=d.material_handoff_contract()

@@ -135,8 +135,8 @@ class LeafFixtures(unittest.TestCase):
         import subprocess
         import textwrap
         root=Path(__file__).resolve().parent.parent
-        caller=(root/".github/workflows/fresh-ffbuild-source-stage-proof.yml").read_text()
-        grouped=(root/".github/workflows/fresh-ffbuild-leaf-b.yml").read_text()
+        caller=(root/"docs/experiments/workflows/fresh-ffbuild-source-stage-proof.yml").read_text()
+        grouped=(root/"docs/experiments/workflows/fresh-ffbuild-leaf-b.yml").read_text()
         self.assertIn("      leaf_b:\n",caller)
         self.assertIn("    needs: [stage, consume]\n    uses: ./.github/workflows/fresh-ffbuild-leaf-b.yml",caller)
         self.assertEqual(caller.count("inputs.leaf_b && 'base-leaf-b'"),4)
