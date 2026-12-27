@@ -26,7 +26,10 @@ normalized POSIX path, recorded file type, permission/special mode bits, byte
 count, SHA-256 of every regular file's content, and exact unresolved link target
 text. It only normalizes one leading `./`, the directory trailing slash and
 the root directory convention; arbitrary aliases, duplicate normalized paths,
-parent traversal, absolute member paths, backslash and control characters fail.
+parent traversal, absolute/drive-like member paths, backslash and control
+characters fail. Raw GNU/USTAR name/type fields are validated before any
+normalization: GNU time fields are not a USTAR prefix, and AREG (NUL) denotes
+an ordinary file only, never an implicit historical directory.
 Link targets remain text, even if external; no extraction, resolution or
 filesystem safety claim is made. Ownership/time metadata, TAR header ordering,
 GNU/PAX extension bytes, TAR padding and raw XZ container digest are separate
@@ -39,7 +42,8 @@ length and block padding, two zero end blocks and only zero block-aligned TAR
 trailing padding. It supports ordinary regular files, directories, symlinks,
 hardlinks, GNU long name/link and a strict bounded subset of PAX attributes:
 local path/linkpath/size and ownership/time; global ownership/time only.
-Unknown PAX, duplicates, invalid framing, concatenated XZ streams, sparse or
+Unknown PAX, duplicates, invalid framing, concatenated XZ streams, nonzero GNU
+continuation/sparse fields, reserved USTAR bytes, sparse or
 special TAR members and unsupported encoding fail closed. No equality claim is
 emitted when input cannot be parsed by this supported profile.
 
