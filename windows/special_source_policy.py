@@ -47,6 +47,10 @@ def command_hash(command):
 
 def instrument_command(stage, dh, command, helper_path="/special_source_policy.py", pins=None):
     """Called only after original download-command hash/cache name is derived."""
+    if stage=="50-libmp3lame":
+        import lame_svn_policy as lame
+        pins = policy.public_pins(PIN_FILE) if pins is None else pins
+        return lame.instrument_command(stage,dh,command,pins)
     if stage not in SPECIAL:
         return command
     pins = policy.public_pins(PIN_FILE) if pins is None else pins
