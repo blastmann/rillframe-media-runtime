@@ -47,6 +47,7 @@ class Profile(unittest.TestCase):
         retained={"path":"src/opus_decoder.c"}
         w={"stage":model.STAGE,"download_command_sha256":model.DOWNLOAD_SHA,
            "model_source_sha256":model.MODEL_ARCHIVE_SHA,"model_source_bytes":model.MODEL_ARCHIVE_BYTES,
+           "model_source_url":"https://media.xiph.org/opus/models/opus_data-"+model.MODEL_ARCHIVE_SHA+".tar.gz",
            "opaque_model_checkpoints_verified":True,"public_model_checkpoint_terms_reviewed":False,
            "selected":selected+[retained],"excluded":[]}
         out=p.omit_unused_models(w,proof)
@@ -55,6 +56,8 @@ class Profile(unittest.TestCase):
         self.assertEqual(len(out["excluded"]),30)
         self.assertFalse(out["public_model_checkpoint_terms_reviewed"])
         with self.assertRaises(ValueError): p.omit_unused_models({**w,"selected":selected[:-1]},proof)
+        with self.assertRaises(ValueError): p.omit_unused_models({**w,"model_source_url":"https://example.invalid"},proof)
+        with self.assertRaises(ValueError): p.omit_unused_models(w,{**proof,"source_rights_reviewed":True})
 
 if __name__=="__main__":
     unittest.main()
