@@ -17,16 +17,19 @@ class CleanSdk(unittest.TestCase):
             {"path":"/opt/ct-ng/lib/libgcc.a","domain":"cross_toolchain","bytes":3,"sha256":"c"*64}],"unresolved_paths":[{"path":"dll stuff"}]}
         inputs,mapped,tools=s.material_plan(material,{"members":roles})
         self.assertEqual(s.sdk_roles({"inputs":inputs}),mapped)
-        cmd="x86_64-w64-mingw32-gcc -o libmpv-2.dll @args.rsp"
-        raw="libmpv-2.dll.p/a.c.obj -L/opt/ffbuild/lib /opt/ffbuild/lib/libavutil.a -Wl,-Map=/work/private/map -lgcc"
+        cmd="x86_64-w64-mingw32-g++ -o libmpv-2.dll @args.rsp"
+        raw="libmpv-2.dll.p/a.c.obj -isystem/opt/ffbuild/include -L/opt/ffbuild/lib /opt/ffbuild/lib/libavutil.a -Wl,-Map=/work/private/map -lgcc"
         tokens=s.flatten(cmd,{"args.rsp":raw})
         portable=s.portable_link(tokens,inputs)
         self.assertIn("inputs/build/libmpv-2.dll.p/a.c.obj",portable)
         self.assertIn("inputs/prefix/lib/libavutil.a",portable)
         self.assertIn("-Wl,-Map=clean-relink.map",portable)
+        self.assertIn("-isysteminputs/prefix/include",portable)
         self.assertNotIn("/work",str(portable));self.assertNotIn("/opt/ffbuild",str(portable))
-        for bad in (tokens+["/work/not-served/private.o"],tokens+["-Wl,--version-script=/private/script"],tokens+["-I/private"]):
+        for bad in (tokens+["/work/not-served/private.o"],tokens+["-Wl,--version-script=/private/script"],tokens+["-I/private"],tokens+["-isystem/private/include"],tokens+["-isystem/opt/ffbuild/other"],tokens+["-isystem","/opt/ffbuild/include"]):
             with self.assertRaises(ValueError):s.portable_link(bad,inputs)
+        with self.assertRaisesRegex(ValueError,r"driver path-bearing flag \(sha256=[a-f0-9]{64}\)"):
+            s.portable_link(tokens+["-isystem/private/include"],inputs)
         with self.assertRaises(ValueError):s.material_plan({**material,"unresolved_paths":[{"path":"unknown.o"}]},{"members":roles})
     def test_exact_served_and_generated_header_reconstruction(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -47,9 +50,42 @@ class CleanSdk(unittest.TestCase):
             (export/"generated/config.h").write_bytes(b"tampered")
             second=root/"second";second.mkdir()
             with self.assertRaises(ValueError):s.materialize_served_source(second,export,served,plan)
+    def test_compile_capture_exact_make_dependency_rule(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve();ff=root/"ffmpeg";ff.mkdir();(ff/"libavutil").mkdir()
+            command=("x86_64-w64-mingw32-gcc -I. -I./compat/stdbit -MMD -MP -MF libavutil/version.d "
+                     "-MT libavutil/version.o -c -o libavutil/version.o libavutil/version.c\n").encode()
+            deps=ff/"libavutil/version.d"
+            deps.write_text("libavutil/version.o: libavutil/version.c config.h "+"\\\n"+
+                            " libavutil/version.h libavutil/ffversion.h\nlibavutil/version.h:\n")
+            with patch.object(s.subprocess,"check_output",return_value=command) as make:
+                argv,required=s.compile_capture(ff,{})
+                make.assert_called_once();self.assertIn("libavutil/version.c",argv)
+                self.assertEqual(required,["config.h","libavutil/ffversion.h","libavutil/version.c","libavutil/version.h"])
+            deps.write_text("libavutil/version.o: libavutil/version.c ../external.h\n")
+            with patch.object(s.subprocess,"check_output",return_value=command):
+                with self.assertRaisesRegex(ValueError,"dependency outside served"):
+                    s.compile_capture(ff,{})
+            with patch.object(s.subprocess,"check_output",return_value=command+command):
+                with self.assertRaisesRegex(ValueError,"not uniquely observed"):
+                    s.compile_capture(ff,{})
+
     def test_compile_flags_and_clean_map_reject_fallback(self):
         argv=["x86_64-w64-mingw32-gcc","-isystem","/opt/ffbuild/include","-I.","-c","libavutil/version.c","-o","libavutil/version.o"]
         self.assertIn("../inputs/prefix/include",s.portable_compile(argv))
+        historic=["-I/opt/ffbuild/lib/pkgconfig/../../include","-I/opt/ffbuild/lib/pkgconfig/../../include/vpl"]
+        portable=s.portable_compile(argv+historic)
+        self.assertIn("-I../inputs/prefix/include",portable)
+        self.assertIn("-I../inputs/prefix/include/vpl",portable)
+        for extra in ("-I/opt/ffbuild/lib/pkgconfig/../../private","-I/opt/ffbuild/lib/../include","-I/opt/ffbuild/lib/pkgconfig/../../../outside"):
+            with self.assertRaises(ValueError):s.portable_compile(argv+[extra])
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve();prefix=root/"prefix";(prefix/"lib/pkgconfig").mkdir(parents=True);(prefix/"include/vpl").mkdir(parents=True)
+            aliases={"-I"+str(prefix)+"/lib/pkgconfig/../../include":"include","-I"+str(prefix)+"/lib/pkgconfig/../../include/vpl":"include/vpl"}
+            with patch.object(s,"PREFIX",str(prefix)),patch.object(s,"COMPILE_ALIAS_FLAGS",aliases):
+                s.verify_compile_aliases(list(aliases))
+                (prefix/"include/vpl").rmdir()
+                with self.assertRaises((ValueError,FileNotFoundError)):s.verify_compile_aliases(list(aliases))
         self.assertIn("libavutil/version.c",s.portable_compile([x.replace("libavutil/","./libavutil/") for x in argv]))
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve();clean=root/"clean";archive=clean/"inputs/prefix/lib/libavutil.a";archive.parent.mkdir(parents=True);archive.write_bytes(b"modified")
