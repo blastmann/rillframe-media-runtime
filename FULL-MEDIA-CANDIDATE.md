@@ -1,5 +1,9 @@
 # Full media runtime candidate CI
 
+> Historical workflow and run record. The unified dispatcher has been archived
+> byte-for-byte; use the independent Android and Windows whole-runtime workflows
+> for new builds. Its inspection identity is retained for historical runs only.
+
 Use the existing independent media-runtime repository and the canonical full
 Windows and Android producers, not a different repository or component proof
 per dependency. The unified `Build versioned media runtime candidate` manual

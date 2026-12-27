@@ -344,7 +344,7 @@ class WorkflowReceiptGate(unittest.TestCase):
         # Execute the actual inline validator, not a duplicate implementation.
         # Only synthetic receipts and an owned temporary GITHUB_OUTPUT path.
         import json,os,subprocess,sys,tempfile,textwrap
-        workflow=(Path(__file__).resolve().parent.parent/".github/workflows/fresh-ffbuild-source-stage.yml").read_text(encoding="utf8")
+        workflow=(Path(__file__).resolve().parent.parent/"docs/experiments/workflows/fresh-ffbuild-source-stage.yml").read_text(encoding="utf8")
         start=workflow.index("          python3 -B - <<'PY'\n")+len("          python3 -B - <<'PY'\n")
         end=workflow.index("          PY\n",start);code=textwrap.dedent(workflow[start:end])
         cases={"base":"INITIAL_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-libpng":"BASE_LIBPNG_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-xz":"BASE_XZ_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-leaf-b":"BASE_LEAF_B_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-leaf-a":"BASE_LEAF_A_SOURCE_GROUP_STAGED_NOT_CONSUMED","base-leaf-c":"BASE_LEAF_C_SOURCE_GROUP_STAGED_NOT_CONSUMED","foundation-v1":"FOUNDATION_SOURCE_GROUP_STAGED_NOT_CONSUMED"}

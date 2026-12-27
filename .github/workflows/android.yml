@@ -1,16 +1,5 @@
 name: Android media runtime
 on:
-  workflow_call:
-    inputs:
-      publish_release:
-        type: boolean
-        default: false
-      candidate_version:
-        type: string
-        required: true
-      android_profile:
-        type: string
-        default: gpl
   workflow_dispatch:
     inputs:
       publish_release:
@@ -21,6 +10,12 @@ on:
         description: Optional candidate version (MAJOR.MINOR.PATCH); blank retains legacy standalone artifact name
         type: string
         required: false
+      android_profile:
+        description: Runtime candidate profile (lgpl is experimental, fresh main only)
+        type: choice
+        options: [gpl, lgpl]
+        default: gpl
+        required: true
       release_version:
         description: Deprecated; select version in the separate promoter
         type: string
@@ -43,12 +38,8 @@ jobs:
           set -euo pipefail
           [[ "$PUBLISH" == false ]] || { echo "Android builds cannot publish; use the separate main-branch promoter"; exit 1; }
           [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
-          if [[ "$GITHUB_WORKFLOW_REF" == 'blastmann/rillframe-media-runtime/.github/workflows/build-runtime-candidate.yml@refs/heads/main' ]]; then
-            [[ "$GITHUB_REF" == refs/heads/main && -n "$VERSION" ]]
-          else
-            [[ "$GITHUB_WORKFLOW_REF" == blastmann/rillframe-media-runtime/.github/workflows/android.yml@* ]]
-          fi
-          [[ "$PROFILE" == gpl || ( "$PROFILE" == lgpl && "$GITHUB_WORKFLOW_REF" == 'blastmann/rillframe-media-runtime/.github/workflows/build-runtime-candidate.yml@refs/heads/main' && -n "$VERSION" ) ]]
+          [[ "$GITHUB_WORKFLOW_REF" == "blastmann/rillframe-media-runtime/.github/workflows/android.yml@$GITHUB_REF" ]]
+          [[ "$PROFILE" == gpl || ( "$PROFILE" == lgpl && "$GITHUB_WORKFLOW_REF" == 'blastmann/rillframe-media-runtime/.github/workflows/android.yml@refs/heads/main' && -n "$VERSION" ) ]]
           if [[ -n "$VERSION" ]]; then
             [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ && "$GITHUB_REF" == refs/heads/main && "$GITHUB_RUN_ATTEMPT" == 1 ]]
             if [[ "$PROFILE" == lgpl ]]; then

@@ -77,7 +77,7 @@ class LeafFixtures(unittest.TestCase):
             obs=component.failure_observation(raw,name,1);self.assertIsNone(obs["fribidi_detail"]);self.assertEqual(obs["phase"],"original_recipe")
 
     def test_fribidi_only_default_off_no_upload_or_aggregate(self):
-        base=Path(__file__).parent.parent/".github/workflows"
+        base=Path(__file__).parent.parent/"docs/experiments/workflows"
         caller=(base/"fresh-ffbuild-leaf-a-proof.yml").read_text();workflow=(base/"fresh-ffbuild-leaf-a.yml").read_text()
         self.assertIn("fribidi_diagnostic:\n        description:",caller)
         self.assertIn('"$ENABLED" == true && "$FRIBIDI_DIAGNOSTIC" == false',caller)
@@ -189,8 +189,8 @@ class LeafFixtures(unittest.TestCase):
     def test_actual_caller_opt_in_guard_and_matrix_structure(self):
         import shutil,subprocess,textwrap
         root=Path(__file__).resolve().parent.parent
-        caller=(root/".github/workflows/fresh-ffbuild-leaf-a-proof.yml").read_text()
-        grouped=(root/".github/workflows/fresh-ffbuild-leaf-a.yml").read_text()
+        caller=(root/"docs/experiments/workflows/fresh-ffbuild-leaf-a-proof.yml").read_text()
+        grouped=(root/"docs/experiments/workflows/fresh-ffbuild-leaf-a.yml").read_text()
         self.assertIn("      leaf_a:\n",caller)
         self.assertIn("    needs: [stage, consume]\n    uses: ./.github/workflows/fresh-ffbuild-leaf-a.yml",caller)
         self.assertEqual(caller.count("source_group: base-leaf-a"),2)

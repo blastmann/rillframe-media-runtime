@@ -277,6 +277,7 @@ def direct_source_tar(root, rows, name, dest, run):
     # Exact executable producer/rebuild module closure; no unrelated scratch,
     # raw maps, credentials or private application files.
     producer_files.update({"sources/producer/.github/workflows/windows-whole-fresh-prefix.yml",
+        "sources/producer/docs/experiments/workflows/build.sh","sources/producer/docs/experiments/workflows/windows.yml",
         *{"sources/producer/windows/"+name for name in (
         "whole_direct_runtime.py","whole_candidate_handoff.py","whole_stage_observer.py","whole_stage_provenance.py",
         "whole_source_notice_index.py","whole_export_monitor.py","direct_media_retained_driver.py","direct_media_retained_handoff.py",

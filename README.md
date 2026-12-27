@@ -42,14 +42,18 @@ inputs, outputs, and troubleshooting.
 Only an ordinary artifact from a fresh, first-attempt manual dispatch of
 standalone [android.yml](.github/workflows/android.yml) on `main` with
 `candidate_version` left blank and `publish_release` unchecked can be promoted
-via [promote-runtime.yml](.github/workflows/promote-runtime.yml); unified
-candidates (`build-runtime-candidate.yml`) and Windows candidates cannot be
-promoted. See
+via [promote-runtime.yml](.github/workflows/promote-runtime.yml). Historical
+unified candidates are inspection-only. The independent Windows whole-runtime
+producer requires reviewed source, notice and relink evidence before ordinary
+candidate intake. See
 [BUILDING.md#android-evaluation-release](BUILDING.md#android-evaluation-release)
 for the validation and promotion steps.
 
-Runtime build artifacts produced by `android.yml` and `windows.yml` are
-retained for 14 days and are for evaluation only; published versioned releases
+The active workflows are Android, Windows whole-runtime, and promotion.
+Legacy proof workflows and their exact recipe bytes are preserved outside the
+Actions workflow directory (see [archived workflows](docs/experiments/workflows)).
+Runtime candidate artifacts are separate from published versioned releases;
+published versioned releases
 are **evaluation pre-releases**, not redistribution approval. Device/runtime
 testing is separate; review all upstream licenses, corresponding sources,
 notices, toolchain terms, and relinking obligations before public distribution.

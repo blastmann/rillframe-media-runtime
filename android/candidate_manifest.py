@@ -46,9 +46,7 @@ def identity(env):
     run = env.get("GITHUB_RUN_ID", "")
     need(env.get("GITHUB_ACTIONS") == "true" and env.get("GITHUB_REPOSITORY") == "blastmann/rillframe-media-runtime"
          and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and env.get("GITHUB_REF") == "refs/heads/main"
-         and env.get("GITHUB_RUN_ATTEMPT") == "1" and env.get("GITHUB_WORKFLOW_REF") in (
-             "blastmann/rillframe-media-runtime/.github/workflows/android.yml@refs/heads/main",
-             "blastmann/rillframe-media-runtime/.github/workflows/build-runtime-candidate.yml@refs/heads/main")
+         and env.get("GITHUB_RUN_ATTEMPT") == "1" and env.get("GITHUB_WORKFLOW_REF") == "blastmann/rillframe-media-runtime/.github/workflows/android.yml@refs/heads/main"
          and VERSION.fullmatch(v) and re.fullmatch(r"[0-9a-f]{40}", rev) and re.fullmatch(r"[1-9][0-9]{0,17}", run), "invalid fresh candidate identity")
     profile = profile_identity(env)
     prefix = "rillframe-media-android-candidate-lgpl" if profile == "lgpl" else "rillframe-media-android-candidate"

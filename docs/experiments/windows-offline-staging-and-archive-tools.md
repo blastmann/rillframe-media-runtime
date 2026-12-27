@@ -118,7 +118,7 @@ download, producer build, or release is added.
 
 ## Forward source staging for a future same-run candidate
 
-The reusable [.github/workflows/fresh-ffbuild-source-stage.yml](../../.github/workflows/fresh-ffbuild-source-stage.yml)
+The reusable [.github/workflows/fresh-ffbuild-source-stage.yml](workflows/fresh-ffbuild-source-stage.yml)
 has no direct push, PR, or manual trigger. A separately reviewed candidate
 orchestrator can call it only from the approved
 `feat/windows-link-evidence-20261226` producer ref in the same fresh manual
@@ -149,7 +149,7 @@ release authorization.
 
 ### Same-run source consumer gate (proof-only caller)
 
-The reusable [.github/workflows/fresh-ffbuild-source-consumer.yml](../../.github/workflows/fresh-ffbuild-source-consumer.yml)
+The reusable [.github/workflows/fresh-ffbuild-source-consumer.yml](workflows/fresh-ffbuild-source-consumer.yml)
 requires the caller to grant `contents:read` and `actions:read` and accepts
 only exact outputs from the source-stage job in the same fresh manual candidate
 run, matching candidate version, fixed producer branch, run ID/attempt, and
@@ -162,7 +162,7 @@ regular files are created, with safe internal symlinks last. The actual
 materialized tree is reverified against the producer manifest. The proof CLI
 emits only receipt metadata and discards the temporary source tree. The
 separately registered manual source-stage proof caller
-([fresh-ffbuild-source-stage-proof.yml](../../.github/workflows/fresh-ffbuild-source-stage-proof.yml))
+([fresh-ffbuild-source-stage-proof.yml](workflows/fresh-ffbuild-source-stage-proof.yml))
 sequences source and consumer jobs via exact artifact outputs in the same run.
 The production/runtime workflow still does not invoke this consumer. It never
 loads, executes, configures, compiles, or links any staged input.

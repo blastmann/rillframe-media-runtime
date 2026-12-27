@@ -367,7 +367,7 @@ LOAD /opt/ffbuild/lib/liba.a
                         recipe.index("link_evidence.py\" verify-pointer"))
         self.assertLess(recipe.index("link_evidence.py\" verify-pointer"),
                         recipe.index("sha256sum -c SHA256SUMS"))
-        workflow = (repo / ".github/workflows/windows.yml").read_text()
+        workflow = (repo / "docs/experiments/workflows/windows.yml").read_text()
         self.assertIn("on:\n  workflow_dispatch:\n", workflow)
         self.assertIn("\n  workflow_call:\n", workflow)
         self.assertNotIn("  push:", workflow)
@@ -376,8 +376,8 @@ LOAD /opt/ffbuild/lib/liba.a
 
     def test_full_candidate_windows_caller_and_dispatch_guard(self):
         repo = Path(__file__).parent.parent
-        workflow = (repo / ".github/workflows/windows.yml").read_text()
-        caller = (repo / ".github/workflows/build-runtime-candidate.yml").read_text()
+        workflow = (repo / "docs/experiments/workflows/windows.yml").read_text()
+        caller = (repo / "docs/experiments/workflows/build-runtime-candidate.yml").read_text()
         self.assertIn("uses: ./.github/workflows/windows.yml", caller)
         self.assertIn("candidate_version: ${{ inputs.candidate_version }}", caller)
         self.assertEqual(caller.count("publish_release: false"), 2)

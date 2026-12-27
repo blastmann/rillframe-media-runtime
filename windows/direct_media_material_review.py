@@ -243,7 +243,7 @@ def patch_zip_inventory(raw):
 def setup_stage(runner, cwd):
     root=runner.scratch/"stage";root.mkdir()
     for role in manifest.ROLES:(root/role).mkdir()
-    for name,src in (("build.sh",cwd/"build.sh"),("ffmpeg-vulkan-portability-subset.patch",cwd/"windows/ffmpeg-vulkan-portability-subset.patch")):
+    for name,src in (("build.sh",cwd/"docs/experiments/workflows/build.sh"),("ffmpeg-vulkan-portability-subset.patch",cwd/"windows/ffmpeg-vulkan-portability-subset.patch")):
         raw=read_exact_owned(src,64*1024);profile.verify_small("producer/"+("windows/" if name.endswith(".patch") else "")+name,raw);write_new(root/"recipes"/name,raw)
     for name in ("direct_media_profile.py","direct_media_material_review.py","fresh_ffbuild_source_stage.py","fresh_libiconv_index.py","staged_source_manifest.py"):
         write_new(root/"tools"/name,read_exact_owned(cwd/"windows"/name,256*1024))

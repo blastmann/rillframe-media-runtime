@@ -17,7 +17,7 @@ class AndroidProducerGateTests(unittest.TestCase):
         source = PRODUCER.read_text()
         trigger, jobs = source.split("\njobs:\n", 1)
         self.assertEqual(re.findall(r"^  ([a-z_]+):\s*$", trigger.split("on:\n", 1)[1].split("permissions:\n")[0], re.M),
-                         ["workflow_call", "workflow_dispatch"])
+                         ["workflow_dispatch"])
         self.assertTrue(trigger.endswith("permissions:\n  contents: read"))
         self.assertEqual(re.findall(r"^  ([a-z_]+):\s*$", jobs, re.M), ["build"])
         self.assertNotIn("contents: write", source)
@@ -68,22 +68,22 @@ class AndroidProducerGateTests(unittest.TestCase):
             run({}, "rillframe-media-android-" + "a"*40)
             for value in ("true", "", "unexpected", None):
                 run({"PUBLISH": value}, None)
-            selected = {"VERSION": "0.2.0", "GITHUB_WORKFLOW_REF": unified}
+            selected = {"VERSION": "0.2.0", "GITHUB_WORKFLOW_REF": standalone}
             run(selected, "rillframe-media-android-candidate-0.2.0-" + "a"*40)
-            for overrides in ({"PUBLISH": "true"}, {"VERSION": ""}, {"GITHUB_RUN_ATTEMPT": "2"},
+            for overrides in ({"PUBLISH": "true"}, {"GITHUB_RUN_ATTEMPT": "2"},
                               {"GITHUB_REF": "refs/heads/other"}, {"GITHUB_EVENT_NAME": "push"},
-                              {"GITHUB_WORKFLOW_REF": "other"}):
+                              {"GITHUB_WORKFLOW_REF": "other"}, {"GITHUB_WORKFLOW_REF": unified}):
                 run({**selected, **overrides}, None)
             lgpl = {**selected, "PROFILE": "lgpl"}
             run(lgpl, "rillframe-media-android-candidate-lgpl-0.2.0-" + "a"*40)
             for overrides in ({"PUBLISH": "true"}, {"VERSION": ""}, {"GITHUB_RUN_ATTEMPT": "2"},
                               {"GITHUB_REF": "refs/heads/other"}, {"GITHUB_EVENT_NAME": "push"},
-                              {"GITHUB_WORKFLOW_REF": standalone}, {"PROFILE": "LGPL"}, {"PROFILE": ""}):
+                              {"GITHUB_WORKFLOW_REF": unified}, {"PROFILE": "LGPL"}, {"PROFILE": ""}):
                 run({**lgpl, **overrides}, None)
             run({"PROFILE":"lgpl"}, None)
 
     def test_unified_actual_shell_profile_android_only(self):
-        source = (ROOT / ".github/workflows/build-runtime-candidate.yml").read_text()
+        source = (ROOT / "docs/experiments/workflows/build-runtime-candidate.yml").read_text()
         step = source.split("        run: |\n", 1)[1].split("\n  windows:", 1)[0]
         script = "\n".join(line[10:] for line in step.splitlines())
         bash = Path("/bin/bash") if os.name == "posix" else Path("C:/Program Files/Git/bin/bash.exe")

@@ -30,7 +30,7 @@ records, and archived experimental/proof notes.
 
 - Existing `android-v0.1.0` and `windows-v0.1.0` tagged evaluation archives
   remain unchanged; the original one-time archival workflow
-  ([archive-existing.yml](../.github/workflows/archive-existing.yml)) is
+  ([archive-existing.yml](experiments/workflows/archive-existing.yml)) is
   historical.
 - Android pins upstream Git commits and archive hashes in
   [android/sources.lock](../android/sources.lock) and applies

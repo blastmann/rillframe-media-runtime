@@ -8,21 +8,23 @@ a client checkout, signing key or media server.
 
 ## Ordinary GitHub Actions builds
 
-In the upstream repository, open **Actions**, select the workflow and choose
-**Run workflow** on `main`. Leave `candidate_version` empty and `publish_release`
-unchecked. The latter is deprecated and rejected when enabled. Leave Android's
-deprecated `release_version` empty too.
+In the upstream repository, open **Actions**, select the platform workflow and
+choose **Run workflow** on `main`. For the historical Android evaluation lane,
+leave `candidate_version` empty and `publish_release` unchecked. The latter is
+deprecated and rejected when enabled. Use the default `gpl` profile and leave
+Android's deprecated `release_version` empty too. Windows uses its independent
+whole-runtime producer with an explicit candidate version and reviewed scope.
 
 | Target | Manual workflow | Runtime artifact (`<sha>` is the full commit ID) |
 | --- | --- | --- |
 | Android phones and TV | [Android media runtime](.github/workflows/android.yml) | `rillframe-media-android-<sha>` |
-| Windows x64 | [Windows media runtime](.github/workflows/windows.yml) | `rillframe-media-windows-x64-<sha>` |
+| Windows x64 | [Windows whole fresh prefix and runtime candidate](.github/workflows/windows-whole-fresh-prefix.yml) | `windows-reviewed-consumer-candidate-<version>-<sha>` (only after all same-run gates pass) |
 
-Download the artifact from the successful run within 14 days. Extract it into
-an empty directory and [verify it](#verify-the-output). Its root corresponds
-to local `out/`. Windows also uploads `rillframe-media-windows-link-evidence-<sha>`
-separately. Keep the run ID with both downloads. The workflows check their
-upstream workflow identity, so use the local path for a fork.
+Keep the exact original run and artifact identity. Android's ordinary artifact
+root corresponds to local `out/`; [verify it](#verify-the-output). Windows
+whole-runtime candidate artifacts contain only reviewed ordinary runtime/source
+ZIPs and package-set metadata, not the old raw link evidence. The workflows
+check their upstream identity, so use the local path for a fork.
 
 ## Local prerequisites
 
@@ -91,7 +93,7 @@ signing and playback tests on devices remain separate.
 ## Windows x64
 
 Use a Linux Docker host and the exact Win64 LGPL FFmpeg-Builds image in
-[windows.yml](.github/workflows/windows.yml). The root [build.sh](build.sh)
+[archived Windows recipe](docs/experiments/workflows/windows.yml). The root [build.sh](build.sh)
 cross-compiles with the image's MinGW toolchain and prebuilt dependency
 prefix. Its first guard requires `VARIANT` starting with `lgpl` and
 `FFBUILD_TOOLCHAIN=x86_64-w64-mingw32`. A native Windows shell lacks this
@@ -102,7 +104,7 @@ reference before running the second block. Use a standalone clone with
 its own `.git` directory so Git metadata is accessible inside the mount.
 
 ```bash
-image=$(awk '$1 == "image:" {print $2}' .github/workflows/windows.yml)
+image=$(awk '$1 == "image:" {print $2}' docs/experiments/workflows/windows.yml)
 printf '%s\n' "$image"
 docker image inspect "$image" --format '{{.Id}}'
 ```
@@ -159,17 +161,17 @@ authenticate the download.
 Use a new numeric `MAJOR.MINOR.PATCH` with one to six digits per component
 and no leading zeros except `0`. Use a fresh dispatch on `main` each time.
 
-- **Single-platform candidate.** Setting `candidate_version` on a platform
-  workflow inserts `candidate-<version>-` before the artifact SHA and adds
-  `build/fresh-candidate.json`. Versioned runs require attempt 1. Android
-  caches verified source archives only. Windows retains additional link
-  material. Neither workflow creates a tag or release.
-- **Unified candidate.** [Build versioned media runtime candidate](.github/workflows/build-runtime-candidate.yml)
-  requires `candidate_version` and accepts `platform=both` (default),
-  `windows` or `android`. It calls the same producers. Keep `android_profile=gpl`
-  unless explicitly evaluating experimental `lgpl`, which requires
-  `platform=android` and uses `rillframe-media-android-candidate-lgpl-<version>-<sha>`.
-  See [candidate CI](FULL-MEDIA-CANDIDATE.md) and [experimental notes](docs/README.md).
+- **Android candidate.** Set `candidate_version` and select `android_profile=gpl`
+  (default) or experimental `lgpl` in the Android workflow. Versioned runs require
+  attempt 1 and main; experimental LGPL uses
+  `rillframe-media-android-candidate-lgpl-<version>-<sha>`. The producer caches
+  verified source archives only and cannot publish.
+- **Windows candidate.** Use the whole fresh prefix workflow with exact scope
+  review and all same-run source, notice and relink gates. It cannot publish.
+- **Historical unified candidate.** The previous dispatcher is archived as
+  [exact recipe evidence](docs/experiments/workflows/build-runtime-candidate.yml),
+  not runnable in Actions. See [historical candidate CI](FULL-MEDIA-CANDIDATE.md)
+  and [experimental notes](docs/README.md).
 - **Review only.** In [Promote versioned media runtime](.github/workflows/promote-runtime.yml),
   `review_unified_candidate=true` inspects one unified platform using the
   version, run ID, exact head, original artifact ID and ZIP SHA-256, plus

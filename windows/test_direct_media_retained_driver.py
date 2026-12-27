@@ -116,7 +116,7 @@ class Driver(unittest.TestCase):
             self.assertEqual(result["head"],head);self.assertTrue(result["authentic_index_reconstructed"]);self.assertEqual((base/"work/windows/direct_media_retained_driver.py").read_bytes(),b)
 
     def test_workflow_default_off_and_no_target_upload(self):
-        path=Path(__file__).resolve().parent.parent/".github/workflows/windows-direct-media-material-review.yml"
+        path=Path(__file__).resolve().parent.parent/"docs/experiments/workflows/windows-direct-media-material-review.yml"
         raw=path.read_text()
         self.assertIn("materialize_retained:",raw);self.assertIn("verify_cargo_metadata:",raw)
         self.assertIn("&& inputs.review_direct_material && !inputs.materialize_retained && !inputs.verify_cargo_metadata",raw)

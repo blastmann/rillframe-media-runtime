@@ -9,7 +9,7 @@
 
 For a new unique candidate version, dispatch the existing **Build versioned
 media runtime candidate** workflow
-([.github/workflows/build-runtime-candidate.yml](../../.github/workflows/build-runtime-candidate.yml))
+([.github/workflows/build-runtime-candidate.yml](workflows/build-runtime-candidate.yml))
 with `platform=android` and `android_profile=lgpl`.
 
 - The default `gpl` profile preserves existing output.

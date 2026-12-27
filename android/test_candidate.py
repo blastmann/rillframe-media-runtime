@@ -43,7 +43,7 @@ class CandidateTests(unittest.TestCase):
         env = {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "blastmann/rillframe-media-runtime",
                "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ID": "123",
                "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": "a"*40, "RILLFRAME_CANDIDATE_VERSION": "1.2.3",
-               "GITHUB_WORKFLOW_REF": "blastmann/rillframe-media-runtime/.github/workflows/build-runtime-candidate.yml@refs/heads/main"}
+               "GITHUB_WORKFLOW_REF": "blastmann/rillframe-media-runtime/.github/workflows/android.yml@refs/heads/main"}
         self.assertEqual(candidate.identity(env)["runtime_artifact_name"], "rillframe-media-android-candidate-1.2.3-" + "a"*40)
         for k, v in (("GITHUB_REF", "refs/heads/other"), ("GITHUB_RUN_ATTEMPT", "2"),
                      ("GITHUB_WORKFLOW_REF", "other"), ("GITHUB_EVENT_NAME", "push"),
@@ -99,7 +99,7 @@ class CandidateTests(unittest.TestCase):
             env = {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "blastmann/rillframe-media-runtime",
                    "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ID": "123",
                    "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": "a"*40, "RILLFRAME_CANDIDATE_VERSION": "1.2.3",
-                   "GITHUB_WORKFLOW_REF": "blastmann/rillframe-media-runtime/.github/workflows/build-runtime-candidate.yml@refs/heads/main"}
+                   "GITHUB_WORKFLOW_REF": "blastmann/rillframe-media-runtime/.github/workflows/android.yml@refs/heads/main"}
             m = candidate.manifest(out, ndk, env)
             self.assertEqual(len(m["sources"]), 16)
             self.assertEqual(len(m["native_libraries_sha256"]), 30)
@@ -111,7 +111,7 @@ class CandidateTests(unittest.TestCase):
 
     def test_dispatcher_never_promotes_or_mutates_standalone_names(self):
         root = Path(__file__).resolve().parents[1] / ".github/workflows"
-        both = (root / "build-runtime-candidate.yml").read_text()
+        both = (root.parents[1] / "docs/experiments/workflows/build-runtime-candidate.yml").read_text()
         self.assertIn("uses: ./.github/workflows/windows.yml", both)
         self.assertIn("uses: ./.github/workflows/android.yml", both)
         self.assertEqual(both.count("publish_release: false"), 2)

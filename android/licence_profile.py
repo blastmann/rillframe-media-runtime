@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 PIN = "fdf74f6830c47dbaa8a22ac79726e8303f1db5af"
-CALLER = "blastmann/rillframe-media-runtime/.github/workflows/build-runtime-candidate.yml@refs/heads/main"
+CALLER = "blastmann/rillframe-media-runtime/.github/workflows/android.yml@refs/heads/main"
 ARCHES = ("arm64", "armv7l", "x86_64")
 SCRIPTS = {
     "ffmpeg.sh": (
@@ -55,7 +55,7 @@ def profile_identity(env):
              and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and env.get("GITHUB_REF") == "refs/heads/main"
              and env.get("GITHUB_WORKFLOW_REF") == CALLER and env.get("GITHUB_RUN_ATTEMPT") == "1"
              and re.fullmatch(r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}", env.get("RILLFRAME_CANDIDATE_VERSION",""))
-             and re.fullmatch(r"[0-9a-f]{40}",env.get("GITHUB_SHA","")), "LGPL profile requires fresh unified candidate")
+             and re.fullmatch(r"[0-9a-f]{40}",env.get("GITHUB_SHA","")), "LGPL profile requires fresh standalone candidate")
     return profile
 
 
