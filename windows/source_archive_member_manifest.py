@@ -197,7 +197,9 @@ def long_text(raw):
     return valid_text(raw[:-1].decode("utf-8",errors="strict"))
 
 
-def checked_manifest(path, expected_sha256):
+def checked_manifest(path, expected_sha256, *, filtered_tar=None):
+    # Optional caller-owned TAR stream receives exactly non-.git members;
+    # it is not a publication nor a proof of corresponding-source completeness.
     need(type(expected_sha256) is str and whole.SHA.fullmatch(expected_sha256), "expected independent archive SHA-256")
     expected = handoff.file_identity(path)
     need(expected["sha256"] == expected_sha256 and expected["bytes"] > 0, "source archive digest mismatch")
@@ -221,6 +223,8 @@ def checked_manifest(path, expected_sha256):
                     trailing += len(chunk)
                     header_hash.update(chunk)
                 need(trailing % 512 == 0 and stream.finished, "invalid TAR trailing padding")
+                if filtered_tar is not None:
+                    filtered_tar.write(bytes(1024))
                 break
             header_count += 1
             need(header_count <= 2*MAX_ENTRIES, "TAR header count bound")
@@ -261,6 +265,13 @@ def checked_manifest(path, expected_sha256):
             need(name not in rows and len(rows) < MAX_ENTRIES, "duplicate TAR path or member count bound")
             target = local.get("linkpath",link_override if link_override is not None else raw_target)
             digest = None
+            emit=filtered_tar is not None and ".git" not in name.split("/")
+            if emit:
+                member=tarfile.TarInfo(name)
+                member.type={"file":tarfile.REGTYPE,"directory":tarfile.DIRTYPE,
+                             "symlink":tarfile.SYMTYPE,"hardlink":tarfile.LNKTYPE}[kind]
+                member.mode=mode;member.size=size;member.linkname=target
+                filtered_tar.write(member.tobuf(format=tarfile.PAX_FORMAT,encoding="utf-8",errors="strict"))
             if kind == "file":
                 need(not target, "unexpected regular TAR member link")
                 content_hash = hashlib.sha256()
@@ -268,8 +279,11 @@ def checked_manifest(path, expected_sha256):
                 while remaining:
                     content = stream.exact(min(CHUNK,remaining))
                     content_hash.update(content);remaining -= len(content)
+                    if emit:filtered_tar.write(content)
                 digest = content_hash.hexdigest()
-                header_hash.update(stream.exact(-size % 512))
+                padding=stream.exact(-size % 512)
+                header_hash.update(padding)
+                if emit:filtered_tar.write(bytes(len(padding)))
             elif kind in ("symlink","hardlink"):
                 # Preserve exact target text; do not normalize, open, resolve or
                 # infer the target file bytes. Even external targets are only text.
