@@ -48,7 +48,7 @@ def check_scope(scope,version,pins_sha,producer_tree_sha):
     h.need(set(scope)=={"schema","candidate_version","source_pins_sha256","reviewed_producer_tree_sha256","review_status","source_and_notice_scope_reviewed",
                         "required_corresponding_source_reviewed","replacement_or_relink_route_reviewed",
                         "source_replacement_route","reviewed_omission_categories","reviewed_exact_omissions",
-                        "reviewed_notice_absence_stages","reviewed_linked_source_roles"} and scope["schema"]==SCHEMA
+                        "reviewed_notice_absence_roots","reviewed_linked_source_roles"} and scope["schema"]==SCHEMA
            and scope["candidate_version"]==version and scope["source_pins_sha256"]==pins_sha
            and whole.SHA.fullmatch(producer_tree_sha) and scope["reviewed_producer_tree_sha256"]==producer_tree_sha
            and scope["review_status"]=="INDEPENDENT_SCOPE_REVIEWED" and all(scope[k] is True for k in
@@ -56,8 +56,9 @@ def check_scope(scope,version,pins_sha,producer_tree_sha):
            "missing reviewed candidate distribution scope")
     h.need(isinstance(scope["source_replacement_route"],str) and 40<=len(scope["source_replacement_route"])<=8192,
            "missing documented reviewed source replacement/relink route")
-    cats=scope["reviewed_omission_categories"];exact=scope["reviewed_exact_omissions"];notice=scope["reviewed_notice_absence_stages"]
-    h.need(type(cats) is dict and type(exact) is dict and type(notice) is list and len(cats)<=90 and len(exact)<=90 and len(notice)==len(set(notice)),
+    cats=scope["reviewed_omission_categories"];exact=scope["reviewed_exact_omissions"];notice=scope["reviewed_notice_absence_roots"]
+    h.need(type(cats) is dict and type(exact) is dict and type(notice) is list and len(cats)<=90 and len(exact)<=90 and len(notice)<=512 and len(notice)==len(set(notice))
+           and all(whole.SHA.fullmatch(x) for x in notice),
            "invalid reviewed source omission roles")
     for stage,items in cats.items():
         h.need(type(stage) is str and type(items) is list and len(items)==len(set(items)) and set(items)<=CATEGORY_REVIEWABLE,
@@ -96,15 +97,23 @@ def verify_public_scope(scope,index,notices,run):
     selected=index["source_cache_selection"]
     h.need(len(selected)==90 and len(notices["stages"])==90 and all(notices.get(k)==v for k,v in run.items()),
            "candidate notice/source strategy coverage")
-    seen=set()
+    from candidate_source_scope_report import root_notice_id
+    seen=set();root_ids=set()
     for source,record in selected.items():
         match=whole.CACHE.fullmatch(".cache/downloads/"+Path(source).name)
         h.need(match is not None and match.group(1) not in seen,"candidate source stage identity")
         stage=match.group(1);seen.add(stage)
         h.need(record["unknown_payload_member_count"]==0,f"{stage}: {record['unknown_payload_member_count']} unknown source acquisition payload member(s) may be required; candidate egress blocked")
         h.need(stage in notices["stages"] and notices["stages"][stage]["source_roots"],"candidate public source locator absent")
-        h.need(notices["stages"][stage]["notices"] or stage in scope["reviewed_notice_absence_stages"],
-               f"{stage}: candidate stage missing reviewed notice")
+        stage_notices=notices["stages"][stage];roots=stage_notices["source_roots"];counts={p:0 for p in roots}
+        for notice in stage_notices["notices"]:
+            root=notice["source_root"]
+            h.need(root in roots and notice["source"]==roots[root],"notice source root locator differs from actual acquisition")
+            counts[root]+=1
+        for root,locator in roots.items():
+            identity=root_notice_id(stage,root,locator);root_ids.add(identity)
+            h.need(counts[root]>0 or identity in scope["reviewed_notice_absence_roots"],
+                   f"{stage}: actual source root missing reviewed notice {identity}")
         cats=set(scope["reviewed_omission_categories"].get(stage,[]))
         exact=set(scope["reviewed_exact_omissions"].get(stage,[]))
         for omitted in record["omission_dispositions"]:
@@ -113,7 +122,7 @@ def verify_public_scope(scope,index,notices,run):
         if stage=="50-libopus":
             h.need(record.get("unused_model_profile",{}).get("omitted_member_count")==30,
                    "candidate Opus default-off proof absent")
-    h.need(seen==set(notices["stages"]) and set(scope["reviewed_notice_absence_stages"])<=seen
+    h.need(seen==set(notices["stages"]) and set(scope["reviewed_notice_absence_roots"])<=root_ids
            and set(scope["reviewed_omission_categories"])<=seen and set(scope["reviewed_exact_omissions"])<=seen,
            "candidate reviewed source scope differs")
     for row in index["unresolved_source_policy"]:

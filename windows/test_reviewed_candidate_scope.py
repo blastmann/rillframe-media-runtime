@@ -12,11 +12,11 @@ class Scope(unittest.TestCase):
         source={f"source-cache/{stage}_"+"a"*64+".tar.xz":{"unknown_payload_member_count":0,"omission_dispositions":[],
                  **({"unused_model_profile":{"omitted_member_count":30}} if stage=="50-libopus" else {})} for stage in ids}
         rec={"source_cache_selection":source,"unresolved_source_policy":[],"members":{n:{} for n in ("rebuild/relink-smoke.json","rebuild/uncombined/index.json","rebuild/gme-lgpl-profile.json")},"complete_corresponding_source_verified":False,"actual_linked_component_roles":[{"role_id":"a"*64,"source_role":"stage:00-fixture","required_source_status":"observed_stage_public_source_selection_review_required"}]}
-        notices={"stages":{stage:{"source_roots":{".":{"origin":"https://example.invalid"}},"notices":[{}]} for stage in ids},"complete_notices_verified":False}
+        notices={"stages":{stage:{"source_roots":{".":{"origin":"https://example.invalid"}},"notices":[{"source_root":".","source":{"origin":"https://example.invalid"}}]} for stage in ids},"complete_notices_verified":False}
         scope={"schema":r.SCHEMA,"candidate_version":"0.6.0","source_pins_sha256":"a"*64,"reviewed_producer_tree_sha256":"c"*64,"review_status":"INDEPENDENT_SCOPE_REVIEWED",
                    "source_and_notice_scope_reviewed":True,"required_corresponding_source_reviewed":True,"replacement_or_relink_route_reviewed":True,
                    "source_replacement_route":"fixture exact public source and libmpv replacement route review",
-                   "reviewed_omission_categories":{},"reviewed_exact_omissions":{},"reviewed_notice_absence_stages":[],"reviewed_linked_source_roles":["stage:00-fixture"]}
+                   "reviewed_omission_categories":{},"reviewed_exact_omissions":{},"reviewed_notice_absence_roots":[],"reviewed_linked_source_roles":["stage:00-fixture"]}
         return scope,rec,notices
     def test_scope_explicit_and_unknown_fails(self):
         s,i,n=self.make();r.check_scope(s,"0.6.0","a"*64,"c"*64);r.verify_public_scope(s,i,n,{})
@@ -53,6 +53,21 @@ class Scope(unittest.TestCase):
             git("add","producer.py");git("commit","-qm","unrelated code drift")
             env["GITHUB_SHA"]=git("rev-parse","HEAD")
             with self.assertRaisesRegex(ValueError,"missing reviewed candidate distribution scope"):r.load_review(root,env)
+    def test_mixed_source_roots_exact_notice_or_reviewed_absence(self):
+        from candidate_source_scope_report import root_notice_id
+        s,i,n=self.make();stage=n["stages"]["00-fixture"]
+        child={"origin":"https://example.invalid/child","revision":"a"*40,"kind":"git"}
+        stage["source_roots"]["submodule"]=child
+        with self.assertRaisesRegex(ValueError,"actual source root missing reviewed notice"):r.verify_public_scope(s,i,n,{})
+        s["reviewed_notice_absence_roots"]=[root_notice_id("00-fixture","submodule",child)];r.verify_public_scope(s,i,n,{})
+        stage["source_roots"]["submodule"]={**child,"revision":"b"*40}
+        with self.assertRaises(ValueError):r.verify_public_scope(s,i,n,{})
+        s["reviewed_notice_absence_roots"]=[]
+        stage["notices"].append({"source_root":"submodule","source":stage["source_roots"]["submodule"]})
+        r.verify_public_scope(s,i,n,{})
+        stage["notices"][-1]["source"]=child
+        with self.assertRaises(ValueError):r.verify_public_scope(s,i,n,{})
+
     def test_actual_gme_archive_scope(self):
         r.verify_gme_archive({"libgme.a":{"sha256":"a"*64}},{"verified":{"archive_sha256":"a"*64}})
         with self.assertRaisesRegex(ValueError,"GME actual uncombined archive"):r.verify_gme_archive({"libgme.a":{"sha256":"b"*64}},{"verified":{"archive_sha256":"a"*64}})
@@ -62,7 +77,8 @@ class Scope(unittest.TestCase):
         with self.assertRaises(ValueError):r.check_scope(s,"0.6.0","a"*64,"c"*64)
         del s["reviewed_omission_categories"]["00-fixture"];n["stages"]["00-fixture"]["notices"]=[]
         with self.assertRaises(ValueError):r.verify_public_scope(s,i,n,{})
-        s["reviewed_notice_absence_stages"]=["00-fixture"];r.verify_public_scope(s,i,n,{})
+        from candidate_source_scope_report import root_notice_id
+        s["reviewed_notice_absence_roots"]=[root_notice_id("00-fixture",".",n["stages"]["00-fixture"]["source_roots"]["."])];r.verify_public_scope(s,i,n,{})
         i["actual_linked_component_roles"][0]["required_source_status"]="unresolved_required_source"
         with self.assertRaises(ValueError):r.verify_public_scope(s,i,n,{})
         i["actual_linked_component_roles"][0]["required_source_status"]="observed_stage_public_source_selection_review_required"
