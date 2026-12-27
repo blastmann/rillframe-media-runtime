@@ -23,6 +23,12 @@ FF="/work/producer/work/mpv/ffmpeg"
 SDK_INDEX="sdk-index.json"
 SDK_PLAN="relink-plan.json"
 GENERATED_HEADERS={"config.h","config_components.h","libavutil/ffversion.h","libavutil/avconfig.h"}
+# Exact pkg-config-derived include aliases in the historical configured FFmpeg
+# compiler flags. They are not a general permission to accept parent traversal.
+COMPILE_ALIAS_FLAGS={
+    "-I"+PREFIX+"/lib/pkgconfig/../../include":"include",
+    "-I"+PREFIX+"/lib/pkgconfig/../../include/vpl":"include/vpl",
+}
 MAX_SDK_BYTES=4*1024**3
 
 def need(ok,reason):
@@ -93,6 +99,12 @@ def portable_link(tokens,inputs):
         if token=="-o":
             need(i+1<len(tokens) and tokens[i+1]=="libmpv-2.dll","SDK exact output target")
             output+=["-o","libmpv-2.dll"];outputs+=1;i+=2;continue
+        # The pinned full mpv producer carries its include-only CFLAGS into
+        # the C++ linker argv. Exact historical link evidence confirms this
+        # one joined spelling; no source is compiled by this link action.
+        # Translate to the clean SDK root rather than retaining the old prefix.
+        if token=="-isystem"+PREFIX+"/include":
+            output.append("-isystem"+translate_path(PREFIX+"/include",directory=True));i+=1;continue
         if token=="-L":
             need(i+1<len(tokens),"SDK split library path");output+=["-L",translate_path(tokens[i+1],directory=True)];i+=2;continue
         if token.startswith("-L") and len(token)>2:
@@ -106,11 +118,11 @@ def portable_link(tokens,inputs):
                 elif flag.startswith("/") or flag.lower().endswith((".a",".o",".obj",".res",".def")) and not flag.startswith("-"):
                     converted.append(translate_path(flag))
                 else:
-                    need("/" not in flag and "\\" not in flag,"SDK unsupported linker path-bearing flag")
+                    need("/" not in flag and "\\" not in flag,"SDK unsupported linker path-bearing flag (sha256="+whole.sha(flag.encode("utf-8"))+")")
                     converted.append(flag)
             output.append("-Wl,"+",".join(converted))
         elif token.startswith("-"):
-            need("/" not in token and "\\" not in token,"SDK unsupported driver path-bearing flag")
+            need("/" not in token and "\\" not in token,"SDK unsupported driver path-bearing flag (sha256="+whole.sha(token.encode("utf-8"))+")")
             output.append(token)
         else:
             output.append(translate_path(token))
@@ -130,6 +142,7 @@ def portable_compile(tokens):
         elif token in ("-I","-isystem","-iquote"):path_operand=True
         elif token.startswith(FF+"/"):token=relpath(token,FF)
         elif token.startswith("-I"+FF+"/"):token="-I"+relpath(token[2:],FF)
+        elif token in COMPILE_ALIAS_FLAGS:token="-I../inputs/prefix/"+COMPILE_ALIAS_FLAGS[token]
         elif token.startswith("-I"+PREFIX+"/"):token="-I../inputs/prefix/"+relpath(token[2:],PREFIX)
         elif token.startswith("-isystem"+PREFIX+"/"):token="-isystem../inputs/prefix/"+relpath(token[8:],PREFIX)
         if token.startswith("./") and len(token)>2:token=token[2:]
@@ -153,6 +166,20 @@ def capture_link_plan(runtime_root,material,runtime):
     plan={"inputs":inputs,"toolchain":toolchain,"link_argv":portable_link(flatten(raw,responses),inputs)}
     return plan,roles
 
+def verify_compile_aliases(tokens):
+    present=set(tokens)&set(COMPILE_ALIAS_FLAGS)
+    if not present:return
+    root=Path(PREFIX)
+    # Verify the original configured alias's traversed directories, not merely
+    # a lexical normpath: symlink traversal could select different content.
+    for path in (root,root/"lib",root/"lib/pkgconfig",root/"include"):
+        ordinary(path,True)
+    for flag in present:
+        target=root/COMPILE_ALIAS_FLAGS[flag]
+        ordinary(target,True)
+        need(Path(flag[2:]).resolve(strict=True)==target,"SDK exact configured include alias target differs")
+
+
 def compile_capture(ff,env):
     raw=subprocess.check_output(["make","-n","V=1","-W","libavutil/version.c","libavutil/version.o"],cwd=ff,env=env,timeout=120).decode("utf-8")
     candidates=[]
@@ -160,6 +187,7 @@ def compile_capture(ff,env):
         if "libavutil/version.c" in line and "libavutil/version.o" in line and " -c " in line:
             candidates.append(shlex.split(line))
     need(len(candidates)==1,"SDK exact configured FFmpeg version.c compile command not uniquely observed")
+    verify_compile_aliases(candidates[0])
     dep=ff/"libavutil/version.d"
     text=dep.read_text(encoding="utf-8").replace("\\\n"," ")
     # GCC -MP may append empty phony targets: only the first dependency rule.
