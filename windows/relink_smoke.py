@@ -4,9 +4,12 @@ Run only inside the owned network-isolated candidate guest, after immutable
 original runtime stages have been produced. The modified DLL is never staged.
 """
 from pathlib import Path, PurePosixPath
+from contextlib import contextmanager
+import errno
 import re
 import os
 import shutil
+import stat
 import struct
 import subprocess
 import tarfile
@@ -53,6 +56,57 @@ def parse_smoke(raw,expected):
     m=re.fullmatch(r"api=([0-9]+) marker=([01]) decode=1 eof=1",rows[0])
     need(m and int(m.group(1))>0 and int(m.group(2))==expected,"replacement ABI/marker/decode result differs")
     return {"api_version":int(m.group(1)),"modified_marker":bool(expected),"synthetic_pcm_decoded":True,"eof":True}
+
+def relocate_tree(source, destination):
+    """Move only entries in the owned disposable guest; never copy a lower tree.
+
+    Overlayfs can reject renaming a lower-layer directory with EXDEV even
+    between siblings. Its individual file/symlink renames are still same-mount
+    operations. Recreate only the directory structure in the upper layer,
+    move each leaf without following links, and remove the old directories.
+    Any non-directory EXDEV or other unexpected error fails closed.
+    """
+    need(not os.path.lexists(destination),"SDK isolation destination exists")
+    info=source.lstat()
+    need(stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode),
+         "SDK isolation special entry")
+    try:
+        source.rename(destination)
+        return
+    except OSError as error:
+        if error.errno!=errno.EXDEV or not stat.S_ISDIR(info.st_mode):raise
+    destination.mkdir(mode=0o700)
+    moved=[]
+    try:
+        created=destination.lstat()
+        need((created.st_uid,created.st_gid)==(info.st_uid,info.st_gid),"SDK isolation directory owner differs")
+        for child in sorted(source.iterdir()):
+            relocate_tree(child,destination/child.name)
+            moved.append(child.name)
+        os.chmod(destination,stat.S_IMODE(info.st_mode))
+        os.utime(destination,ns=(info.st_atime_ns,info.st_mtime_ns))
+        source.rmdir()
+    except BaseException:
+        # No compiler/linker is run until concealment has succeeded. Roll
+        # back completed moves; if rollback itself fails the guest is rejected.
+        os.chmod(destination,0o700)
+        for name in reversed(moved):relocate_tree(destination/name,source/name)
+        destination.rmdir()
+        raise
+
+@contextmanager
+def hidden_tree(source,destination):
+    need(source.parent==destination.parent and source.is_dir() and not source.is_symlink(),
+         "SDK isolation root boundary")
+    relocate_tree(source,destination)
+    try:
+        need(not os.path.lexists(source) and destination.is_dir() and not destination.is_symlink(),
+             "SDK original tree not isolated")
+        yield
+    finally:
+        relocate_tree(destination,source)
+        need(source.is_dir() and not source.is_symlink() and not os.path.lexists(destination),
+             "SDK original tree not restored")
 
 def run_guest(work, runtime_root, receipt, env):
     mpv=work/"work/mpv";ff=mpv/"ffmpeg";source=ff/"libavutil/version.c"
@@ -125,29 +179,28 @@ def run_guest(work, runtime_root, receipt, env):
         need(resolved.is_relative_to("/opt/ct-ng"),"SDK selected compiler/archive driver outside pinned cross-toolchain")
     original_members=whole.cmd([env["AR"],"t",str(clean_archive)],capture=True).decode().splitlines()
     need(original_members.count("version.o")==1,"SDK original libavutil version.o archive member")
-    mpv.rename(hidden_mpv)
-    try:
-        Path("/opt/ffbuild").rename(hidden_prefix)
-        try:
-            need(not mpv.exists() and not Path("/opt/ffbuild").exists(),"SDK original source/prefix not isolated")
-            execute(plan["compile_argv"],cwd=clean_ff,execution_env=clean_env)
-            obj=clean_ff/"libavutil/version.o"
-            need(obj.is_file(),"SDK modified LGPL source object not rebuilt")
-            execute([env["AR"],"r",str(clean_archive),str(obj)],cwd=clean,execution_env=clean_env)
-            execute([env["RANLIB"],str(clean_archive)],cwd=clean,execution_env=clean_env)
-            new_archive=whole.file_identity(clean_archive)
-            need(new_archive!=old_archive and whole.file_identity(clean_ff/"config.h")["sha256"]==config_sha,
-                 "SDK modified archive/config identity differs")
-            execute(plan["link_argv"],cwd=clean,execution_env=clean_env)
-            checked_inputs=sdk.validate_clean_map(clean,plan,new_archive)
-            replacement=whole.file_identity(clean/"libmpv-2.dll")
-            need(replacement["sha256"]!=receipt["linked_binary_sha256"],"SDK relinked DLL unchanged")
-            shutil.copyfile(clean/"libmpv-2.dll",dll);modified=probe(1,clean_env)
-            need(baseline["api_version"]==modified["api_version"],"replacement ABI mismatch")
-        finally:
-            hidden_prefix.rename("/opt/ffbuild")
-    finally:
-        hidden_mpv.rename(mpv)
+    prefix=Path("/opt/ffbuild")
+    with hidden_tree(mpv,hidden_mpv), hidden_tree(prefix,hidden_prefix):
+        need(not os.path.lexists(mpv) and not os.path.lexists(prefix),"SDK original source/prefix not isolated")
+        execute(plan["compile_argv"],cwd=clean_ff,execution_env=clean_env)
+        obj=clean_ff/"libavutil/version.o"
+        need(obj.is_file(),"SDK modified LGPL source object not rebuilt")
+        execute([env["AR"],"r",str(clean_archive),str(obj)],cwd=clean,execution_env=clean_env)
+        execute([env["RANLIB"],str(clean_archive)],cwd=clean,execution_env=clean_env)
+        new_archive=whole.file_identity(clean_archive)
+        need(new_archive!=old_archive and whole.file_identity(clean_ff/"config.h")["sha256"]==config_sha,
+             "SDK modified archive/config identity differs")
+        execute(plan["link_argv"],cwd=clean,execution_env=clean_env)
+        checked_inputs=sdk.validate_clean_map(clean,plan,new_archive)
+        replacement=whole.file_identity(clean/"libmpv-2.dll")
+        need(replacement["sha256"]!=receipt["linked_binary_sha256"],"SDK relinked DLL unchanged")
+        shutil.copyfile(clean/"libmpv-2.dll",dll);modified=probe(1,clean_env)
+        need(baseline["api_version"]==modified["api_version"],"replacement ABI mismatch")
+    # Compare the exact original prefix inventory (ordinary bytes, file modes,
+    # and symlink targets) after restoration, not merely the retained copy.
+    restored=scratch/"prefix-restored.json"
+    whole.prefix_inventory(prefix,restored)
+    need(whole.file_identity(restored)==whole.file_identity(work/"prefix-after.json"),"SDK restored prefix differs")
     server=shutil.which("wineserver",path=env["PATH"])
     if server:execute([server,"-w"],timeout=30)
     need(whole.file_identity(original)==whole.file_identity(staged) and whole.file_identity(staged)["sha256"]==receipt["runtime_binary_sha256"]
