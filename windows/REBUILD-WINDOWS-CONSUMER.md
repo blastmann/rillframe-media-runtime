@@ -32,30 +32,60 @@ No host paths, raw link maps, scratch trees or test DLL are released.
   the producer's `build.sh` / recorded offline adapter. A source user can
   modify the LGPL component at this point and rerun those build/link targets.
 
-## Representative tested replacement
+## Executable ordinary relink SDK and representative replacement
 
-In the same isolated candidate build, after original runtime output and
-inputs were staged immutably, the producer verifies that the served FFmpeg
-TAR's `libavutil/version.c` exactly matches the configured source. It
-adds a harmless version/config marker to those served file bytes, then runs:
+The source companion supplies `rebuild/sdk/`: the exact ordinary non-system
+linked archives and application object inputs; portable normalized original
+driver arguments (no raw link map/RSP or host paths); the actual bounded
+generated FFmpeg headers; exact served source-member dependency identities;
+and public pinned cross-toolchain inputs and hashes. The ordinary uncombined
+library index references the SDK archive paths rather than duplicating them.
 
-    make -j4 libavutil/libavutil.a
-    # Install that archive to the configured FFBuild prefix's lib/libavutil.a.
-    ninja -C build libmpv-2.dll
+In the same isolated candidate job the SDK reconstructs the required version.c
+source/header dependency closure from the exact served FFmpeg archive and SDK
+generated headers, recompiles a harmless version/config marker and substitutes
+the resulting object into the ordinary libavutil archive. It executes the
+portable actual link driver using only SDK ordinary inputs and the pinned
+public toolchain. Both original WORK/mpv and original /opt/ffbuild are
+physically hidden during this test. The actual clean GNU map must resolve
+exactly the original ordinary and pinned toolchain inputs, with the one
+modified archive, and no fallback. The original DLL and the modified clean
+SDK DLL are dynamically loaded with the same public libmpv API version,
+checked for expected marker absence/presence and decode a synthetic PCM
+fixture to EOF. The original package remains immutable and the modified
+test DLL is never distributed.
 
-The original DLL and modified DLL are each dynamically loaded by the
-included C smoke harness, using their actual public libmpv header.
-Both must have the same API version, decode the synthetic PCM fixture to
-EOF, and return the expected marker absence/presence. The original
-candidate bytes remain unchanged. The modified DLL is never distributed.
-The exact test inputs/outcome are in `rebuild/relink-smoke.json` and the
-source of the smoke test is in the producer source TAR.
+A recipient may independently reconstruct in a new output root using the
+producer source TAR's `windows/relink_sdk.py` and module closure. Extract
+the ordinary source ZIP parts into a common root and the matching runtime
+ZIP's `sources/ffmpeg.tar.gz`. Run in the documented exact public pinned
+base toolchain (the base OCI digest is in the SDK plan). For a modified
+served FFmpeg version.c:
 
-This is a representative same-run archive replacement/relink using the served
-modified source member and the original configured build. It is not proof
-of a complete clean rebuild from the served companion alone, every possible
-library replacement, exact base toolchain build provenance, patent rights,
-or any particular application/Store installation route. Do not construe
-this candidate documentation as independent legal clearance. Required
-corresponding source, notice and relink scope must be reviewed before any
-public distribution.
+    python3 -B windows/relink_sdk.py \
+      --sdk /served/rebuild/sdk \
+      --ffmpeg-source /served-runtime/sources/ffmpeg.tar.gz \
+      --version-source /modified/version.c --work /output/relink
+
+For another independently rebuilt ordinary static archive, use its exact
+`inputs/...` key and the replacement library (see uncombined/index.json):
+
+    python3 -B windows/relink_sdk.py \
+      --sdk /served/rebuild/sdk \
+      --ffmpeg-source /served-runtime/sources/ffmpeg.tar.gz \
+      --replacement-archive /modified/libgmp.a \
+      --archive-key inputs/prefix/lib/libgmp.a --work /output/relink
+
+The reconstruction validates every supplied SDK input and toolchain hash.
+The output is the replacement libmpv-2.dll, not a signed Store package.
+The included effective source/recipe material provides each component's
+ordinary source-build route for independently rebuilding its library.
+
+Candidate proof is a representative **clean SDK relink** from the served
+source member and exact supplied non-system objects/libraries, no original
+build/prefix fallback. It does not establish a full clean rebuild of every
+source component from the entire companion alone, every possible library
+replacement, exact base toolchain source provenance, patent rights, or
+application/Store installation rights. Required source/notice/relink scope
+and actual linked component roles require independent review before public
+distribution.

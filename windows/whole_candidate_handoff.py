@@ -544,7 +544,7 @@ def bind_direct_input(root, direct_receipt, runtime, run, expected):
 
 def graph_stage(root, up, sources, recipes, base_path, work, original,
                 generated_sha, acquisition_sha, prefix_shas, env, image, expected, runtime_roots,
-                upstream_recipe_archive, upstream_tree, producer_recipe_archive, producer_tree, *, direct_runtime_receipt=None, stage_observation=None, public_source_witnesses=None, opus_profile_proof=None, toolchain_probe=None, gme_profile=None):
+                upstream_recipe_archive, upstream_tree, producer_recipe_archive, producer_tree, *, direct_runtime_receipt=None, stage_observation=None, public_source_witnesses=None, opus_profile_proof=None, toolchain_probe=None, gme_profile=None, sdk_export_root=None):
     """Run on the host before source-cache scratch disappears; verify both parts."""
     run = same_run(env, image)
     runtime_root = root / "runtime"
@@ -604,7 +604,17 @@ def graph_stage(root, up, sources, recipes, base_path, work, original,
     if direct_runtime_receipt is not None and direct_runtime_receipt.get("relink_smoke") is not None:
         import relink_smoke as relink
         relink.verify_receipt(direct_runtime_receipt["relink_smoke"],runtime)
-        bytes_member(stage,relink.PROOF,whole.canonical({**run,**direct_runtime_receipt["relink_smoke"]}))
+        smoke=direct_runtime_receipt["relink_smoke"]
+        bytes_member(stage,relink.PROOF,whole.canonical({**run,**smoke}))
+        import relink_sdk as sdk
+        need(sdk_export_root is not None,"missing mandatory clean SDK export")
+        identity={"bytes":smoke["sdk_export_index_bytes"],"sha256":smoke["sdk_export_index_sha256"]}
+        sdk_index,sdk_plan=sdk.verify_export(sdk_export_root,identity)
+        sdk.verify_portable_plan(sdk_plan,runtime)
+        need(whole.sha(whole.canonical(sdk_plan))==smoke["sdk_plan_sha256"],"SDK plan stage identity")
+        for name,row in sdk_index["members"].items():
+            stage.add("rebuild-sdk/"+name,sdk_export_root/name,row["sha256"],row["bytes"])
+        stage.add("rebuild-sdk/"+sdk.SDK_INDEX,sdk_export_root/sdk.SDK_INDEX,identity["sha256"],identity["bytes"])
     if gme_profile is not None:
         import relink_smoke as relink
         bytes_member(stage,relink.GME_PROOF,whole.canonical({**run,**gme_profile}))

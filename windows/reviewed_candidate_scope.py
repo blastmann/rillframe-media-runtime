@@ -13,7 +13,7 @@ import whole_candidate_handoff as h
 
 SCOPE_PATH="windows/reviewed-public-candidate-scope.json"
 PINS_PATH="windows/public-source-origin-pins.json"
-SCHEMA="windows-reviewed-public-candidate-scope-v1"
+SCHEMA="windows-reviewed-public-candidate-scope-v2"
 # Regenerable or explicit unused/pruned roles can be reviewed by stage/reason.
 # Any other omission requires its exact member-path SHA and stage-specific review.
 CATEGORY_REVIEWABLE={"recipe_removed","pinned_build_recipe_regenerates_autotools",
@@ -22,12 +22,35 @@ CATEGORY_REVIEWABLE={"recipe_removed","pinned_build_recipe_regenerates_autotools
                      "known_autoreconf_generated_link","known_autoreconf_temporary_backup",
                      "known_autoreconf_temporary_cache"}
 
-def check_scope(scope,version,pins_sha):
-    h.need(set(scope)=={"schema","candidate_version","source_pins_sha256","review_status","source_and_notice_scope_reviewed",
+def reviewed_tree_sha(work,revision,*,require_scope=False):
+    """Hash the immutable complete producer tree, excluding exactly the scope blob.
+
+    NUL-delimited Git tree records retain modes, blob/tree/gitlink identities
+    and literal paths. No text normalization or partial directory allowlist.
+    """
+    h.need(whole.HEX.fullmatch(revision),"reviewed producer revision identity")
+    listing=whole.cmd(["git","-C",str(work),"ls-tree","-r","-z","--full-tree",revision],capture=True)
+    h.need(listing.endswith(b"\0"),"reviewed producer tree listing shape")
+    selected=[];scope_count=0;seen=set()
+    for row in listing[:-1].split(b"\0"):
+        meta,sep,path=row.partition(b"\t")
+        h.need(sep and path and path not in seen and re.fullmatch(rb"(100644|100755|120000|160000) (blob|commit) [0-9a-f]{40}",meta),
+               "reviewed producer tree member identity")
+        seen.add(path)
+        if path==SCOPE_PATH.encode("ascii"):
+            h.need(meta.startswith(b"100644 blob "),"reviewed scope must be an ordinary non-executable tracked file")
+            scope_count+=1
+        else:selected.append(row+b"\0")
+    h.need(selected and scope_count in (0,1) and (not require_scope or scope_count==1),"reviewed producer tree/scope coverage")
+    return whole.sha(b"".join(selected))
+
+def check_scope(scope,version,pins_sha,producer_tree_sha):
+    h.need(set(scope)=={"schema","candidate_version","source_pins_sha256","reviewed_producer_tree_sha256","review_status","source_and_notice_scope_reviewed",
                         "required_corresponding_source_reviewed","replacement_or_relink_route_reviewed",
                         "source_replacement_route","reviewed_omission_categories","reviewed_exact_omissions",
-                        "reviewed_notice_absence_stages"} and scope["schema"]==SCHEMA
+                        "reviewed_notice_absence_stages","reviewed_linked_source_roles"} and scope["schema"]==SCHEMA
            and scope["candidate_version"]==version and scope["source_pins_sha256"]==pins_sha
+           and whole.SHA.fullmatch(producer_tree_sha) and scope["reviewed_producer_tree_sha256"]==producer_tree_sha
            and scope["review_status"]=="INDEPENDENT_SCOPE_REVIEWED" and all(scope[k] is True for k in
               ("source_and_notice_scope_reviewed","required_corresponding_source_reviewed","replacement_or_relink_route_reviewed")),
            "missing reviewed candidate distribution scope")
@@ -42,18 +65,29 @@ def check_scope(scope,version,pins_sha):
     for stage,items in exact.items():
         h.need(type(stage) is str and type(items) is list and len(items)<=4096 and len(items)==len(set(items))
                and all(whole.SHA.fullmatch(item) for item in items),"invalid reviewed exact omission identity")
+    roles=scope["reviewed_linked_source_roles"]
+    h.need(type(roles) is list and 0<len(roles)<=512 and len(roles)==len(set(roles))
+           and all(re.fullmatch(r"(?:stage|direct|toolchain):[A-Za-z0-9_.+-]+",role) for role in roles),
+           "missing exact reviewed linked component/source roles")
     return scope
 
 def load_review(work,env):
     path=work/SCOPE_PATH
     expected=env.get("RILLFRAME_REVIEWED_SCOPE_SHA256","")
     h.need(whole.SHA.fullmatch(expected) and path.is_file(),"reviewed candidate scope must be explicitly provided")
+    revision=env.get("GITHUB_SHA","")
+    h.need(whole.HEX.fullmatch(revision) and whole.cmd(["git","-C",str(work),"rev-parse","HEAD"],capture=True).decode().strip()==revision,
+           "reviewed producer checkout revision differs")
+    h.need(not whole.cmd(["git","-C",str(work),"status","--porcelain=v1","-z","--untracked-files=all"],capture=True),
+           "reviewed producer checkout has uncommitted changes")
+    h.ordinary(path)
+    tree=reviewed_tree_sha(work,revision,require_scope=True)
     raw=whole.read(path,512*1024)
     h.need(whole.sha(raw)==expected and raw==whole.cmd(["git","-C",str(work),"show","HEAD:"+SCOPE_PATH],capture=True),
            "reviewed candidate scope changed")
     pins=whole.read(work/PINS_PATH)
     scope=h.read_json(path,512*1024)
-    return check_scope(scope,env["RILLFRAME_CANDIDATE_VERSION"],whole.sha(pins))
+    return check_scope(scope,env["RILLFRAME_CANDIDATE_VERSION"],whole.sha(pins),tree)
 
 def omission_id(role):
     return whole.sha(whole.canonical(role))
@@ -92,10 +126,22 @@ def verify_public_scope(scope,index,notices,run):
         else:
             h.need(omission_id(row) in scope["reviewed_exact_omissions"].get(match.group(1),[]),
                    f"{match.group(1)}: unreviewed unresolved source/rebuild role {row['reason']} {omission_id(row)}")
+    components=index["actual_linked_component_roles"]
+    h.need(0<len(components)<=512,"missing actual linked component closure projection")
+    approved=set(scope["reviewed_linked_source_roles"])
+    for row in components:
+        h.need(row["required_source_status"]!="unresolved_required_source" and row["source_role"] in approved,
+               f"candidate unreviewed actual linked source role {row['role_id']}")
+        if row["source_role"].startswith("stage:"):
+            h.need(row["source_role"].removeprefix("stage:") in seen,"actual linked stage source was not served")
     h.need({"rebuild/relink-smoke.json","rebuild/uncombined/index.json","rebuild/gme-lgpl-profile.json"}<=set(index["members"]),
            "candidate mandatory same-run relink/GME/uncombined archive receipts absent")
     h.need(index.get("complete_corresponding_source_verified") is False and notices.get("complete_notices_verified") is False,
            "candidate scope must not fabricate source/relink completeness")
+
+def verify_gme_archive(libraries,gme):
+    if "libgme.a" in libraries:
+        h.need(libraries["libgme.a"]["sha256"]==gme["verified"]["archive_sha256"],"GME actual uncombined archive differs from LGPL profile")
 
 def digest_zip(z,name):
     import hashlib
@@ -135,9 +181,26 @@ def verify_public_package(output,env,scope,package):
     libraries=uncombined["libraries"]
     h.need(relink.FFMPEG_ARCHIVES<=set(libraries)<=relink.FFMPEG_ARCHIVES|relink.OTHER_LGPL_ARCHIVES and
            libraries["libavutil.a"]["sha256"]==smoke["original_archive_sha256"],"candidate ordinary uncombined library coverage")
+    verify_gme_archive(libraries,gme)
+    sdk_plan=source_json("rebuild/sdk/relink-plan.json")
+    sdk_index=source_json("rebuild/sdk/sdk-index.json")
+    h.need(whole.sha(whole.canonical(sdk_plan))==smoke["sdk_plan_sha256"] and whole.sha(whole.canonical(sdk_index))==smoke["sdk_export_index_sha256"]
+           and smoke["clean_sdk_relink_verified"] is True and smoke["original_prefix_and_work_hidden_during_link"] is True,
+           "candidate clean SDK relink plan identity")
+    for key,row in sdk_plan["inputs"].items():
+        h.need(index["members"]["rebuild/sdk/"+key]==row,"candidate exact necessary SDK input identity")
+    for key,row in sdk_index["members"].items():
+        h.need(index["members"]["rebuild/sdk/"+key]==row,"candidate exact generated SDK input identity")
     for name,row in libraries.items():
-        h.need(index["members"]["rebuild/uncombined/"+name]==row,"candidate exact uncombined archive identity")
+        h.need(row["path"].startswith("rebuild/sdk/inputs/") and index["members"][row["path"]]=={k:row[k] for k in ("bytes","sha256")},
+               "candidate exact uncombined archive identity")
     with zipfile.ZipFile(output/package["runtime"]["name"]) as z:
+        from collections import Counter
+        tc_receipt=whole.json.loads(z.read("licenses/toolchain/same-image.json"),object_pairs_hook=whole.unique_json_object)
+        h.need(all(tc_receipt.get(k)==v for k,v in run.items()) and
+               Counter((r["sha256"],r["bytes"]) for r in tc_receipt["verified"]["linked_toolchain_inputs"])==
+               Counter((r["sha256"],r["bytes"]) for r in sdk_plan["toolchain"].values()),
+               "candidate SDK selected toolchain differs from actual version/input receipt")
         ffmpeg_row=digest_zip(z,"sources/ffmpeg.tar.gz")
         h.need(ffmpeg_row["sha256"]==smoke["served_source_archive_sha256"],"candidate served FFmpeg source/replacement binding")
         path="licenses/third-party/index.json"

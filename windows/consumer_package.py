@@ -26,6 +26,8 @@ import opus_default_off as opus_profile
 import toolchain_notices as tc
 import public_source_notices as notice_policy
 import relink_smoke as relink
+import relink_sdk as sdk
+import candidate_source_scope_report as scope_report
 
 MANDATORY={"runtime/libmpv-2.dll","runtime/LICENSE.LGPL","runtime/build-details.md",
            "sources/mpv.tar.gz","sources/ffmpeg.tar.gz","build/recipe.txt",
@@ -222,7 +224,7 @@ def direct_source_tar(root, rows, name, dest, run):
         plan=profile.material_plan(lock_raw)
         vendor=next(p for p in plan["partitions"] if p["name"]==profile.VENDOR_PARTITION)
         known_archives={"sources/"+r["name"]+"-"+r["version"]+".crate":r["sha256"] for r in vendor["crates"]}
-    producer_files={"sources/producer/windows/relink_smoke.py","sources/producer/windows/relink_smoke.c","sources/producer/windows/public_source_notices.py","sources/producer/windows/toolchain_notices.py","sources/producer/build.sh","sources/producer/windows/ffmpeg-vulkan-portability-subset.patch",
+    producer_files={"sources/producer/windows/candidate_source_scope_report.py","sources/producer/windows/relink_sdk.py","sources/producer/windows/relink_smoke.py","sources/producer/windows/relink_smoke.c","sources/producer/windows/public_source_notices.py","sources/producer/windows/toolchain_notices.py","sources/producer/build.sh","sources/producer/windows/ffmpeg-vulkan-portability-subset.patch",
                     "sources/producer/windows/fresh_whole_prefix.py","sources/producer/windows/direct_media_offline_adapter.py",
                     "sources/producer/windows/public_source_policy.py","sources/producer/windows/public-source-origin-pins.json",
                     "sources/producer/windows/special_source_policy.py","sources/producer/windows/glib_wrap_policy.py",
@@ -300,10 +302,22 @@ def stage_source_companion(root, graph, direct, runtime, output, run):
         stage.add("rebuild/relink-smoke.json",proof_path,row["sha256"],row["bytes"])
         material=h.read_json(root/"runtime/out/build/link-material-preservation.json")
         libraries=relink.selected_lgpl_archives(material,runtime["members"])
-        for name,library in sorted(libraries.items()):
-            stage.add("rebuild/uncombined/"+name,root/"runtime"/library["role"],library["sha256"],library["bytes"])
-        h.bytes_member(stage,"rebuild/uncombined/index.json",whole.canonical({"schema":"windows-observed-uncombined-library-archives-v1",**run,
-            "libraries":{name:{k:v for k,v in library.items() if k!="role"} for name,library in sorted(libraries.items())},
+        sdk_root=root/"graph/rebuild-sdk"
+        identity={"bytes":proof["sdk_export_index_bytes"],"sha256":proof["sdk_export_index_sha256"]}
+        index,plan=sdk.verify_export(sdk_root,identity)
+        roles=sdk.verify_portable_plan(plan,runtime)
+        h.need(whole.sha(whole.canonical(plan))==proof["sdk_plan_sha256"],"clean SDK matching test plan")
+        for name,row in index["members"].items():
+            stage.add("rebuild/sdk/"+name,sdk_root/name,row["sha256"],row["bytes"])
+        stage.add("rebuild/sdk/"+sdk.SDK_INDEX,sdk_root/sdk.SDK_INDEX,identity["sha256"],identity["bytes"])
+        role_paths={}
+        for key,row in plan["inputs"].items():
+            target="rebuild/sdk/"+key
+            stage.add(target,root/"runtime"/roles[key],row["sha256"],row["bytes"])
+            role_paths[roles[key]]=target
+        h.need(all(library["role"] in role_paths for library in libraries.values()),"uncombined archives outside clean SDK")
+        h.bytes_member(stage,"rebuild/uncombined/index.json",whole.canonical({"schema":"windows-observed-uncombined-library-archives-v2",**run,
+            "libraries":{name:{**{k:v for k,v in library.items() if k!="role"},"path":role_paths[library["role"]]} for name,library in sorted(libraries.items())},
             "complete_relink_rights_reviewed":False}))
     if tc.PROBE in source_rows:
         for role in (*[tc.ROOT+n for n in tc.PINS],tc.PROBE):
@@ -428,7 +442,18 @@ This is not a complete-source or license/rights/relink approval. Exact Git-admin
 reconstitution, generated inputs, base toolchain source and a successful independent
 source rebuild/relink have not been verified. Do not publish or update client locks.
 """)
+    linked_roles=[]
+    if "stage-observer/resolution.json" in source_rows:
+        observed={}
+        for role in ("stage-observer/stage-plan.json","stage-observer/resolution.json"):
+            path=root/"graph"/role
+            h.need(h.file_identity(path)==source_rows[role],"actual linked component projection source identity")
+            observed[role]=h.read_json(path)
+        material_path=root/"runtime/out/build/link-material-preservation.json"
+        h.need(h.file_identity(material_path)==runtime["members"]["out/build/link-material-preservation.json"],"actual linked component projection material identity")
+        linked_roles=scope_report.actual_roles(observed["stage-observer/stage-plan.json"],observed["stage-observer/resolution.json"],h.read_json(material_path))
     receipt=stage.receipt("source-companion-index.json",{"schema":"windows-source-companion-candidate-v1",**run,**h.NEGATIVE,
+             "actual_linked_component_roles":linked_roles,
              "status":"LOCAL_FILTERED_SOURCE_ASSEMBLY_NOT_COMPLETENESS","source_cache_selection":selected,
              "unresolved_source_policy":unresolved,"public_source_policy_complete":False,
              "base_toolchain_full_source_verified":False,"bytes_uploaded":False})
@@ -493,6 +518,11 @@ def stage_consumer_candidate(root,result,output,scratch,env):
     stage,receipt=stage_source_companion(root,stage_receipts["graph"],stage_receipts["direct"],stage_receipts["runtime"],scratch,run)
     public_notice_entries={n:(stage.root/n,row) for n,row in stage.rows.items() if n.startswith("licenses/third-party/")}
     source=stage_source_zip_parts(stage,receipt,output,run["candidate_version"])
+    if receipt["actual_linked_component_roles"]:
+        notice_index=h.read_json(stage.root/"licenses/third-party/index.json")
+        report=scope_report.review_report(receipt,notice_index,receipt["actual_linked_component_roles"],run)
+        destination=output.parent/scope_report.REPORT
+        with destination.open("xb") as stream:stream.write(report)
     runtime=stage_runtime_zip(root/"runtime",stage_receipts["runtime"],run,source["index_sha256"],
                               output/f"rillframe-media-windows-x64-{run['candidate_version']}.zip",toolchain_entries,public_notice_entries)
     manifest={"schema":"windows-consumer-candidate-package-set-v1",**run,**h.NEGATIVE,"status":"LOCAL_CONSUMER_LAYOUT_AND_FILTERED_SOURCE_ONLY",

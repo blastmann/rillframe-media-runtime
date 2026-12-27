@@ -5,6 +5,7 @@ original runtime stages have been produced. The modified DLL is never staged.
 """
 from pathlib import Path, PurePosixPath
 import re
+import os
 import shutil
 import struct
 import subprocess
@@ -76,13 +77,13 @@ def run_guest(work, runtime_root, receipt, env):
     exe=scratch/"probe.exe";dll=scratch/"libmpv-2.dll"
     c_source=Path(__file__).with_name("relink_smoke.c")
     log=scratch/"commands.log"
-    def execute(args,*,cwd=scratch,timeout=600):
+    def execute(args,*,cwd=scratch,timeout=600,execution_env=env):
         # Only the owned isolated guest; logs never leave local scratch.
         with log.open("ab") as fp:
-            subprocess.run(args,cwd=cwd,env=env,stdin=subprocess.DEVNULL,stdout=fp,stderr=subprocess.STDOUT,timeout=timeout,check=True)
+            subprocess.run(args,cwd=cwd,env=execution_env,stdin=subprocess.DEVNULL,stdout=fp,stderr=subprocess.STDOUT,timeout=timeout,check=True)
         need(log.stat().st_size<=16*1024**2,"replacement local log cap")
-    def probe(expected):
-        p=subprocess.run(["wine",str(exe),str(expected)],cwd=scratch,env=env,stdin=subprocess.DEVNULL,
+    def probe(expected,execution_env=env):
+        p=subprocess.run(["wine",str(exe),str(expected)],cwd=scratch,env=execution_env,stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=90,check=True)
         need(len(p.stdout)<=1024**2,"replacement smoke output cap")
         return parse_smoke(p.stdout,expected)
@@ -92,20 +93,61 @@ def run_guest(work, runtime_root, receipt, env):
         wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(48000)
         wav.writeframes(struct.pack("<48000h",*(1000 if i%32<16 else -1000 for i in range(48000))))
     shutil.copyfile(original,dll);baseline=probe(0)
-    source.write_bytes(modified_source(served_raw))
-    execute(["make","-j4","libavutil/libavutil.a"],cwd=ff)
-    built=ff/"libavutil/libavutil.a";new_archive=whole.file_identity(built)
-    need(new_archive!=old_archive,"modified LGPL archive did not rebuild")
-    shutil.copyfile(built,archive)
-    need(whole.file_identity(archive)==new_archive and whole.file_identity(ff/"config.h")["sha256"]==config_sha,
-         "modified archive/config identity differs")
-    # Force the actual existing linker target to rebuild, not its cached output.
-    linked.rename(scratch/"original-linked.dll")
-    execute(["ninja","-C",str(mpv/"build"),"libmpv-2.dll"],cwd=mpv)
-    replacement=whole.file_identity(linked)
-    need(replacement["sha256"]!=receipt["linked_binary_sha256"],"relinked DLL unchanged")
-    shutil.copyfile(linked,dll);modified=probe(1)
-    need(baseline["api_version"]==modified["api_version"],"replacement ABI mismatch")
+    # Construct the exact portable SDK solely from immutable retained actual
+    # linked inputs and the served source archive/generated header closure.
+    import relink_sdk as sdk
+    material=whole.json.loads((runtime_root/"out/build/link-material-preservation.json").read_bytes())
+    plan,roles=sdk.capture_link_plan(runtime_root,material,receipt)
+    plan["compile_argv"],required=sdk.compile_capture(ff,env)
+    export=scratch/"sdk-export";export.mkdir()
+    review=scratch/"review-source";review.mkdir()
+    plan["source_members"],plan["generated_members"]=sdk.stage_served_sources(ff,served,required,review,export)
+    plan.update(schema="windows-clean-relink-sdk-v1",pinned_base_image=whole.BASE,served_ffmpeg_source_sha256=served_identity["sha256"])
+    sdk.verify_portable_plan(plan,receipt)
+    export_identity=sdk.export_sdk(review,export,plan)
+    clean=scratch/"clean-sdk";clean.mkdir()
+    sdk.materialize_inputs(clean,runtime_root,plan,roles)
+    clean_ff=sdk.materialize_served_source(clean,export,served,plan)
+    clean_source=clean_ff/"libavutil/version.c"
+    need(whole.read(clean_source)==served_raw,"clean SDK served source mismatch")
+    clean_source.write_bytes(modified_source(served_raw))
+    clean_archive=clean/"inputs/prefix/lib/libavutil.a"
+    need(whole.file_identity(clean_archive)==old_archive,"clean SDK original archive differs")
+    # Physically hide both original writable build and dependency prefix. The
+    # linker/compile stage can only resolve clean SDK bytes or exact pinned tools.
+    hidden_mpv=work/"work/mpv-original-hidden"
+    hidden_prefix=Path("/opt/ffbuild-original-hidden")
+    need(not hidden_mpv.exists() and not hidden_prefix.exists(),"SDK isolation target exists")
+    clean_env={k:v for k,v in env.items() if k not in {"LIBRARY_PATH","CPATH","C_INCLUDE_PATH","CPLUS_INCLUDE_PATH","PKG_CONFIG_PATH"}}
+    clean_env["PATH"]=":".join(p for p in env["PATH"].split(":") if p and not p.startswith(("/opt/ffbuild",str(mpv))))
+    for tool in (plan["compile_argv"][0],plan["link_argv"][0],env["AR"],env["RANLIB"]):
+        resolved=Path(shutil.which(tool,path=clean_env["PATH"])).resolve()
+        need(resolved.is_relative_to("/opt/ct-ng"),"SDK selected compiler/archive driver outside pinned cross-toolchain")
+    original_members=whole.cmd([env["AR"],"t",str(clean_archive)],capture=True).decode().splitlines()
+    need(original_members.count("version.o")==1,"SDK original libavutil version.o archive member")
+    mpv.rename(hidden_mpv)
+    try:
+        Path("/opt/ffbuild").rename(hidden_prefix)
+        try:
+            need(not mpv.exists() and not Path("/opt/ffbuild").exists(),"SDK original source/prefix not isolated")
+            execute(plan["compile_argv"],cwd=clean_ff,execution_env=clean_env)
+            obj=clean_ff/"libavutil/version.o"
+            need(obj.is_file(),"SDK modified LGPL source object not rebuilt")
+            execute([env["AR"],"r",str(clean_archive),str(obj)],cwd=clean,execution_env=clean_env)
+            execute([env["RANLIB"],str(clean_archive)],cwd=clean,execution_env=clean_env)
+            new_archive=whole.file_identity(clean_archive)
+            need(new_archive!=old_archive and whole.file_identity(clean_ff/"config.h")["sha256"]==config_sha,
+                 "SDK modified archive/config identity differs")
+            execute(plan["link_argv"],cwd=clean,execution_env=clean_env)
+            checked_inputs=sdk.validate_clean_map(clean,plan,new_archive)
+            replacement=whole.file_identity(clean/"libmpv-2.dll")
+            need(replacement["sha256"]!=receipt["linked_binary_sha256"],"SDK relinked DLL unchanged")
+            shutil.copyfile(clean/"libmpv-2.dll",dll);modified=probe(1,clean_env)
+            need(baseline["api_version"]==modified["api_version"],"replacement ABI mismatch")
+        finally:
+            hidden_prefix.rename("/opt/ffbuild")
+    finally:
+        hidden_mpv.rename(mpv)
     server=shutil.which("wineserver",path=env["PATH"])
     if server:execute([server,"-w"],timeout=30)
     need(whole.file_identity(original)==whole.file_identity(staged) and whole.file_identity(staged)["sha256"]==receipt["runtime_binary_sha256"]
@@ -116,17 +158,27 @@ def run_guest(work, runtime_root, receipt, env):
             "original_config_sha256":config_sha,"modified_source_sha256":whole.sha(modified_source(source_raw)),
             "original_source_sha256":whole.sha(source_raw),"ffmpeg_revision":FFMPEG_REV,
             "served_source_archive_sha256":served_identity["sha256"],"served_source_member_verified":True,"full_companion_only_rebuild_verified":False,
+            "clean_sdk_relink_verified":True,"original_prefix_and_work_hidden_during_link":True,"clean_sdk_linked_input_count":checked_inputs,
+            "source_dependency_count":len(required),"sdk_export_index_sha256":export_identity["sha256"],"sdk_export_index_bytes":export_identity["bytes"],
+            "sdk_plan_sha256":whole.sha(whole.canonical(plan)),
             "baseline":baseline,"replacement":modified,"test_dll_uploaded":False,"complete_relink_rights_reviewed":False}
 
 def verify_receipt(receipt,runtime):
     need(type(receipt) is dict and set(receipt)=={"schema","original_runtime_sha256","original_linked_sha256","original_archive_sha256",
          "modified_archive_sha256","modified_linked_sha256","original_config_sha256","modified_source_sha256","original_source_sha256","ffmpeg_revision",
-         "baseline","replacement","test_dll_uploaded","complete_relink_rights_reviewed","served_source_archive_sha256","served_source_member_verified","full_companion_only_rebuild_verified"} and receipt["schema"]=="windows-libavutil-relink-smoke-v1"
+         "baseline","replacement","test_dll_uploaded","complete_relink_rights_reviewed","served_source_archive_sha256","served_source_member_verified","full_companion_only_rebuild_verified",
+         "clean_sdk_relink_verified","original_prefix_and_work_hidden_during_link","clean_sdk_linked_input_count","source_dependency_count",
+         "sdk_export_index_sha256","sdk_export_index_bytes","sdk_plan_sha256"} and receipt["schema"]=="windows-libavutil-relink-smoke-v1"
          and receipt["original_runtime_sha256"]==runtime["runtime_binary_sha256"] and receipt["original_linked_sha256"]==runtime["linked_binary_sha256"]
          and receipt["original_archive_sha256"]==runtime["members"][ARCHIVE_ROLE]["sha256"]
          and receipt["original_config_sha256"]==runtime["members"]["out/build/config.h"]["sha256"] and receipt["ffmpeg_revision"]==FFMPEG_REV
          and receipt["served_source_archive_sha256"]==runtime["members"]["out/sources/ffmpeg.tar.gz"]["sha256"]
          and receipt["served_source_member_verified"] is True and receipt["full_companion_only_rebuild_verified"] is False
+         and receipt["clean_sdk_relink_verified"] is True and receipt["original_prefix_and_work_hidden_during_link"] is True
+         and type(receipt["clean_sdk_linked_input_count"]) is int and receipt["clean_sdk_linked_input_count"]>0
+         and type(receipt["source_dependency_count"]) is int and receipt["source_dependency_count"]>0
+         and type(receipt["sdk_export_index_bytes"]) is int and 0<receipt["sdk_export_index_bytes"]<=1024*1024
+         and whole.SHA.fullmatch(receipt["sdk_export_index_sha256"]) and whole.SHA.fullmatch(receipt["sdk_plan_sha256"])
          and receipt["test_dll_uploaded"] is False and receipt["complete_relink_rights_reviewed"] is False,
          "replacement smoke original candidate binding")
     for key in ("modified_archive_sha256","modified_linked_sha256","modified_source_sha256","original_source_sha256"):
