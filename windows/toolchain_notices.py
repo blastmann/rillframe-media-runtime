@@ -6,11 +6,15 @@ from pathlib import PurePosixPath
 import re
 
 GCC_COMMIT="78d4ac73dd391005b895a6148cd9831e28e1208b"
-MINGW_COMMIT="9b3dd0125792fe94d16cacdc596dbd42fca1b369"
+# The pinned cross profile starts with MinGW 14. The reviewed 10-mingw
+# recipe installs headers, CRT and winpthreads from this exact overlay.
+BASE_MINGW_COMMIT="9b3dd0125792fe94d16cacdc596dbd42fca1b369"
+MINGW_COMMIT="fa932e4a585d459b0bb63ffae29fd74b8a67a24a"
 GCC_REPO="https://github.com/gcc-mirror/gcc"
 MINGW_REPO="https://github.com/mingw-w64/mingw-w64"
 GCC_VERSION="16.2.0"
-MINGW_VERSION="14.0.0"
+BASE_MINGW_VERSION="14.0.0"
+MINGW_VERSION="15.0.0"
 TARGET="x86_64-w64-mingw32"
 ROOT="toolchain-notices/"
 PROBE=ROOT+"same-image.json"
@@ -24,7 +28,7 @@ PINS={
     "mingw/COPYING.MinGW-w64.txt":(MINGW_REPO,MINGW_COMMIT,"COPYING.MinGW-w64/COPYING.MinGW-w64.txt","decbf46bde9d87a0c2250fe33ece1b7e0724ee6e"),
 }
 
-# Fixed output: three identity lines and one digest/size per actual linked input.
+# Fixed output: five identity lines and one digest/size per actual linked input.
 # Paths are used only in an argv passed into the exact fresh image and never
 # exported in the receipt. Resolve and confine each before hashing.
 SCRIPT=r"""
@@ -58,7 +62,7 @@ def verify_probe(raw,material):
     rows=linked_rows(material)
     need(len(raw)<=128*1024,"toolchain probe cap")
     lines=raw.decode("ascii").splitlines()
-    expected=[GCC_VERSION,TARGET,"#define __MINGW64_VERSION_BUGFIX 0","#define __MINGW64_VERSION_MAJOR 14","#define __MINGW64_VERSION_MINOR 0"]
+    expected=[GCC_VERSION,TARGET,"#define __MINGW64_VERSION_BUGFIX 0","#define __MINGW64_VERSION_MAJOR 15","#define __MINGW64_VERSION_MINOR 0"]
     need(lines[:5]==expected and len(lines)==5+len(rows),"toolchain release version/target mismatch")
     selected=[]
     for line,row in zip(lines[5:],rows):
@@ -70,7 +74,9 @@ def verify_probe(raw,material):
     return {"schema":"windows-toolchain-version-notice-v1","gcc_version":GCC_VERSION,"target":TARGET,
             "mingw_version":MINGW_VERSION,"linked_toolchain_inputs":selected,
             "public_release_source_locators":[{"name":"GCC","source":GCC_REPO+"/tree/"+GCC_COMMIT},
-             {"name":"MinGW-w64","source":MINGW_REPO+"/tree/"+MINGW_COMMIT}],
+             {"name":"MinGW-w64 overlay","source":MINGW_REPO+"/tree/"+MINGW_COMMIT},
+             {"name":"MinGW-w64 base profile","source":MINGW_REPO+"/tree/"+BASE_MINGW_COMMIT}],
+            "mingw_base_profile_version":BASE_MINGW_VERSION,
             "exact_base_build_source_verified":False,"runtime_exception_eligibility_verified":False,
             "complete_corresponding_source_verified":False,"release_authorized":False}
 
@@ -82,4 +88,7 @@ def notice_rows(root):
         need(0<len(raw)<=128*1024 and hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()==oid,
              "exact public toolchain license text changed")
         output[name]={"source":repo+"/blob/"+commit+"/"+path,"git_blob":oid,"sha256":hashlib.sha256(raw).hexdigest(),"bytes":len(raw)}
+        if repo==MINGW_REPO:
+            # Both exact upstream trees contain these identical notice blobs.
+            output[name]["base_profile_source"]=repo+"/blob/"+BASE_MINGW_COMMIT+"/"+path
     return output
