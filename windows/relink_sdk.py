@@ -132,6 +132,7 @@ def portable_compile(tokens):
         elif token.startswith("-I"+FF+"/"):token="-I"+relpath(token[2:],FF)
         elif token.startswith("-I"+PREFIX+"/"):token="-I../inputs/prefix/"+relpath(token[2:],PREFIX)
         elif token.startswith("-isystem"+PREFIX+"/"):token="-isystem../inputs/prefix/"+relpath(token[8:],PREFIX)
+        if token.startswith("./") and len(token)>2:token=token[2:]
         need((not token.startswith("/") or token.startswith(TOOL+"/")) and PREFIX not in token and BUILD not in token and FF not in token
              and not any(c in token for c in (";","|","&","$","`","<",">","\n","\r","\\")),"SDK unsupported compile argument")
         result.append(token)

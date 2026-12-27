@@ -50,6 +50,7 @@ class CleanSdk(unittest.TestCase):
     def test_compile_flags_and_clean_map_reject_fallback(self):
         argv=["x86_64-w64-mingw32-gcc","-isystem","/opt/ffbuild/include","-I.","-c","libavutil/version.c","-o","libavutil/version.o"]
         self.assertIn("../inputs/prefix/include",s.portable_compile(argv))
+        self.assertIn("libavutil/version.c",s.portable_compile([x.replace("libavutil/","./libavutil/") for x in argv]))
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve();clean=root/"clean";archive=clean/"inputs/prefix/lib/libavutil.a";archive.parent.mkdir(parents=True);archive.write_bytes(b"modified")
             tool=root/"tool";tool.mkdir();sys=tool/"gcc.a";sys.write_bytes(b"system")
