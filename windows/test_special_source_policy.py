@@ -98,7 +98,7 @@ docker run -v "${DL_SCRIPT_DIR}":/stages -v "${PWD}/scripts.d":/scripts.d -v "${
             iconv=root/"iconv"
             outer,outer_tree=create(iconv,{"configure.ac":b"configure\n"})
             gnulib=iconv/"gnulib"
-            commit,tree=create(gnulib,{"lib/gnulib.c":b"gnulib\n"})
+            commit,tree=create(gnulib,{"lib/gnulib.c":b"gnulib\n",".env":b"unreviewed\n"})
             digest="b"*64
             pin={"gnulib_commit":commit,"gnulib_tree":tree,"download_command_sha256":digest,
                  "origin":"https://example.invalid/iconv","gnulib_origin":"https://example.invalid/gnulib"}
@@ -109,14 +109,19 @@ docker run -v "${DL_SCRIPT_DIR}":/stages -v "${PWD}/scripts.d":/scripts.d -v "${
             with patch.object(special,"ICONV_COMMIT",outer):
                 result=special.final_witness(root,special.ICONV,digest,[repo],pins,pre,archive_cwd=iconv)
                 self.assertEqual([r["path"] for r in result["selected"]],["configure.ac","gnulib/lib/gnulib.c"])
-                self.assertTrue(result["tracked_selection_complete"])
+                self.assertFalse(result["tracked_selection_complete"])
+                self.assertEqual(result["excluded"],[{"path":"gnulib/.env","reason":"sensitive_name_unreviewed"}])
                 self.assertEqual(result["archive_root_relative"],"iconv")
+                for invalid in ("iconv/../bad","iconv/","iconv//bad"):
+                    with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                        special.final_witness(root,special.ICONV,digest,[repo],pins,
+                            {**pre,"excluded":[{"path":invalid,"reason":"sensitive_name_unreviewed"}]},archive_cwd=iconv)
                 with self.assertRaisesRegex(ValueError,"archive root differs"):
                     special.final_witness(root,special.ICONV,digest,[repo],pins,pre,archive_cwd=root)
                 # Upstream tar executes after cd iconv, not at WORKDIR.
                 source=root/"source.tar.xz"
                 with tarfile.open(source,"w:xz") as tar:
-                    for rel in ("configure.ac","gnulib/lib/gnulib.c"):
+                    for rel in ("configure.ac","gnulib/lib/gnulib.c","gnulib/.env"):
                         tar.add(iconv/rel,arcname=rel,recursive=False)
                 dest=root/"selected.tar.xz"
                 receipt=package.source_without_git(source,handoff.file_identity(source),dest,result)
