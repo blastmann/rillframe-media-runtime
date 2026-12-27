@@ -117,6 +117,8 @@ class IndexTests(unittest.TestCase):
             original = original.replace("FROM base AS combine-layer\n", "FROM base AS combine-layer\nCOPY --link --from=mingw /opt/mingw/. /\n")
             original = original.replace("COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX\n",
                 "COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX\nCOPY --link --from=combine-layer /opt/mingw/. /\n")
+            graph_pin=patch.object(p,"ROOT_COPY_GRAPH_SHA256",whole.sha(original.encode()))
+            graph_pin.start(); self.addCleanup(graph_pin.stop)
         archive=self.root/"actual.tar.xz"
         tar(archive,[("./COPYING",b"notice bytes"),("./src/a.c",b"source")])
         archive_id=handoff.file_identity(archive)

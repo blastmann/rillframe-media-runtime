@@ -121,9 +121,18 @@ contains these two ordered root copies:
 - `COPY --link --from=combine-layer /opt/mingw/. /` in the final image.
 
 Observe both exact source snapshots in the existing graph. Only when the
-original validated graph contains the exact two operations in those ordered
-destinations, create two separate witness stages from the original pinned
-base. Each uses a fixed readonly BuildKit bind of its *entire source stage
+original validated graph has the exact SHA-256
+`d67007030e178ea327b60f03014c95d306a3f42d51a67aad25371a8e2f26e79a` and
+contains the two operations in those ordered destinations, create two separate
+witness stages from the original pinned base. This pin is the independently
+reproduced original generator output and the actual 0.5.8 receipt's original
+graph digest. It covers the complete instruction stream, including the 73
+ordered combine COPYs and three final COPYs followed by the six-field
+FF_CONFIGURE/FF_CFLAGS/FF_CXXFLAGS/FF_LDFLAGS/FF_LDEXEFLAGS/FF_LIBS ENV
+continuation. Any changed instruction (including injected RUN or ENV, base
+alias mutation, altered ENV continuation or changed COPY order) remains
+unresolved even if the root COPY text matches. No future graph is admitted
+solely on the root COPY list. Each uses a fixed readonly BuildKit bind of its *entire source stage
 root*, not a bind of the `/opt/mingw` child. This preserves visibility of any
 alias at `/opt` or `/opt/mingw` before observing the copied overlay's `opt`
 ancestor and `ffbuild` leaf. The guest requires the source mount-table entry

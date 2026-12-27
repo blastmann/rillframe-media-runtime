@@ -23,6 +23,13 @@ MAX_PAYLOAD = 8 * whole.GIB
 MAX_CACHE = 6 * whole.GIB
 MAX_RECEIPT_METADATA = 64*1024**2
 ROOT_COPY_SCOPE_SCHEMA = "windows-whole-root-copy-scope-v1"
+# Exact original pinned generator output independently reproduced from COMMIT
+# and confirmed by the authenticated 0.5.8 candidate (run 52039496252).
+# This binds every instruction, not only the two root COPY lines: combine is
+# 73 ordered COPYs, final is three COPYs followed by the six-field FF_* ENV.
+# No new RUN, ENV, base mutation or other graph shape can lift the blanket
+# unresolved condition without an independent review and updated graph pin.
+ROOT_COPY_GRAPH_SHA256 = "d67007030e178ea327b60f03014c95d306a3f42d51a67aad25371a8e2f26e79a"
 ROOT_COPY_OPERATIONS = (
     ("mingw", "combine-layer", "COPY --link --from=mingw /opt/mingw/. /"),
     ("combine-layer", "final", "COPY --link --from=combine-layer /opt/mingw/. /"),
@@ -62,9 +69,10 @@ def artifact_identity(row):
 
 
 def root_copy_scope_supported(plan):
-    """Only the exact two observed ordered root-copy operations are supported."""
+    """Only the exact reviewed original graph and ordered root copies qualify."""
     return (type(plan) is list and bool(plan) and
-            all(d["unverified_prefix_copy_operations"] == [v[2] for v in ROOT_COPY_OPERATIONS]
+            all(d["original_graph_sha256"] == ROOT_COPY_GRAPH_SHA256 and
+                d["unverified_prefix_copy_operations"] == [v[2] for v in ROOT_COPY_OPERATIONS]
                 for d in plan))
 
 
