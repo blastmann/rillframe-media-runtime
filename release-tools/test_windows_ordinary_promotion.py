@@ -56,7 +56,7 @@ def build_files(*, source_drift=False, runtime_drift=False, complete=False, bad_
                 **({"unused_model_profile":{"omitted_member_count":30}} if stage=="50-libopus" else {})}
             notice=f"licenses/third-party/{stage}/0001-LICENSE";raw=b"synthetic fixture license"
             files[notice]=src_files[notice]=raw
-            notices[stage]={"source_roots":{".":locator},"notices":[{"source_root":".","source":locator,"path":notice,**identity(raw)}]}
+            notices[stage]={"source_roots":{".":locator},"notices":[{"source_root":".","source":locator,"path":notice,"source_path":"LICENSE","relative_path":"LICENSE",**identity(raw)}]}
         notice_index=w.whole.canonical({**run,"stages":notices,"complete_notices_verified":False})
         files["licenses/third-party/index.json"]=src_files["licenses/third-party/index.json"]=notice_index
         files["licenses/toolchain/same-image.json"]=w.whole.canonical({**run,"verified":{"linked_toolchain_inputs":[]}})
