@@ -3,6 +3,9 @@
 > Historical workflow and run record. The unified dispatcher has been archived
 > byte-for-byte; use the independent Android and Windows whole-runtime workflows
 > for new builds. Its inspection identity is retained for historical runs only.
+> Statements below about blocked Windows promotion describe those historical
+> candidates, not the separately reviewed ordinary Windows release route.
+> See [current Windows release procedure](BUILDING.md#windows-reviewed-release).
 
 Use the existing independent media-runtime repository and the canonical full
 Windows and Android producers, not a different repository or component proof

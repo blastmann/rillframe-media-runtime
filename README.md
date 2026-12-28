@@ -11,8 +11,8 @@ Third-party sources, binaries, and toolchains retain their own licenses.
 
 | Platform | Current status | Build guide |
 | --- | --- | --- |
-| **Android / Android TV** (`arm64-v8a`, `armeabi-v7a`, `x86_64`) | CI, unified candidate, local Ubuntu 24.04 build, and standalone evaluation pre-release supported (default FFmpeg GPL + `version3`) | [BUILDING.md#android-and-android-tv](BUILDING.md#android-and-android-tv) |
-| **Windows x64** (`libmpv-2.dll` + static FFmpeg) | Evaluation and proof candidates only; release promotion is **blocked** pending source, notice, link closure, and relink review | [BUILDING.md#windows-x64](BUILDING.md#windows-x64) |
+| **Android / Android TV** (`arm64-v8a`, `armeabi-v7a`, `x86_64`) | Independent CI, local Ubuntu 24.04 build, and standalone evaluation release supported (default FFmpeg GPL + `version3`) | [BUILDING.md#android-and-android-tv](BUILDING.md#android-and-android-tv) |
+| **Windows x64** (`libmpv-2.dll` + static FFmpeg) | Independent full-graph CI and reviewed ordinary package release supported ([Windows 0.6.0](https://github.com/blastmann/rillframe-media-runtime/releases/tag/windows-v0.6.0)); source, notice, link closure and relink review remain mandatory for each new candidate | [BUILDING.md#windows-x64](BUILDING.md#windows-x64) |
 
 ## Quick start
 
@@ -39,14 +39,15 @@ inputs, outputs, and troubleshooting.
 
 ## Evaluation releases & licensing
 
-Only an ordinary artifact from a fresh, first-attempt manual dispatch of
+For Android, only an ordinary artifact from a fresh, first-attempt manual dispatch of
 standalone [android.yml](.github/workflows/android.yml) on `main` with
 `candidate_version` left blank and `publish_release` unchecked can be promoted
 via [promote-runtime.yml](.github/workflows/promote-runtime.yml). Historical
 unified candidates are inspection-only. The independent Windows whole-runtime
 producer requires reviewed source, notice and relink evidence before ordinary
-candidate intake. See
+candidate intake and exact-ticket promotion. See
 [BUILDING.md#android-evaluation-release](BUILDING.md#android-evaluation-release)
+and [Windows reviewed release](BUILDING.md#windows-reviewed-release)
 for the validation and promotion steps.
 
 The active workflows are Android, Windows whole-runtime, and promotion.
@@ -54,7 +55,7 @@ Legacy proof workflows and their exact recipe bytes are preserved outside the
 Actions workflow directory (see [archived workflows](docs/experiments/workflows)).
 Runtime candidate artifacts are separate from published versioned releases;
 published versioned releases
-are **evaluation pre-releases**, not redistribution approval. Device/runtime
+are dependency packages, not commercial/Store rights approval. Device/runtime
 testing is separate; review all upstream licenses, corresponding sources,
 notices, toolchain terms, and relinking obligations before public distribution.
 
