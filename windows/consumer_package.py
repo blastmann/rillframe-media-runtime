@@ -487,6 +487,13 @@ reconstitution, generated inputs, base toolchain source and a successful indepen
 source rebuild/relink have not been verified. Do not publish or update client locks.
 """)
     linked_roles=[]
+    resource_proof=runtime.get("mpv_resource_proof")
+    if resource_proof is not None:
+        h.need("stage-observer/resolution.json" in source_rows and "rebuild/relink-smoke.json" in stage.rows and scope_report.RESOURCE_SDK in plan["inputs"],
+               "resource actual independently exercised SDK input absent")
+        scope_report.validate_resource_proof(resource_proof,run,object_identity=plan["inputs"][scope_report.RESOURCE_SDK],
+                                            archive_identity=runtime["members"]["out/sources/mpv.tar.gz"])
+        h.need(h.file_identity(root/"runtime"/scope_report.RESOURCE_MEMBER)==resource_proof["object"],"resource actual retained object changed")
     if "stage-observer/resolution.json" in source_rows:
         observed={}
         for role in ("stage-observer/stage-plan.json","stage-observer/resolution.json"):
@@ -495,9 +502,11 @@ source rebuild/relink have not been verified. Do not publish or update client lo
             observed[role]=h.read_json(path)
         material_path=root/"runtime/out/build/link-material-preservation.json"
         h.need(h.file_identity(material_path)==runtime["members"]["out/build/link-material-preservation.json"],"actual linked component projection material identity")
-        linked_roles=scope_report.actual_roles(observed["stage-observer/stage-plan.json"],observed["stage-observer/resolution.json"],h.read_json(material_path))
+        linked_roles=scope_report.actual_roles(observed["stage-observer/stage-plan.json"],observed["stage-observer/resolution.json"],h.read_json(material_path),
+                                             resource_proof=resource_proof,run=run)
     receipt=stage.receipt("source-companion-index.json",{"schema":"windows-source-companion-candidate-v1",**run,**h.NEGATIVE,
-             "actual_linked_component_roles":linked_roles,
+             "actual_linked_component_roles":linked_roles,"mpv_resource_proof":resource_proof,
+             "mpv_resource_diagnostic":runtime.get("mpv_resource_diagnostic"),
              "status":"LOCAL_FILTERED_SOURCE_ASSEMBLY_NOT_COMPLETENESS","source_cache_selection":selected,
              "unresolved_source_policy":unresolved,"public_source_policy_complete":False,
              "base_toolchain_full_source_verified":False,"bytes_uploaded":False})
