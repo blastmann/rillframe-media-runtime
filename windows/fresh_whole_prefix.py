@@ -799,6 +799,15 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
                 need(witness_raw==canonical(witness) and witness.get("stage")==name and witness.get("download_command_sha256")==dh
                      and witness.get("source_rights_reviewed") is False and witness.get("complete_corresponding_source_verified") is False,"public source witness identity")
                 public_witnesses[archive.name]={"path":witness_path.name,"sha256":sha(witness_raw),"bytes":len(witness_raw)}
+                # Those exact vendor witnesses have no post-build omission
+                # transformation. Check the count/byte policy here as well so
+                # a changed scope fails before the expensive graph/runtime.
+                import public_source_notices as notice_policy
+                if name in notice_policy.VENDOR_NOTICE_PROFILES:
+                    need(witness.get("locked_vendor_members_verified") is True,"missing verified vendor notice witness")
+                    notices,_=notice_policy.selected_notices(witness)
+                    print(f"RF_PUBLIC_NOTICE_PREFLIGHT {name} count={len(notices)} "
+                          f"bytes={sum(r['row']['bytes'] for r in notices.values())}",flush=True)
         need(shutil.disk_usage(temp).free>=15*GIB,"insufficient scratch after source acquisition")
         observer_context=None;observer_plan=None;observer_collection=None;observer_receipts=None;observer_summary=None
         observer_bundle=None;graph_filename="Dockerfile"
