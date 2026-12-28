@@ -128,6 +128,36 @@ class WrapChecks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"exceeds cap"):
                 wrap.verify(root,pin)
 
+    def test_zero_meson_directory_lock_is_verified_not_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            top=Path(d);root=top/"acq";root.mkdir();pin=fixture(root)
+            lock=root/"subprojects/.wraplock"
+            lock.write_bytes(b"")
+            proof=wrap.verify(root,pin)
+            self.assertEqual(proof["verified_meson_wrap_lock"][0]["path"],"subprojects/.wraplock")
+            self.assertEqual(proof["verified_meson_wrap_lock"][0]["bytes"],0)
+            base={"schema":policy.SCHEMA,"stage":wrap.STAGE,"status":"PINNED_PUBLIC_GIT_TRACKED_SELECTION",
+                  "complete_corresponding_source_verified":False,"source_rights_reviewed":False,"selected":[],"excluded":[]}
+            witness=wrap.combine(base,proof)
+            def stage_archive(name):
+                out=top/name
+                with tarfile.open(out,"w:xz") as t:
+                    for path in sorted(root.rglob("*")):
+                        if path.is_file():t.add(path,arcname=path.relative_to(root).as_posix(),recursive=False)
+                return out
+            wrap_row,reason=policy.generated_record(root,wrap.WRAP,hashlib.sha256((root/wrap.WRAP).read_bytes()).hexdigest())
+            self.assertIsNone(reason);witness["selected"].append(wrap_row)
+            raw=stage_archive("raw.tar.xz")
+            result=package.source_without_git(raw,handoff.file_identity(raw),top/"filtered.tar.xz",witness)
+            self.assertEqual(result["unknown_payload_member_count"],0)
+            self.assertEqual(result["generated_meson_wrap_lock_omission"]["members"],witness["verified_meson_wrap_lock"])
+            with tarfile.open(top/"filtered.tar.xz","r:xz") as t:self.assertNotIn("subprojects/.wraplock",t.getnames())
+            lock.write_bytes(b"not a lock")
+            with self.assertRaises(ValueError):wrap.verify(root,pin)
+            changed=stage_archive("changed.tar.xz")
+            with self.assertRaisesRegex(ValueError,"omitted verified acquisition bytes differ"):
+                package.source_without_git(changed,handoff.file_identity(changed),top/"changed-filtered.tar.xz",witness)
+
     def test_unknown_extracted_file_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);pin=fixture(root);(root/wrap.PREFIX/".env").write_bytes(b"unknown")

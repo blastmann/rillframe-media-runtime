@@ -802,6 +802,14 @@ def run(*, local_handoff_review=None, direct_offline_runtime=False, observe_stag
                 # Those exact vendor witnesses have no post-build omission
                 # transformation. Check the count/byte policy here as well so
                 # a changed scope fails before the expensive graph/runtime.
+                if name=="10-glib":
+                    import source_archive_member_manifest as acquisition_manifest
+                    import public_source_policy as acquisition_policy
+                    observed=acquisition_manifest.checked_manifest(archive,row["sha256"])
+                    unknown=acquisition_policy.unknown_acquisition_rows(observed["members"],witness)
+                    if unknown:
+                        print("RF_UNKNOWN_ACQUISITION_PREFLIGHT 10-glib "+canonical(acquisition_policy.unknown_acquisition_diagnostic(unknown)).decode("ascii").strip(),flush=True)
+                    need(not unknown,"GLib unknown source acquisition member; candidate blocked before graph")
                 import public_source_notices as notice_policy
                 if name in notice_policy.VENDOR_NOTICE_PROFILES:
                     need(witness.get("locked_vendor_members_verified") is True,"missing verified vendor notice witness")

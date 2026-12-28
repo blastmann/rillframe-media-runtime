@@ -26,6 +26,82 @@ class PublicSourceTests(unittest.TestCase):
         self.assertEqual([x["update"] for x in librsvg["known_unacquired_gitlinks"]],["none","none"])
         self.assertEqual(librsvg["vendor_receipt"]["vendor"]["registry_packages"],350)
 
+    def test_exact_generated_windows_credentials_module_is_public_source_not_a_secret(self):
+        row={"path":"vendor/windows-sys-0.59.0/src/Windows/Win32/Security/Credentials/mod.rs","type":"file","mode":0o644,"bytes":56550,
+             "content_sha256":"84b0634b59b1d591fcb4c11b95bbb80d61d4642f7341c3c1b6c83abbd5a62faf","link_target":None}
+        commit="31435de9d76fddd38f6dcc31d4014574cebb2092"
+        self.assertTrue(p.secret_name(row["path"]))
+        self.assertTrue(p.public_vendor_binding(row,commit,True))
+        for bad in ({**row,"bytes":1},{**row,"content_sha256":"a"*64},{**row,"mode":0o755},{**row,"path":row["path"]+".bak"},
+                    {**row,"path":"tests/keys/id_rsa"}):
+            self.assertFalse(p.public_vendor_binding(bad,commit,True))
+        self.assertFalse(p.public_vendor_binding(row,commit,False))
+        self.assertFalse(p.public_vendor_binding(row,"96cfcc3fd91df21ba982117dc8459f293837c908",True))
+
+    def test_public_binding_source_archive_retains_exact_content_only(self):
+        import io,tarfile
+        import consumer_package as package
+        import source_archive_member_manifest as archive
+        import whole_candidate_handoff as handoff
+        commit="31435de9d76fddd38f6dcc31d4014574cebb2092"
+        name="vendor/windows-sys-0.59.0/src/Windows/Win32/Security/Credentials/mod.rs"
+        raw=b"pub mod platform_api;"; digest=hashlib.sha256(raw).hexdigest()
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t).resolve();source=root/"source.tar.xz"
+            with tarfile.open(source,"w:xz") as z:
+                row=tarfile.TarInfo(name);row.size=len(raw);row.mode=0o644;z.addfile(row,io.BytesIO(raw))
+            identity=handoff.file_identity(source);selected=archive.checked_manifest(source,identity["sha256"])["members"]
+            witness={"schema":p.SCHEMA,"stage":"50-rav1e","status":"PINNED_PUBLIC_GIT_TRACKED_SELECTION","source_rights_reviewed":False,
+                     "complete_corresponding_source_verified":False,"git_repository":{"commit":commit},"locked_vendor_members_verified":True,
+                     "selected":selected,"excluded":[]}
+            with patch.dict(p.PUBLIC_VENDOR_BINDINGS,{(commit,name):(len(raw),digest)}):
+                result=package.source_without_git(source,identity,root/"filtered.tar.xz",witness)
+                self.assertEqual(result["unknown_payload_member_count"],0)
+                with tarfile.open(root/"filtered.tar.xz","r:xz") as z:self.assertEqual(z.extractfile(name).read(),raw)
+                for i,bad in enumerate(({**witness,"stage":"99-librsvg"},{**witness,"locked_vendor_members_verified":False},
+                                        {**witness,"git_repository":{"commit":"a"*40}})):
+                    with self.assertRaisesRegex(ValueError,"unreviewed sensitive"):
+                        package.source_without_git(source,identity,root/f"bad-{i}.tar.xz",bad)
+
+    def test_unknown_acquisition_report_only_bounded_hashed_paths(self):
+        known={"path":"src.c","type":"file","bytes":1};excluded={"path":"test.zip","reason":"nested_archive_unreviewed"}
+        raw=[known,{"path":"test.zip","type":"file","bytes":1},{"path":".git/config","type":"file","bytes":20},
+             {"path":"dir","type":"directory","bytes":0}]+[{"path":f"unknown/credentials-{i}","type":"file","bytes":i} for i in range(40)]
+        unknown=p.unknown_acquisition_rows(raw,{"selected":[known],"excluded":[excluded]})
+        self.assertEqual(len(unknown),40)
+        report=p.unknown_acquisition_diagnostic(unknown)
+        self.assertEqual(report["count"],40);self.assertEqual(len(report["members"]),32)
+        self.assertNotIn("credentials",str(report));self.assertEqual(report["members"][0]["path_sha256"],hashlib.sha256(b"unknown/credentials-0").hexdigest())
+        # No source disposition is silently granted to an unknown member.
+        self.assertEqual(len(p.unknown_acquisition_rows(raw,{"selected":[known],"excluded":[excluded]})),40)
+
+    def test_pinned_vendor_fixture_archive_remains_opaque_and_exact(self):
+        import io,tarfile
+        import consumer_package as package
+        import source_archive_member_manifest as archive
+        import whole_candidate_handoff as handoff
+        commit="31435de9d76fddd38f6dcc31d4014574cebb2092";name="vendor/flate2-1.1.2/tests/good-file.gz"
+        expected={"path":name,"type":"file","mode":0o644,"bytes":6766,"content_sha256":"87296963e53024a74752179ce7e54087565d358a85d3e65c3b37ef36eaa3d4a6","link_target":None}
+        self.assertTrue(p.public_vendor_archive(expected,commit,True))
+        self.assertFalse(p.public_vendor_archive({**expected,"content_sha256":"0"*64},commit,True))
+        raw=b"\x1f\x8bexact synthetic opaque fixture";digest=hashlib.sha256(raw).hexdigest()
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t).resolve();source=root/"source.tar.xz"
+            with tarfile.open(source,"w:xz") as z:
+                row=tarfile.TarInfo(name);row.size=len(raw);row.mode=0o644;z.addfile(row,io.BytesIO(raw))
+            identity=handoff.file_identity(source);selected=archive.checked_manifest(source,identity["sha256"])["members"]
+            witness={"schema":p.SCHEMA,"stage":"50-rav1e","status":"PINNED_PUBLIC_GIT_TRACKED_SELECTION","source_rights_reviewed":False,
+                     "complete_corresponding_source_verified":False,"git_repository":{"commit":commit},"locked_vendor_members_verified":True,
+                     "selected":selected,"excluded":[]}
+            with patch.dict(p.PUBLIC_VENDOR_ARCHIVES,{(commit,name):(len(raw),digest)}):
+                result=package.source_without_git(source,identity,root/"filtered.tar.xz",witness)
+                self.assertEqual(result["unknown_payload_member_count"],0)
+                with tarfile.open(root/"filtered.tar.xz","r:xz") as z:self.assertEqual(z.extractfile(name).read(),raw)
+                for i,bad in enumerate(({**witness,"stage":"99-librsvg"},{**witness,"locked_vendor_members_verified":False},
+                                        {**witness,"git_repository":{"commit":"a"*40}},{**witness,"selected":[{**selected[0],"content_sha256":"a"*64}]})):
+                    with self.assertRaisesRegex(ValueError,"unreviewed sensitive or nested"):
+                        package.source_without_git(source,identity,root/f"bad-{i}.tar.xz",bad)
+
     def test_finite_reviewed_checkout_stage_descriptors(self):
         pins=p.public_pins(Path(__file__).with_name("public-source-origin-pins.json"))["ordinary_git"]
         counts={"45-libffi":4,"45-libsamplerate":1,"45-xxhash":5,"45-zstd":33,

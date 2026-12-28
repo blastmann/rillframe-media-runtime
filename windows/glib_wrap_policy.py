@@ -17,6 +17,7 @@ CACHE = "subprojects/packagecache/proxy-libintl-0.5.tar.gz"
 PREFIX = "subprojects/proxy-libintl-0.5"
 ARCHIVE_ROOT = "proxy-libintl-0.5"
 MESON_MARKER = ".meson-subproject-wrap-hash.txt"
+MESON_LOCK = "subprojects/.wraplock"
 FILES = {"COPYING", "README.md", "libintl.c", "libintl.h", "meson.build"}
 MAX_ARCHIVE = 1024 * 1024
 MAX_MEMBER = 256 * 1024
@@ -109,6 +110,16 @@ def verify(root, pin):
         regenerated.append(record)
         omitted.append({"path":marker_path,"reason":"verified_meson_wrap_hash_marker",
                         "content_sha256":marker_digest})
+    locks=[]
+    if os.path.lexists(root/MESON_LOCK):
+        # Meson 1.12.1 DirectoryLock opens .wraplock with w+ then closes it
+        # without removal. Accept only an actual empty ordinary lock file.
+        need(read_ordinary(root,MESON_LOCK,0)==b"","nonempty Meson directory lock")
+        lock_digest=hashlib.sha256(b"").hexdigest()
+        record,reason=policy.generated_record(root,MESON_LOCK,lock_digest)
+        need(reason is None and record["mode"]&0o111==0,"Meson directory lock mode/disposition drift")
+        locks.append(record)
+        omitted.append({"path":MESON_LOCK,"reason":"verified_meson_directory_lock","content_sha256":lock_digest})
     selected=[]
     for name,(checksum,mode) in sorted(members.items()):
         path=PREFIX+"/"+name
@@ -117,7 +128,7 @@ def verify(root, pin):
              "glib extracted member mode or disposition drift")
         selected.append(row)
     return {"selected":selected,
-            "excluded":omitted,"verified_meson_wrap_markers":regenerated,
+            "excluded":omitted,"verified_meson_wrap_markers":regenerated,"verified_meson_wrap_lock":locks,
             "wrap_origin":pin["wrap_source_url"],"wrap_git_blob":pin["wrap_git_blob"],
             "wrap_archive_sha256":digest,"wrap_archive_bytes":len(compressed)}
 
@@ -136,6 +147,7 @@ def combine(base, evidence):
             "selected":sorted(selected,key=lambda x:x["path"]),
             "excluded":sorted(excluded,key=lambda x:x["path"]),
             "verified_meson_wrap_markers":evidence["verified_meson_wrap_markers"],
+            "verified_meson_wrap_lock":evidence["verified_meson_wrap_lock"],
             "wrap_origin":evidence["wrap_origin"],"wrap_git_blob":evidence["wrap_git_blob"],
             "wrap_archive_sha256":evidence["wrap_archive_sha256"],
             "wrap_archive_bytes":evidence["wrap_archive_bytes"]}
