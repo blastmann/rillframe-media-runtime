@@ -94,6 +94,32 @@ class NoticeTest(unittest.TestCase):
             self.assertEqual(captured,{name:raw for name in selected})
             self.assertTrue(all(n.notice_bytes(value,selected[name])==raw for name,value in captured.items()))
 
+    def test_exact_embedded_profiles_match_actual_source_pins(self):
+        pins=json.loads(pathlib.Path(__file__).with_name("public-source-origin-pins.json").read_bytes())
+        download,roots=n.EMBEDDED_NOTICE_PROFILES["50-ffnvcodec"]
+        pinned=pins["custom_git"]["50-ffnvcodec"]
+        self.assertEqual(download,pinned["download_command_sha256"])
+        self.assertEqual({root:(origin,revision) for root,(origin,revision,_) in roots.items()},
+                         {root:(v["public_origin"],v["actual_commit"]) for root,v in pinned["root_origins"].items()})
+        self.assertEqual([len(paths) for _,_,paths in roots.values()],[6,5,5])
+        download,roots=n.EMBEDDED_NOTICE_PROFILES["50-kvazaar"]
+        pinned=pins["recursive_git"]["50-kvazaar"]
+        self.assertEqual(download,pinned["download_command_sha256"])
+        self.assertEqual(roots["greatest"][1],next(x["commit"] for x in pinned["git_repositories"] if x["relative_repository"]=="greatest"))
+
+    def test_pinned_greatest_embedded_notice_witness(self):
+        witness={"schema":"windows-public-ordinary-git-source-witness-v1","status":"PINNED_PUBLIC_GIT_TRACKED_SELECTION","stage":"50-kvazaar","download_command_sha256":"dcd1d439a70f698b6bf8e8489f21c917c750147c4b5815dd45383ea36a2accaf",
+                 "public_origin":"https://github.com/ultravideo/kvazaar.git","git_repository":{"relative_repository":".","commit":"e5f407fb94639e54ad9be62013d692dd0445fbbf"},
+                 "acquired_gitlinks":[{"path":"greatest","public_origin":"https://github.com/ultravideo/greatest.git","commit":"60e25ce7658ced49f03b52ac14c553cf6ea33de4"}],
+                 "selected":[{"path":"greatest/greatest.h","type":"file","mode":420,"bytes":42375,"content_sha256":"ff7cb575671f6b1766b3d85ef43585fc6a8de627cb379c7bad49b1a3ce8ec3a0","link_target":None}]}
+        selected,_=n.selected_notices(witness)
+        self.assertEqual(set(selected),{"greatest/greatest.h"})
+        self.assertEqual(n.notice_size(selected["greatest/greatest.h"]),797)
+        for change in ({"download_command_sha256":"0"*64},{"acquired_gitlinks":[]},
+                       {"selected":[{**witness["selected"][0],"content_sha256":"0"*64}]},
+                       {"selected":[]}):
+            with self.assertRaises(ValueError):n.selected_notices({**witness,**change})
+
     def test_no_unknown_or_binary_notice(self):
         self.assertFalse(n.selected_notices({"selected":[self.fixture("LICENSE",b"test")]})[0])
         row=self.fixture("LICENSE",b"\x00bad")

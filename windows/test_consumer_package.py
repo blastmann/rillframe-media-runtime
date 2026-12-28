@@ -79,6 +79,44 @@ class PackageFixtures(unittest.TestCase):
             self.assertEqual(set(z.getnames()),set(docs)|{"Cargo.lock"})
             self.assertEqual(z.extractfile("Cargo.lock").read(),lock_raw)
 
+    def test_pinned_embedded_notice_prefix_keeps_complete_witnessed_header(self):
+        stage="50-kvazaar";origin="https://public.example/fixture.git";commit="c"*40;download="d"*64
+        root="greatest";name=root+"/greatest.h"
+        prefix=b"/* Copyright synthetic fixture; permission text. */"
+        raw=prefix+b"x"*(c.notice_policy.MAX_NOTICE+1-len(prefix))
+        expected=(len(raw),whole.sha(raw),len(prefix),whole.sha(prefix))
+        source=self.root/"embedded.tar.xz"
+        def make_tar(path,data):
+            with tarfile.open(path,"w:xz",format=tarfile.PAX_FORMAT) as z:
+                info=tarfile.TarInfo(name);info.mode=0o644;info.size=len(data);z.addfile(info,io.BytesIO(data))
+        make_tar(source,raw);identity=h.file_identity(source)
+        witness={"schema":policy.SCHEMA,"status":"PINNED_PUBLIC_GIT_TRACKED_SELECTION","source_rights_reviewed":False,
+                 "complete_corresponding_source_verified":False,"tracked_selection_complete":True,"stage":stage,
+                 "download_command_sha256":download,"explicit_source_roots":{root:{"public_origin":origin,"actual_commit":commit}},
+                 "selected":archive.checked_manifest(source,identity["sha256"])["members"],"excluded":[]}
+        profile=(download,{root:(origin,commit,{"greatest.h":expected})})
+        with patch.dict(c.notice_policy.EMBEDDED_NOTICE_PROFILES,{stage:profile}):
+            selected,roots=c.notice_policy.selected_notices(witness);record=selected[name]
+            self.assertEqual(c.notice_policy.notice_size(record),len(prefix))
+            captured={};dest=self.root/"filtered-embedded.tar.xz"
+            self.assertEqual(c.source_without_git(source,identity,dest,witness,captured)["unknown_payload_member_count"],0)
+            self.assertEqual(captured["files"][name],(prefix,record))
+            with tarfile.open(dest,"r:xz") as z:self.assertEqual(z.extractfile(name).read(),raw)
+            self.assertGreater(len(raw),c.notice_policy.MAX_NOTICE)
+            notice={"source_path":name,"source":record["source"],"source_root":record["root"],"relative_path":record["relative_path"],
+                    "bytes":len(prefix),"sha256":whole.sha(prefix),"embedded":record["embedded"]}
+            c.notice_policy.verify_embedded_notice_index(stage,{"source_roots":roots,"notices":[notice]})
+            for bad in ([],[{**notice,"sha256":"0"*64}],[{**notice,"embedded":{**notice["embedded"],"offset":1}}],[notice,notice]):
+                with self.assertRaises(ValueError):c.notice_policy.verify_embedded_notice_index(stage,{"source_roots":roots,"notices":bad})
+            # Even unchanged prefix with changed trailing source bytes fails
+            # the full-member pin, not just the prefix hash.
+            altered=self.root/"changed.tar.xz";make_tar(altered,raw[:-1]+b"y")
+            with self.assertRaisesRegex(ValueError,"pinned embedded notice capture differs"):
+                c.source_without_git(altered,h.file_identity(altered),self.root/"changed-filtered.tar.xz",witness,{})
+            with self.assertRaisesRegex(ValueError,"pinned embedded notice capture request"):
+                archive.checked_manifest(source,identity["sha256"],filtered_tar=io.BytesIO(),allowed_paths={name},capture_paths={name},captured={},
+                    capture_prefixes={name:{**record["embedded"],"offset":1}})
+
     def test_chained_source_symlink_cannot_escape(self):
         rows={"dir":{"path":"dir","type":"directory","link_target":None},
               "dir/ln":{"path":"dir/ln","type":"symlink","link_target":".."},
