@@ -51,6 +51,34 @@ class PackageFixtures(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Git-admin source link"):
             c.source_without_git(bad,h.file_identity(bad),self.root/"bad-clean.tar.xz",self.witness(bad))
 
+    def test_reviewed_vendor_count_propagates_through_actual_source_filter_and_capture(self):
+        stage="99-librsvg"
+        origin,commit,tree,download,_,packages=c.notice_policy.VENDOR_NOTICE_PROFILES[stage]
+        license_raw=b"synthetic ordinary license\n";lock_raw=b"synthetic locked registry fixture\n"
+        docs={f"vendor/crate-{i//2:04d}/LICENSE-{'MIT' if i%2 else 'APACHE'}":license_raw for i in range(518)}
+        source=self.root/"vendor.tar.xz"
+        with tarfile.open(source,"w:xz",format=tarfile.PAX_FORMAT) as z:
+            for name,raw in {**docs,"Cargo.lock":lock_raw}.items():
+                info=tarfile.TarInfo(name);info.mode=0o644;info.size=len(raw);z.addfile(info,io.BytesIO(raw))
+        identity=h.file_identity(source);members=archive.checked_manifest(source,identity["sha256"])["members"]
+        witness={"schema":policy.SCHEMA,"status":"PINNED_PUBLIC_GIT_TRACKED_SELECTION","source_rights_reviewed":False,
+                 "complete_corresponding_source_verified":False,"tracked_selection_complete":True,
+                 "stage":stage,"download_command_sha256":download,"public_origin":origin,
+                 "git_repository":{"relative_repository":".","commit":commit,"tree":tree},
+                 "locked_vendor_members_verified":True,"selected":members,"excluded":[]}
+        # Synthetic lock content is explicit in this fixture only; the real
+        # profile's lock digest is tested against checked-in source pins.
+        with patch.dict(c.notice_policy.VENDOR_NOTICE_PROFILES,{stage:(origin,commit,tree,download,whole.sha(lock_raw),packages)}):
+            captured={};dest=self.root/"filtered.tar.xz"
+            result=c.source_without_git(source,identity,dest,witness,captured)
+        self.assertEqual(result["unknown_payload_member_count"],0)
+        self.assertEqual(result["members"],519)
+        self.assertEqual({k:v[0] for k,v in captured["files"].items()},docs)
+        self.assertTrue(all(v[1]["relative_path"]==k for k,v in captured["files"].items()))
+        with tarfile.open(dest,"r:xz") as z:
+            self.assertEqual(set(z.getnames()),set(docs)|{"Cargo.lock"})
+            self.assertEqual(z.extractfile("Cargo.lock").read(),lock_raw)
+
     def test_chained_source_symlink_cannot_escape(self):
         rows={"dir":{"path":"dir","type":"directory","link_target":None},
               "dir/ln":{"path":"dir/ln","type":"symlink","link_target":".."},

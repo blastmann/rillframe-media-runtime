@@ -202,7 +202,8 @@ def source_without_git(source,row,dest,witness, notice_capture=None):
         notices,roots=notice_policy.selected_notices(witness) if notice_capture is not None else ({},{})
         captured={}
         old=archive.checked_manifest(source,row["sha256"],filtered_tar=filtered,allowed_paths=allowed,validate_content=check_source_content,
-                                     capture_paths=set(notices) if notice_capture is not None else None,captured=captured if notice_capture is not None else None)
+                                     capture_paths=set(notices) if notice_capture is not None else None,captured=captured if notice_capture is not None else None,
+                                     capture_limit=notice_policy.stage_notice_limit(witness) if notice_capture is not None else notice_policy.MAX_STAGE_NOTICES)
     observed={r["path"]:r for r in old["members"]}
     h.need(all(observed.get(name)==value for name,value in expected.items()),"tracked source acquisition bytes/mode differ from cache")
     generated_omissions=generated_omission_projection(witness)
@@ -398,8 +399,12 @@ def stage_source_companion(root, graph, direct, runtime, output, run):
             captured={}
             record=source_without_git(root/"graph"/name,row,dest,witness,captured)
             notices=[]
+            stage_notice_bytes=sum(len(raw) for raw,_ in captured["files"].values())
+            print(f"RF_PUBLIC_NOTICE_STAGE {witness['stage']} count={len(captured['files'])} bytes={stage_notice_bytes} "
+                  f"aggregate_bytes={notice_bytes_total+stage_notice_bytes}",file=sys.stderr,flush=True)
             for i,(path,(raw,info)) in enumerate(sorted(captured["files"].items()),1):
-                notice_bytes_total+=len(raw);h.need(notice_bytes_total<=notice_policy.MAX_TOTAL,"aggregate public notices byte cap")
+                notice_bytes_total+=len(raw);h.need(notice_bytes_total<=notice_policy.MAX_TOTAL,
+                    f"{witness['stage']}: aggregate public notices byte cap ({notice_bytes_total}/{notice_policy.MAX_TOTAL})")
                 target=f"licenses/third-party/{witness['stage']}/{i:04d}-{PurePosixPath(path).name}"
                 h.bytes_member(stage,target,raw)
                 notices.append({"path":target,"source_path":path,"source":info["source"],"source_root":info["root"],

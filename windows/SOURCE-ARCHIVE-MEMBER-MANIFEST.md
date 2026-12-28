@@ -75,3 +75,36 @@ All source assembly, complete corresponding source, actual link closure,
 distribution rights, notice completeness, exact selected member occurrence,
 relink, release and consumer lock gates remain false. This is not permission
 for any private storage or public artifact upload.
+
+
+## Exact locked-vendor notice path bound
+
+Normal candidate run 52203558656 / job 161430707051 built the complete
+dependency graph (2,884 seconds), actual runtime, clean SDK relink, and
+local verified copyout. Packaging then failed at the ordinary public notice
+selector's 512-path bound. The failure log did not print the stage.
+Independent checksum-verified replay of the pinned librsvg Cargo.lock
+(350 registry packages) using 282 exact crates produced 518 eligible
+ordinary notice paths, totaling only 2,524,994 bytes, and each exact
+notice passed the existing text/hash check. The old selector rejects
+this lower-bound set. Rav1e has 275 locked registry packages.
+
+The ordinary 512 path limit remains unchanged. For the two individually
+pinned acquisition stages, only the exact already checksum-verified vendor
+witness (origin, commit, tree, acquisition recipe digest, exact effective
+Cargo.lock digest) receives two additional path slots per locked registry
+package, allowing 1,062 and 1,212 paths respectively. This is a count budget,
+not a promise that every package has exactly two notices. The archive
+reader accepts only those explicit fixed bounds or the default 512, with
+the sole caller deriving the limit from the same verified witness. It
+captures every selected path, preserving separate exact identities and
+source locators; no license text is dropped or coalesced. The per-file
+256 KiB limit, 24 MiB aggregate stage/total byte limits, exact archive/member
+digest, ordinary file and text requirements are unchanged. Future logs
+report only public stage name, selected count and bytes; errors distinctly
+report count and byte caps. The same exact two vendor witness bounds are
+also checked during existing acquisition, before starting the expensive
+graph; actual later capture and byte verification still run. Scope,
+relink/decode, full ordinary package
+and actual publication gates remain mandatory. A successful local pinned
+subset replay is not a successful next hosted candidate.

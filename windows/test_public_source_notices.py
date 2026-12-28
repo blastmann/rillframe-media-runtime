@@ -5,6 +5,8 @@ import pathlib
 import tempfile
 import tarfile
 import lzma
+import json
+from unittest.mock import patch
 import public_source_notices as n
 import source_archive_member_manifest as archive
 
@@ -33,6 +35,65 @@ class NoticeTest(unittest.TestCase):
             self.assertEqual(captured,{name:raw for name in selected})
             with self.assertRaises(ValueError):archive.checked_manifest(path,hashlib.sha256(path.read_bytes()).hexdigest(),
                 filtered_tar=io.BytesIO(),allowed_paths={"unselected"},capture_paths={"COPYING"},captured={})
+    def exact_vendor_fixture(self,stage,count,raw=b"example license\n"):
+        origin,commit,tree,download,lock,packages=n.VENDOR_NOTICE_PROFILES[stage]
+        rows=[self.fixture(f"vendor/crate-{i//2:04d}/LICENSE-{'MIT' if i%2 else 'APACHE'}",raw)
+              for i in range(count)]
+        return {"schema":"windows-public-ordinary-git-source-witness-v1","status":"PINNED_PUBLIC_GIT_TRACKED_SELECTION",
+                "stage":stage,"public_origin":origin,"download_command_sha256":download,
+                "git_repository":{"relative_repository":".","commit":commit,"tree":tree},
+                "locked_vendor_members_verified":True,
+                "selected":rows+[{**self.fixture("Cargo.lock",b"fixture"),"content_sha256":lock}]}
+
+    def test_only_exact_pinned_vendor_counts_can_exceed_ordinary_path_bound(self):
+        pins=json.loads(pathlib.Path(__file__).with_name("public-source-origin-pins.json").read_bytes())
+        for stage,pin in (("50-rav1e",pins["explicit_origin_candidates"]["50-rav1e"]),
+                          ("99-librsvg",pins["recursive_git"]["99-librsvg"])):
+            repo=pin.get("git_repository") or pin["git_repositories"][0];vendor=pin["vendor_receipt"]
+            self.assertEqual(n.VENDOR_NOTICE_PROFILES[stage],(pin["public_origin"],repo["commit"],repo["tree"],
+                pin["download_command_sha256"],vendor["effective_lock_sha256"],vendor["vendor"]["registry_packages"]))
+            limit=n.MAX_STAGE_NOTICES+2*vendor["vendor"]["registry_packages"]
+            witness=self.exact_vendor_fixture(stage,518)
+            self.assertEqual(n.stage_notice_limit(witness),limit)
+            selected,_=n.selected_notices(witness)
+            self.assertEqual(len(selected),518)
+            self.assertEqual(set(selected),{r["path"] for r in witness["selected"] if r["path"]!="Cargo.lock"})
+            with self.assertRaisesRegex(ValueError,"count=518/512"):
+                n.selected_notices({**witness,"locked_vendor_members_verified":False})
+            with self.assertRaisesRegex(ValueError,"count=518/512"):
+                n.selected_notices({**witness,"stage":"50-ordinary"})
+            for change in ({"download_command_sha256":"0"*64},{"public_origin":"https://other.invalid/repo.git"},
+                           {"git_repository":{**witness["git_repository"],"tree":"0"*40}},
+                           {"selected":witness["selected"][:-1]+[{**witness["selected"][-1],"content_sha256":"0"*64}]}):
+                with self.assertRaisesRegex(ValueError,"pinned vendor notice count identity"):
+                    n.selected_notices({**witness,**change})
+            with self.assertRaisesRegex(ValueError,f"count={limit+1}/{limit}"):
+                n.selected_notices(self.exact_vendor_fixture(stage,limit+1))
+        witness=self.exact_vendor_fixture("99-librsvg",518)
+        for row in witness["selected"][:-1]:row["bytes"]=n.MAX_NOTICE
+        with self.assertRaisesRegex(ValueError,"bytes=135790592/25165824"):
+            n.selected_notices(witness)
+
+    def test_aligned_archive_bound_keeps_every_notice_and_default_stays_512(self):
+        raw=b"example license\n"
+        witness=self.exact_vendor_fixture("99-librsvg",518,raw)
+        selected,_=n.selected_notices(witness)
+        with tempfile.TemporaryDirectory() as tmp:
+            path=pathlib.Path(tmp)/"source.tar.xz"
+            with tarfile.open(path,"w:xz",format=tarfile.PAX_FORMAT) as tar:
+                for name in selected:
+                    item=tarfile.TarInfo(name);item.size=len(raw);tar.addfile(item,io.BytesIO(raw))
+            sha=hashlib.sha256(path.read_bytes()).hexdigest()
+            for invalid in (n.MAX_STAGE_NOTICES,513,n.MAX_CAPTURE_PATHS+1):
+                with self.assertRaises(ValueError):
+                    archive.checked_manifest(path,sha,filtered_tar=io.BytesIO(),allowed_paths=set(selected),
+                                             capture_paths=set(selected),captured={},capture_limit=invalid)
+            output=io.BytesIO();captured={}
+            archive.checked_manifest(path,sha,filtered_tar=output,allowed_paths=set(selected),
+                                     capture_paths=set(selected),captured=captured,capture_limit=n.stage_notice_limit(witness))
+            self.assertEqual(captured,{name:raw for name in selected})
+            self.assertTrue(all(n.notice_bytes(value,selected[name])==raw for name,value in captured.items()))
+
     def test_no_unknown_or_binary_notice(self):
         self.assertFalse(n.selected_notices({"selected":[self.fixture("LICENSE",b"test")]})[0])
         row=self.fixture("LICENSE",b"\x00bad")
