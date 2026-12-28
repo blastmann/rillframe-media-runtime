@@ -140,13 +140,13 @@ class Scope(unittest.TestCase):
             row={"path":resource.RESOURCE_PATH,"domain":"direct_build","load_records":1,"selected_member_records":0,**proof["object"]}
             role=resource.actual_roles([], {"materials":[{**row,"status":"unresolved_direct_build","candidate_stage_ordinals":[]}]},
                                        {"materials":[row]},resource_proof=proof,run=run)[0]
-            if variant not in ("no-resource","role-omitted"):i["actual_linked_component_roles"].append(role);s["reviewed_linked_source_roles"].append(resource.RESOURCE_ROLE)
-            i["mpv_resource_proof"]=None if variant in ("proof-missing","no-resource","role-omitted") else {} if variant=="proof-malformed" else {**proof,"run_id":43} if variant=="proof-stale" else {**proof,"source_archive":{**proof["source_archive"],"sha256":"f"*64}} if variant=="archive-digest" else proof
-            i["mpv_resource_diagnostic"]=None if variant in ("no-resource","role-omitted") else "verified"
-            if variant not in ("sdk-missing","no-resource"):sdk_inputs[resource.RESOURCE_SDK]=proof["object"]
+            if variant not in ("no-resource","role-omitted","orphan-object"):i["actual_linked_component_roles"].append(role);s["reviewed_linked_source_roles"].append(resource.RESOURCE_ROLE)
+            i["mpv_resource_proof"]=None if variant in ("proof-missing","no-resource","role-omitted","orphan-object") else {} if variant=="proof-malformed" else {**proof,"run_id":43} if variant=="proof-stale" else {**proof,"source_archive":{**proof["source_archive"],"sha256":"f"*64}} if variant=="archive-digest" else proof
+            i["mpv_resource_diagnostic"]=None if variant in ("no-resource","role-omitted","orphan-object") else "verified"
+            if variant not in ("sdk-missing","no-resource","orphan-object"):sdk_inputs[resource.RESOURCE_SDK]=proof["object"]
             if variant not in ("no-resource","object-missing"):handoff.bytes_member(src,"rebuild/sdk/"+resource.RESOURCE_SDK,obj if variant!="object-tampered" else obj[:-1]+b"X")
             tool={"bytes":1,"sha256":"c"*64};sdk_plan={"inputs":sdk_inputs,"toolchain":{"libgcc.a":tool}}
-            sdk_index={"members":{}};smoke={**run,"schema":"windows-libavutil-relink-smoke-v1","original_runtime_sha256":runtime["runtime_binary_sha256"],
+            sdk_index={"members":{resource.RESOURCE_SDK:proof["object"]} if variant=="export-index-injection" else {}};smoke={**run,"schema":"windows-libavutil-relink-smoke-v1","original_runtime_sha256":runtime["runtime_binary_sha256"],
                 "original_archive_sha256":libraries["libavutil.a"]["sha256"],"baseline":relink.parse_smoke(b"api=131074 marker=0 decode=1 eof=1\n",0),
                 "replacement":relink.parse_smoke(b"api=131074 marker=1 decode=1 eof=1\n",1),"served_source_member_verified":True,"full_companion_only_rebuild_verified":False,
                 "test_dll_uploaded":False,"served_source_archive_sha256":runtime_rows["out/sources/ffmpeg.tar.gz"]["sha256"],
@@ -170,7 +170,7 @@ class Scope(unittest.TestCase):
             return output,s,complete
         with patch.object(resource,"RESOURCE_SOURCES",pins):
             for variant,reason in (("positive",None),("no-resource",None),("proof-missing","resource actual provenance"),("proof-malformed","resource actual provenance"),("proof-stale","resource actual provenance"),
-                                   ("sdk-missing","resource SDK role/proof coverage"),("role-omitted","resource SDK role/proof coverage"),
+                                   ("sdk-missing","resource SDK role/proof coverage"),("role-omitted","resource SDK role/proof coverage"),("orphan-object","resource SDK role/proof coverage"),("export-index-injection","resource ordinary input in SDK export index"),
                                    ("object-tampered","SDK input identity"),("object-missing","SDK input identity"),("object-not-resource","resource-only COFF"),
                                    ("source-missing","resource archived source/input identity"),("archive-digest","resource public source archive differs")):
                 with self.subTest(variant=variant),tempfile.TemporaryDirectory() as temp:

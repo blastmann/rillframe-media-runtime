@@ -226,11 +226,15 @@ def verify_public_package(output,env,scope,package):
         h.need(row["path"].startswith("rebuild/sdk/inputs/") and index["members"][row["path"]]=={k:row[k] for k in ("bytes","sha256")},
                "candidate exact uncombined archive identity")
     import candidate_source_scope_report as resource
-    h.need((resource.RESOURCE_SDK in sdk_plan["inputs"])==(resource_proof is not None),"candidate resource SDK role/proof coverage")
+    member="rebuild/sdk/"+resource.RESOURCE_SDK
+    # The SDK export index is generated headers and plan metadata only; the
+    # actual ordinary linked object is retained separately from runtime inputs.
+    h.need(resource.RESOURCE_SDK not in sdk_index["members"],"candidate resource ordinary input in SDK export index")
+    h.need((resource.RESOURCE_SDK in sdk_plan["inputs"])==(resource_proof is not None)==(member in index["members"]),
+           "candidate resource SDK role/proof coverage")
     if resource_proof is not None:
         resource_input=sdk_plan["inputs"].get(resource.RESOURCE_SDK)
         h.need(resource_input==resource_proof["object"],"candidate resource SDK plan input absent or differs")
-        member="rebuild/sdk/"+resource.RESOURCE_SDK
         raw_resource=source_member(member,resource.RESOURCE_CAP)
         h.need(resource.resource_identity(raw_resource)==resource_input and resource.resource_object(raw_resource)==resource_proof["sections"],
                "candidate exact resource SDK object differs")
