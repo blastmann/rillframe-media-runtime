@@ -151,7 +151,11 @@ class ObserverTests(unittest.TestCase):
         for scope in observer.ROOT_COPY_RECEIPT_DIRS:
             self.assertIn(f"COPY --link --from={scope} /rillframe-stage-receipts/{scope}/ /rillframe-stage-receipts/{scope}/",lines)
         original_final=self.generated.splitlines()[self.generated.splitlines().index("FROM base"):]
-        self.assertEqual(lines[final_index:],original_final+[f"COPY --from={observer.RECEIPT_BUNDLE} {observer.RECEIPT_ROOT}/ {observer.RECEIPT_ROOT}/"])
+        original_copy="COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX"
+        owned_copy="COPY --link --chown=0:0 --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX"
+        self.assertEqual(original_final.count(original_copy),1)
+        self.assertEqual(lines[final_index:], [owned_copy if line==original_copy else line for line in original_final]+[f"COPY --from={observer.RECEIPT_BUNDLE} {observer.RECEIPT_ROOT}/ {observer.RECEIPT_ROOT}/"])
+        self.assertEqual(graph.count("--chown=0:0"),1)
         self.assertEqual(sum(x.startswith("COPY ") for x in lines[final_index:]),3)
         for desc in plan:
             digest=self.phase("before",desc,fact); root=self.root/"observed-prefix"/desc["stage_alias"]
@@ -187,7 +191,30 @@ class ObserverTests(unittest.TestCase):
                 for desc in plan: desc["observed_patch_tree"]=None
                 graph=observer.instrument(original,whole.graph(original)[0],plan,"a"*64)
                 self.assertEqual(graph.count(" root-copy-scope "),2 if original==known else 0)
+                self.assertEqual(graph.count("--chown=0:0"),1 if original==known else 0)
                 self.assertEqual(len(observer.expected_receipt_names(plan)),len(plan)+(2 if original==known else 0))
+
+    def test_reviewed_prefix_copy_shape_cannot_be_missing_duplicated_or_forged(self):
+        known=self.original.replace("FROM base AS other","FROM base AS mingw").replace("--from=other ","--from=mingw ")
+        known=known.replace("FROM base AS combine-layer\n","FROM base AS combine-layer\nCOPY --link --from=mingw /opt/mingw/. /\n")
+        prefix="COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX\n"
+        known=known.replace(prefix,prefix+"COPY --link --from=combine-layer /opt/mingw/. /\n")
+        missing=known.replace(prefix,"")
+        with patch.object(p,"ROOT_COPY_GRAPH_SHA256",whole.sha(missing.encode())):
+            with self.assertRaisesRegex(ValueError,"incomplete ordered stage coverage"):
+                p.stage_plan(missing,self.recipes,self.sources,self.run)
+        duplicate=known.replace(prefix,prefix*2)
+        # Even a purported reviewed pin cannot authorize two final COPYs.
+        with patch.object(p,"ROOT_COPY_GRAPH_SHA256",whole.sha(duplicate.encode())):
+            plan=p.stage_plan(duplicate,self.recipes,self.sources,self.run)
+            for desc in plan:desc["observed_patch_tree"]=None
+            with self.assertRaisesRegex(ValueError,"final prefix ownership copy count"):
+                observer.instrument(duplicate,whole.graph(duplicate)[0],plan,"a"*64)
+        with patch.object(p,"ROOT_COPY_GRAPH_SHA256",whole.sha(known.encode())):
+            plan=p.stage_plan(known,self.recipes,self.sources,self.run)
+            altered=known+'ENV FF_CONFIGURE="--fixture"\n'
+            with self.assertRaisesRegex(ValueError,"requires exact reviewed graph"):
+                observer.instrument(altered,whole.graph(altered)[0],plan,"a"*64)
 
     def test_scope_observation_checks_only_relevant_ancestors_prefix_and_markers(self):
         source=self.root/"overlay-source"; overlay=source/"opt/mingw"; overlay.mkdir(parents=True)
