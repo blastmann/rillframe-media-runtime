@@ -339,6 +339,13 @@ def runtime_stage(work, roots, dest, env, image, *, offline_adapter=None):
                                      "prove_source_notice_mapping_including_opaque_oci_inputs",
                                      "record_toolchain_and_relink_materials", "review_distribution_rights"]}
     need(whole.canonical(preserved) == whole.canonical({**observed, **metadata}), "recomputed resolved link inventory differs")
+    # The offline hosted producer retains its own Ninja graph and verbose log
+    # until copyout. Observe the fixed generated resource while those actual
+    # inputs are still live, never infer a source role from a map basename.
+    resource_proof=resource_diagnostic=None
+    if offline_adapter is not None and str(roots["direct_build"])=="/work/producer/work/mpv/build":
+        import candidate_source_scope_report as resource
+        resource_proof,resource_diagnostic=resource.capture_resource(work,roots["direct_build"],observed,stage.rows,run)
     return stage.receipt(RUNTIME_RECEIPT, {
         "schema": SCHEMA, "part": "runtime", **run, **NEGATIVE,
         "runtime_binary_sha256": candidate["runtime_binary_sha256"],
@@ -351,6 +358,7 @@ def runtime_stage(work, roots, dest, env, image, *, offline_adapter=None):
         "unresolved_link_records": len(observed["unresolved_paths"]),
         "ambiguous_or_absent_members": len(observed["ambiguous_or_absent_members"]),
         "all_observed_resolved_input_bytes_staged": True,
+        "mpv_resource_proof":resource_proof,"mpv_resource_diagnostic":resource_diagnostic,
         "offline_adapter_sha256": None if offline_adapter is None else whole.sha(whole.canonical(offline_adapter)),
     })
 
@@ -432,6 +440,14 @@ def bind_runtime_members(runtime, work, roots, run, expected, *, offline_adapter
          and runtime["linked_binary_sha256"] == candidate["linked_binary_sha256"]
          and all(runtime[k] == v for k, v in expected.items())
          and runtime["members"] == rows, "runtime stage omitted or changed observed producer members")
+    if runtime.get("mpv_resource_proof") is not None:
+        import candidate_source_scope_report as resource
+        need(resource.RESOURCE_MEMBER in rows and "out/sources/mpv.tar.gz" in rows,"host retained resource inputs absent")
+        resource.validate_resource_proof(runtime["mpv_resource_proof"],run,
+            object_identity=rows[resource.RESOURCE_MEMBER],archive_identity=rows["out/sources/mpv.tar.gz"])
+        need(runtime.get("mpv_resource_diagnostic")=="verified" and
+             resource.resource_object(whole.read(work/resource.RESOURCE_MEMBER,resource.RESOURCE_CAP))==runtime["mpv_resource_proof"]["sections"],
+             "host retained resource object differs")
 
 
 def bytes_member(stage, name, raw):
