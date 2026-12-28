@@ -10,6 +10,7 @@ import zipfile
 
 import fresh_whole_prefix as whole
 import whole_candidate_handoff as h
+import public_source_notices as notice_policy
 
 SCOPE_PATH="windows/reviewed-public-candidate-scope.json"
 PINS_PATH="windows/public-source-origin-pins.json"
@@ -218,7 +219,8 @@ def verify_public_package(output,env,scope,package):
         h.need(index["members"][path]=={"bytes":len(notice_raw),"sha256":whole.sha(notice_raw)}
                and "licenses/toolchain/same-image.json" in z.namelist(),"candidate mandatory notice proof")
         expected={path}
-        for stage in notices["stages"].values():
+        for stage_id,stage in notices["stages"].items():
+            notice_policy.verify_embedded_notice_index(stage_id,stage)
             for row in stage["notices"]:
                 name=row["path"];expected.add(name)
                 raw=z.read(name)

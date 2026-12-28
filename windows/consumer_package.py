@@ -203,7 +203,8 @@ def source_without_git(source,row,dest,witness, notice_capture=None):
         captured={}
         old=archive.checked_manifest(source,row["sha256"],filtered_tar=filtered,allowed_paths=allowed,validate_content=check_source_content,
                                      capture_paths=set(notices) if notice_capture is not None else None,captured=captured if notice_capture is not None else None,
-                                     capture_limit=notice_policy.stage_notice_limit(witness) if notice_capture is not None else notice_policy.MAX_STAGE_NOTICES)
+                                     capture_limit=notice_policy.stage_notice_limit(witness) if notice_capture is not None else notice_policy.MAX_STAGE_NOTICES,
+                                     capture_prefixes=notice_policy.embedded_capture_prefixes(notices) if notice_capture is not None else None)
     observed={r["path"]:r for r in old["members"]}
     h.need(all(observed.get(name)==value for name,value in expected.items()),"tracked source acquisition bytes/mode differ from cache")
     generated_omissions=generated_omission_projection(witness)
@@ -406,9 +407,11 @@ def stage_source_companion(root, graph, direct, runtime, output, run):
                 notice_bytes_total+=len(raw);h.need(notice_bytes_total<=notice_policy.MAX_TOTAL,
                     f"{witness['stage']}: aggregate public notices byte cap ({notice_bytes_total}/{notice_policy.MAX_TOTAL})")
                 target=f"licenses/third-party/{witness['stage']}/{i:04d}-{PurePosixPath(path).name}"
+                if "embedded" in info:target+=".NOTICE.txt"
                 h.bytes_member(stage,target,raw)
                 notices.append({"path":target,"source_path":path,"source":info["source"],"source_root":info["root"],
-                                "relative_path":info["relative_path"],"sha256":whole.sha(raw),"bytes":len(raw)})
+                                "relative_path":info["relative_path"],"sha256":whole.sha(raw),"bytes":len(raw),
+                                **({"embedded":info["embedded"]} if "embedded" in info else {})})
             notice_index[witness["stage"]]={"source_roots":captured["source_roots"],"notices":notices}
             record["acquisition_tracked_witness_sha256"]=witness_row["sha256"]
             record["omission_dispositions"]=[{"reason":r["reason"],"identity_sha256":whole.sha(whole.canonical(r))}

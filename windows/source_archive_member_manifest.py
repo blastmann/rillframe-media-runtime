@@ -199,7 +199,7 @@ def long_text(raw):
 
 
 def checked_manifest(path, expected_sha256, *, filtered_tar=None, allowed_paths=None, validate_content=None, capture_paths=None, captured=None,
-                     capture_limit=notice_policy.MAX_STAGE_NOTICES):
+                     capture_limit=notice_policy.MAX_STAGE_NOTICES, capture_prefixes=None):
     # Optional caller-owned TAR stream receives exactly non-.git members;
     # it is not a publication nor a proof of corresponding-source completeness.
     need(allowed_paths is None or (filtered_tar is not None and type(allowed_paths) is set),"archive selection requires output stream")
@@ -209,6 +209,11 @@ def checked_manifest(path, expected_sha256, *, filtered_tar=None, allowed_paths=
     need((capture_paths is None and captured is None and capture_limit==notice_policy.MAX_STAGE_NOTICES) or
          (type(capture_paths) is set and len(capture_paths)<=capture_limit and type(captured) is dict and not captured
           and allowed_paths is not None and capture_paths<=allowed_paths),"bounded selected ordinary notice capture")
+    prefixes={} if capture_prefixes is None else capture_prefixes
+    need(type(prefixes) is dict and len(prefixes)<=notice_policy.MAX_EMBEDDED_PATHS
+         and (not prefixes or (capture_paths is not None and set(prefixes)<=capture_paths))
+         and all(notice_policy.embedded_capture_allowed(name,pin) for name,pin in prefixes.items()),
+         "pinned embedded notice capture request")
     capture_total=0
     need(type(expected_sha256) is str and whole.SHA.fullmatch(expected_sha256), "expected independent archive SHA-256")
     expected = handoff.file_identity(path)
@@ -283,7 +288,10 @@ def checked_manifest(path, expected_sha256, *, filtered_tar=None, allowed_paths=
                 member.mode=mode;member.size=size;member.linkname=target
                 filtered_tar.write(member.tobuf(format=tarfile.PAX_FORMAT,encoding="utf-8",errors="strict"))
             capture=capture_paths is not None and name in capture_paths
-            need(not capture or (emit and kind=="file" and 0<size<=notice_policy.MAX_NOTICE and capture_total+size<=notice_policy.MAX_TOTAL),
+            prefix=prefixes.get(name);capture_bytes=prefix["bytes"] if prefix else size
+            need(not capture or (emit and kind=="file" and 0<capture_bytes<=notice_policy.MAX_NOTICE
+                 and (prefix is None or (0<capture_bytes<=notice_policy.MAX_EMBEDDED_NOTICE and capture_bytes<=size<=notice_policy.MAX_EMBEDDED_SOURCE and size==prefix["source_bytes"]))
+                 and capture_total+capture_bytes<=notice_policy.MAX_TOTAL),
                  "notice capture outside bounded selected text")
             notice=bytearray() if capture else None
             if kind == "file":
@@ -297,10 +305,12 @@ def checked_manifest(path, expected_sha256, *, filtered_tar=None, allowed_paths=
                     first=False
                     content_hash.update(content);remaining -= len(content)
                     if emit:filtered_tar.write(content)
-                    if capture:notice.extend(content)
-                if capture:
-                    captured[name]=bytes(notice);capture_total+=size
+                    if capture:notice.extend(content[:capture_bytes-len(notice)])
                 digest = content_hash.hexdigest()
+                if capture:
+                    need(len(notice)==capture_bytes and (prefix is None or (digest==prefix["source_sha256"]
+                         and hashlib.sha256(notice).hexdigest()==prefix["sha256"])),"pinned embedded notice capture differs")
+                    captured[name]=bytes(notice);capture_total+=capture_bytes
                 padding=stream.exact(-size % 512)
                 header_hash.update(padding)
                 if emit:filtered_tar.write(bytes(len(padding)))
