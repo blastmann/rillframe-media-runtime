@@ -141,6 +141,12 @@ class PackageFixtures(unittest.TestCase):
             self.assertNotIn("recipes/file",z.getnames());self.assertNotIn("tools/file",z.getnames())
 
     def test_full_local_package_stage_binds_same_run_and_produces_consumer_assets(self):
+        self.check_full_local_package_stage(with_relink=False)
+
+    def test_full_local_package_stage_carries_clean_relink_readme_and_sdk(self):
+        self.check_full_local_package_stage(with_relink=True)
+
+    def check_full_local_package_stage(self, *, with_relink):
         env={"GITHUB_ACTIONS":"true","GITHUB_REPOSITORY":whole.REPO,"GITHUB_WORKFLOW_REF":whole.WORKFLOW,
              "GITHUB_REF":"refs/heads/main","GITHUB_EVENT_NAME":"workflow_dispatch","GITHUB_RUN_ATTEMPT":"1",
              "GITHUB_RUN_ID":"42","GITHUB_SHA":"a"*40,"RILLFRAME_CANDIDATE_VERSION":"0.6.0"}
@@ -156,6 +162,45 @@ class PackageFixtures(unittest.TestCase):
                     "recipe/build.sh":h.file_identity(self.put("handoff/graph/recipe/build.sh",b"public build recipe"))}
         from test_toolchain_notices import fixture as toolchain_fixture
         probe_raw,material=toolchain_fixture()
+        if with_relink:
+            # Synthetic same-run fixture, real receipt/export/portable-plan
+            # validators, exact ordinary stage copies and ZIP verification.
+            inputs={}
+            for name in sorted(c.relink.FFMPEG_ARCHIVES):
+                role="relink-inputs/opaque_ffbuild_prefix/lib/"+name
+                identity=h.file_identity(self.put("handoff/runtime/"+role,name.encode()))
+                runtime_rows[role]=identity
+                inputs["inputs/prefix/lib/"+name]=identity
+                material["materials"].append({"path":"/opt/ffbuild/lib/"+name,"domain":"opaque_ffbuild_prefix",
+                                              "selected_member_records":1,"load_records":1,**identity})
+            config_row=runtime_rows["out/build/config.h"]
+            plan={"schema":"windows-clean-relink-sdk-v1","pinned_base_image":whole.BASE,
+                  "served_ffmpeg_source_sha256":runtime_rows["out/sources/ffmpeg.tar.gz"]["sha256"],
+                  "inputs":inputs,"toolchain":{},"link_argv":[],"compile_argv":[],
+                  "source_members":{"libavutil/version.c":{"bytes":1,"sha256":"1"*64}},
+                  "generated_members":{"config.h":config_row}}
+            sdk_root="handoff/graph/rebuild-sdk/"
+            sdk_members={c.sdk.SDK_PLAN:h.file_identity(self.put(sdk_root+c.sdk.SDK_PLAN,whole.canonical(plan))),
+                         "generated/config.h":h.file_identity(self.put(sdk_root+"generated/config.h",config))}
+            index_identity=h.file_identity(self.put(sdk_root+c.sdk.SDK_INDEX,whole.canonical({"schema":"windows-clean-relink-sdk-export-v1","members":sdk_members})))
+            runtime["linked_binary_sha256"]="2"*64
+            proof={"schema":"windows-libavutil-relink-smoke-v1","original_runtime_sha256":runtime["runtime_binary_sha256"],
+                   "original_linked_sha256":runtime["linked_binary_sha256"],"original_archive_sha256":runtime_rows[c.relink.ARCHIVE_ROLE]["sha256"],
+                   "modified_archive_sha256":"3"*64,"modified_linked_sha256":"4"*64,"modified_source_sha256":"5"*64,"original_source_sha256":"6"*64,
+                   "original_config_sha256":config_row["sha256"],"ffmpeg_revision":c.relink.FFMPEG_REV,
+                   "served_source_archive_sha256":plan["served_ffmpeg_source_sha256"],"served_source_member_verified":True,
+                   "full_companion_only_rebuild_verified":False,"clean_sdk_relink_verified":True,"original_prefix_and_work_hidden_during_link":True,
+                   "clean_sdk_linked_input_count":len(inputs),"source_dependency_count":2,"sdk_export_index_bytes":index_identity["bytes"],
+                   "sdk_export_index_sha256":index_identity["sha256"],"sdk_plan_sha256":whole.sha(whole.canonical(plan)),
+                   "baseline":c.relink.parse_smoke(b"api=131074 marker=0 decode=1 eof=1\n",0),
+                   "replacement":c.relink.parse_smoke(b"api=131074 marker=1 decode=1 eof=1\n",1),
+                   "test_dll_uploaded":False,"complete_relink_rights_reviewed":False}
+            graph_rows[c.relink.PROOF]=h.file_identity(self.put("handoff/graph/"+c.relink.PROOF,whole.canonical({**run,**proof})))
+            observed_plan=[{"ordinal":0,"recipe":"scripts.d/fixture.sh","source":{}}]
+            resolution={"materials":[{**r,"status":"runtime_overlay_added_or_changed" if r["domain"]=="opaque_ffbuild_prefix" else "external_toolchain",
+                                     "candidate_stage_ordinals":[]} for r in material["materials"]]}
+            for name,doc in (("stage-observer/stage-plan.json",observed_plan),("stage-observer/resolution.json",resolution)):
+                graph_rows[name]=h.file_identity(self.put("handoff/graph/"+name,whole.canonical(doc)))
         runtime_rows["out/build/link-material-preservation.json"]=h.file_identity(self.put("handoff/runtime/out/build/link-material-preservation.json",whole.canonical(material)))
         notice_root=Path(__file__).parent/"toolchain-notices";notices=c.tc.notice_rows(notice_root)
         for name in notices:
@@ -194,6 +239,11 @@ class PackageFixtures(unittest.TestCase):
             package=c.stage_consumer_candidate(root,result,output,self.root/"scratch-source",env)
         self.assertFalse(package["release_authorized"]);self.assertFalse(package["bytes_uploaded"])
         self.assertEqual(c.verify_package_set(output,env),package)
+        if with_relink:
+            report=h.read_json(output.parent/c.scope_report.REPORT)
+            self.assertFalse(report["release_authorized"])
+            self.assertEqual({r["source_role"] for r in report["actual_linked_component_roles"]},
+                             {"direct:ffmpeg","toolchain:libgcc.a","toolchain:libmingw32.a","toolchain:libmingwex.a"})
         extra=output/"raw-map.txt";extra.write_text("unexpected")
         with self.assertRaisesRegex(ValueError,"upload membership"):c.verify_package_set(output,env)
         extra.unlink()
@@ -203,6 +253,17 @@ class PackageFixtures(unittest.TestCase):
             self.assertIn("direct/core.tar.xz",z.namelist());self.assertIn(graph_name,z.namelist())
             self.assertNotIn("producer/build/link-material-preservation.json",z.namelist())
             self.assertIn("producer/licenses/toolchain/gcc/COPYING.RUNTIME",z.namelist())
+            if with_relink:
+                readme=(Path(c.__file__).with_name("REBUILD-WINDOWS-CONSUMER.md")).read_bytes()
+                self.assertEqual(z.read("rebuild/README.md"),readme)
+                self.assertIn("rebuild/relink-smoke.json",z.namelist())
+                self.assertEqual(z.read("rebuild/sdk/"+c.sdk.SDK_PLAN),whole.canonical(plan))
+                for key,row in inputs.items():
+                    self.assertEqual(whole.sha(z.read("rebuild/sdk/"+key)),row["sha256"])
+                for line in z.read("SHA256SUMS").decode().splitlines():
+                    digest,name=line.split("  ./");self.assertEqual(whole.sha(z.read(name)),digest)
+            else:
+                self.assertNotIn("rebuild/README.md",z.namelist())
         with zipfile.ZipFile(output/"rillframe-media-windows-x64-0.6.0.zip") as z:
             self.assertIn("licenses/toolchain/gcc/COPYING.RUNTIME",z.namelist())
             self.assertEqual(z.read("licenses/toolchain/gcc/COPYING.RUNTIME"),(notice_root/"gcc/COPYING.RUNTIME").read_bytes())

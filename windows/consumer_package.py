@@ -8,7 +8,7 @@ import hashlib
 import json
 import lzma
 import os
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 import tarfile
 import sys
