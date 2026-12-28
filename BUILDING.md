@@ -194,7 +194,38 @@ and no leading zeros except `0`. Use a fresh dispatch on `main` each time.
 Pin `rillframe-media-android-<version>.zip` and its expected digest. Verify
 the sibling `SHA256SUMS` before extraction, then the embedded manifest as
 above. Historical `windows-v0.1.0` and `android-v0.1.0` archives remain
-unchanged. **Windows promotion is blocked** pending review of corresponding
-sources, notices, actual link inputs and relinking evidence. Source snapshots
-are partial. Review third-party licenses, source obligations and toolchain
+unchanged. Review third-party licenses, source obligations and toolchain
 terms before redistributing either runtime.
+
+### Windows reviewed release
+
+1. Use [the whole-runtime workflow](.github/workflows/windows-whole-fresh-prefix.yml)
+   on `main` with a new candidate version and all five required flags enabled:
+   `enable_whole_fresh_prefix`, `enable_direct_offline_local_review`,
+   `enable_stage_ownership_observation`, `stage_consumer_package`, and
+   `upload_reviewed_candidate_package`. Supply the SHA-256 of the independently
+   reviewed checked-in scope for that exact producer tree and version. Do not
+   reuse the historical 0.6.0 scope on a changed tree; the preflight refuses it.
+2. Require successful actual same-run build, runtime, clean SDK relink,
+   source/notice and ordinary package verification. Keep the original run ID,
+   head, artifact ID, outer ZIP SHA-256, package-set SHA-256 and historical
+   reviewed scope SHA-256. No metadata-only artifact is a release candidate.
+3. Use [the promoter](.github/workflows/promote-runtime.yml) on `main` with
+   `platform=windows`, the exact version and all six ticket fields above,
+   `review_unified_candidate=false`, `publish=false`. Require the validation
+   job to pass against the original artifact. After review and authorization,
+   dispatch the identical ticket once with `publish=true`. No rebuild or
+   repacking occurs; the tag points at the historical producer head.
+4. Verify the published non-draft release, exact tag, uploaded asset names,
+   digests and sizes, and the `SHA256SUMS` manifest before updating the
+   Rillframe dependency lock. The assets are the runtime ZIP, matching
+   numbered source ZIP(s), `package-set.json`, and `SHA256SUMS`. Keep historical
+   release/run evidence unchanged.
+
+The first accepted normal [Windows 0.6.0 release](https://github.com/blastmann/rillframe-media-runtime/releases/tag/windows-v0.6.0)
+was built in [run 52250309043](https://github.com/blastmann/rillframe-media-runtime/actions/runs/52250309043),
+validated without publication in [run 52269633841](https://github.com/blastmann/rillframe-media-runtime/actions/runs/52269633841),
+and published unchanged in [run 52269966641](https://github.com/blastmann/rillframe-media-runtime/actions/runs/52269966641).
+This representative rebuild/relink SDK and dependency release is not a
+claim of complete companion-only source rebuild, app/device acceptance,
+commercial/Store rights or code signing.
