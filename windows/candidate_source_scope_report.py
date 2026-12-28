@@ -87,6 +87,14 @@ def resource_object(raw):
         h.need(symptr==0,"unexpected resource COFF symbol offset")
     ranges.sort()
     h.need(all(a[1]<=b[0] for a,b in zip(ranges,ranges[1:])),"overlapping resource COFF sections")
+    # All ordinary object bytes after COFF headers must be covered by an
+    # explicit section, relocation, or symbol/string table, or zero alignment
+    # padding. Never classify arbitrary appended/gap payloads as resources.
+    cursor=20+40*count
+    for start,end in ranges:
+        h.need(not any(raw[cursor:start]),"unreferenced resource COFF bytes")
+        cursor=end
+    h.need(not any(raw[cursor:]),"unreferenced resource COFF bytes")
     return [n.decode("ascii") for n in names]
 
 def query_resource(raw,tools):
@@ -180,7 +188,7 @@ def capture_resource(work,build,material,members,run):
         h.need(h.file_identity(h.ordinary(archive))==members["out/sources/mpv.tar.gz"],"resource source archive identity")
         with archive.open("rb") as stream:verify_resource_archive(stream)
         header=version_header(whole.read(h.ordinary(build/RESOURCE_VERSION),1024))
-        phase="command"
+        phase="ninja_identity"
         # Existing producer tools and execution log; Ninja tools do not build
         # the target. Verify this exact command was actually executed once.
         ninja=shutil.which("ninja")
@@ -188,11 +196,14 @@ def capture_resource(work,build,material,members,run):
         tools=whole.json.loads(whole.read(h.ordinary(work/"review-evidence/toolchain-intake.json"),1024*1024),object_pairs_hook=whole.unique_json_object)
         ninja_record=link.tool_record(ninja)
         h.need(ninja_record==tools["tools"]["ninja"],"resource Ninja differs from actual producer evidence")
+        phase="ninja_command"
         command_raw=link.bounded_command([ninja,"-t","commands","-s",RESOURCE_NAME],timeout=30,limit=16*1024,cwd=build)
         command,tool=resource_command(command_raw)
+        phase="windres_identity"
         actual_tool=shutil.which(tool)
         h.need(actual_tool is not None and Path(actual_tool).resolve().is_relative_to("/opt/ct-ng"),"resource tool outside pinned cross-toolchain")
         tool_identity=h.file_identity(h.ordinary(Path(actual_tool).resolve()))
+        phase="actual_execution"
         link.verify_executed_command(h.ordinary(work/"work/producer-verbose.log"),command)
         phase="query"
         query_raw=link.bounded_command([ninja,"-t","query",RESOURCE_NAME],timeout=30,limit=16*1024,cwd=build)
