@@ -68,6 +68,117 @@ class Scope(unittest.TestCase):
         stage["notices"][-1]["source"]=child
         with self.assertRaises(ValueError):r.verify_public_scope(s,i,n,{})
 
+    def test_direct_resource_scope_requires_exact_same_run_proof_and_role(self):
+        import candidate_source_scope_report as resource
+        from test_candidate_source_scope_report import Resource
+        fixture=Resource();run=fixture.run_context;proof=fixture.proof()
+        row={"path":resource.RESOURCE_PATH,"domain":"direct_build","load_records":1,"selected_member_records":0,**proof["object"]}
+        role=resource.actual_roles([], {"materials":[{**row,"status":"unresolved_direct_build","candidate_stage_ordinals":[]}]},
+                                   {"materials":[row]},resource_proof=proof,run=run)[0]
+        s,i,n=self.make();n.update(run);i["actual_linked_component_roles"].append(role);s["reviewed_linked_source_roles"].append(resource.RESOURCE_ROLE)
+        for bad in (None,{}, {**proof,"run_id":run["run_id"]+1}):
+            i["mpv_resource_proof"]=bad;i["mpv_resource_diagnostic"]="verified"
+            with self.assertRaises(ValueError):r.verify_public_scope(s,i,n,run)
+        i["mpv_resource_proof"]=proof;r.verify_public_scope(s,i,n,run)
+        for field,value in (("role_id","f173a9c375d8458ed68fea9ddf5e39ff781300c8aada61a188844ff1229ae59b"),("materials",2),("load_records",2),("selected_member_records",1),
+                            ("required_source_status","unresolved_required_source"),("candidate_stages",["fixture"]),("materials",True),("load_records",True),("selected_member_records",False)):
+            i["actual_linked_component_roles"][-1]={**role,field:value}
+            with self.assertRaises(ValueError):r.verify_public_scope(s,i,n,run)
+        i["actual_linked_component_roles"][-1]=role;i["mpv_resource_diagnostic"]="unverified_query"
+        with self.assertRaises(ValueError):r.verify_public_scope(s,i,n,run)
+        i["mpv_resource_diagnostic"]="verified";i["actual_linked_component_roles"].append(role)
+        with self.assertRaises(ValueError):r.verify_public_scope(s,i,n,run)
+        i["actual_linked_component_roles"]=i["actual_linked_component_roles"][:1]
+        with self.assertRaises(ValueError):r.verify_public_scope(s,i,n,run)
+
+    def test_ordinary_package_resource_proof_and_served_bytes(self):
+        import io,tarfile
+        from unittest.mock import patch
+        import consumer_package as package
+        import candidate_source_scope_report as resource
+        import relink_smoke as relink
+        from test_candidate_source_scope_report import Resource
+        import whole_candidate_handoff as handoff
+        fixture=Resource();run=fixture.run_context
+        env={"GITHUB_ACTIONS":"true","GITHUB_REPOSITORY":r.whole.REPO,"GITHUB_WORKFLOW_REF":r.whole.WORKFLOW,
+             "GITHUB_REF":"refs/heads/main","GITHUB_EVENT_NAME":"workflow_dispatch","GITHUB_RUN_ATTEMPT":"1",
+             "GITHUB_RUN_ID":"42","GITHUB_SHA":"a"*40,"RILLFRAME_CANDIDATE_VERSION":"0.6.0"}
+        inputs={name:(fixture.template if name=="common/version.h.in" else (name+" fixture\n").encode()) for name in resource.RESOURCE_SOURCES}
+        pins={name:resource.resource_identity(raw) for name,raw in inputs.items()}
+        def tar_bytes(rows,mode):
+            out=io.BytesIO()
+            with tarfile.open(fileobj=out,mode=mode) as z:
+                for name,raw in rows.items():
+                    t=tarfile.TarInfo(name);t.size=len(raw);t.mode=0o644;z.addfile(t,io.BytesIO(raw))
+            return out.getvalue()
+        def candidate(root,variant):
+            def put(name,raw):
+                p=root/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(raw);return p
+            src=handoff.Stage(root/"source");runtime_rows={}
+            cfg=b"#define CONFIG_GPL 0\n#define CONFIG_NONFREE 0\n#define CONFIG_VERSION3 1\n#define CONFIG_LCMS2 1\n#define CONFIG_VULKAN 1\n"
+            served={"mpv/"+name:raw for name,raw in inputs.items() if not (variant=="source-missing" and name=="etc/mpv-icon.ico")}
+            served_tar=tar_bytes(served,"w:gz")
+            for name in package.RUNTIME_ALLOWED:
+                raw=cfg if name=="build/config.h" else (run["recipe_revision"]+"\n").encode() if name=="build/recipe.txt" else served_tar if name=="sources/mpv.tar.gz" else name.encode()
+                runtime_rows["out/"+name]=handoff.file_identity(put("runtime/out/"+name,raw))
+            runtime={"members":runtime_rows,"runtime_binary_sha256":runtime_rows["out/runtime/libmpv-2.dll"]["sha256"]}
+            put("runtime/"+handoff.RUNTIME_RECEIPT,r.whole.canonical(runtime))
+            s,i,n=self.make();n.update(run);n["schema"]="windows-public-source-notice-bundle-v1";n["source_rights_reviewed"]=False
+            dummy_archive=tar_bytes({"source.c":b"fixture"},"w:xz")
+            for stage,data in n["stages"].items():
+                name=f"licenses/third-party/{stage}/0001-LICENSE";raw=(stage+" synthetic license\n").encode()
+                handoff.bytes_member(src,name,raw)
+                data["notices"][0].update(path=name,source_path="LICENSE",relative_path="LICENSE",bytes=len(raw),sha256=r.whole.sha(raw))
+                handoff.bytes_member(src,f"source-cache/{stage}_"+"a"*64+".tar.xz",dummy_archive)
+            handoff.bytes_member(src,"licenses/third-party/index.json",r.whole.canonical(n))
+            sdk_inputs={};libraries={}
+            for name in sorted(relink.FFMPEG_ARCHIVES):
+                key="inputs/prefix/lib/"+name;raw=name.encode();row=resource.resource_identity(raw)
+                handoff.bytes_member(src,"rebuild/sdk/"+key,raw);sdk_inputs[key]=row;libraries[name]={"path":"rebuild/sdk/"+key,**row}
+            obj=fixture.coff(b".text",0x60000020) if variant=="object-not-resource" else fixture.coff()
+            proof=fixture.proof();proof["source_archive"]=runtime_rows["out/sources/mpv.tar.gz"];proof["object"]=resource.resource_identity(obj)
+            row={"path":resource.RESOURCE_PATH,"domain":"direct_build","load_records":1,"selected_member_records":0,**proof["object"]}
+            role=resource.actual_roles([], {"materials":[{**row,"status":"unresolved_direct_build","candidate_stage_ordinals":[]}]},
+                                       {"materials":[row]},resource_proof=proof,run=run)[0]
+            if variant not in ("no-resource","role-omitted"):i["actual_linked_component_roles"].append(role);s["reviewed_linked_source_roles"].append(resource.RESOURCE_ROLE)
+            i["mpv_resource_proof"]=None if variant in ("proof-missing","no-resource","role-omitted") else {} if variant=="proof-malformed" else {**proof,"run_id":43} if variant=="proof-stale" else {**proof,"source_archive":{**proof["source_archive"],"sha256":"f"*64}} if variant=="archive-digest" else proof
+            i["mpv_resource_diagnostic"]=None if variant in ("no-resource","role-omitted") else "verified"
+            if variant not in ("sdk-missing","no-resource"):sdk_inputs[resource.RESOURCE_SDK]=proof["object"]
+            if variant not in ("no-resource","object-missing"):handoff.bytes_member(src,"rebuild/sdk/"+resource.RESOURCE_SDK,obj if variant!="object-tampered" else obj[:-1]+b"X")
+            tool={"bytes":1,"sha256":"c"*64};sdk_plan={"inputs":sdk_inputs,"toolchain":{"libgcc.a":tool}}
+            sdk_index={"members":{}};smoke={**run,"schema":"windows-libavutil-relink-smoke-v1","original_runtime_sha256":runtime["runtime_binary_sha256"],
+                "original_archive_sha256":libraries["libavutil.a"]["sha256"],"baseline":relink.parse_smoke(b"api=131074 marker=0 decode=1 eof=1\n",0),
+                "replacement":relink.parse_smoke(b"api=131074 marker=1 decode=1 eof=1\n",1),"served_source_member_verified":True,"full_companion_only_rebuild_verified":False,
+                "test_dll_uploaded":False,"served_source_archive_sha256":runtime_rows["out/sources/ffmpeg.tar.gz"]["sha256"],
+                "sdk_plan_sha256":r.whole.sha(r.whole.canonical(sdk_plan)),"sdk_export_index_sha256":r.whole.sha(r.whole.canonical(sdk_index)),
+                "clean_sdk_relink_verified":True,"original_prefix_and_work_hidden_during_link":True}
+            for name,doc in (("rebuild/relink-smoke.json",smoke),("rebuild/gme-lgpl-profile.json",{**run,"verified":{"gpl_mame_member_absent":True}}),
+                             ("rebuild/uncombined/index.json",{**run,"libraries":libraries}),("rebuild/sdk/relink-plan.json",sdk_plan),("rebuild/sdk/sdk-index.json",sdk_index)):
+                handoff.bytes_member(src,name,r.whole.canonical(doc))
+            i.update(run,**handoff.NEGATIVE,schema="windows-source-companion-candidate-v1",status="LOCAL_FILTERED_SOURCE_ASSEMBLY_NOT_COMPLETENESS")
+            receipt=src.receipt("source-companion-index.json",i);output=root/"package";output.mkdir()
+            source=package.stage_source_zip_parts(src,receipt,output,run["candidate_version"])
+            notice_root=Path(package.__file__).with_name("toolchain-notices")
+            toolchain={"licenses/toolchain/"+name:(p,handoff.file_identity(p)) for name in package.tc.PINS for p in [notice_root/name]}
+            p=put("toolchain-proof.json",r.whole.canonical({**run,"verified":{"linked_toolchain_inputs":[tool]}}));toolchain["licenses/toolchain/same-image.json"]=(p,handoff.file_identity(p))
+            public={name:(src.root/name,row) for name,row in src.rows.items() if name.startswith("licenses/third-party/")}
+            runtime_receipt=package.stage_runtime_zip(root/"runtime",runtime,run,source["index_sha256"],output/"rillframe-media-windows-x64-0.6.0.zip",toolchain,public)
+            complete={"schema":"windows-consumer-candidate-package-set-v1",**run,**handoff.NEGATIVE,"status":"LOCAL_CONSUMER_LAYOUT_AND_FILTERED_SOURCE_ONLY",
+                      "runtime":runtime_receipt,"source":source,"bytes_uploaded":False,"base_toolchain_full_source_verified":False,"public_source_policy_complete":False}
+            r.whole.write(output/"package-set.json",complete)
+            self.assertEqual(package.verify_package_set(output,env),complete)
+            return output,s,complete
+        with patch.object(resource,"RESOURCE_SOURCES",pins):
+            for variant,reason in (("positive",None),("no-resource",None),("proof-missing","resource actual provenance"),("proof-malformed","resource actual provenance"),("proof-stale","resource actual provenance"),
+                                   ("sdk-missing","resource SDK role/proof coverage"),("role-omitted","resource SDK role/proof coverage"),
+                                   ("object-tampered","SDK input identity"),("object-missing","SDK input identity"),("object-not-resource","resource-only COFF"),
+                                   ("source-missing","resource archived source/input identity"),("archive-digest","resource public source archive differs")):
+                with self.subTest(variant=variant),tempfile.TemporaryDirectory() as temp:
+                    output,s,complete=candidate(Path(temp).resolve(),variant)
+                    if reason is None:self.assertTrue(r.verify_public_package(output,env,s,complete))
+                    else:
+                        with self.assertRaisesRegex(ValueError,reason):r.verify_public_package(output,env,s,complete)
+
     def test_actual_gme_archive_scope(self):
         r.verify_gme_archive({"libgme.a":{"sha256":"a"*64}},{"verified":{"archive_sha256":"a"*64}})
         with self.assertRaisesRegex(ValueError,"GME actual uncombined archive"):r.verify_gme_archive({"libgme.a":{"sha256":"b"*64}},{"verified":{"archive_sha256":"a"*64}})

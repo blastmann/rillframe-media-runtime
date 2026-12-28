@@ -94,6 +94,22 @@ def load_review(work,env):
 def omission_id(role):
     return whole.sha(whole.canonical(role))
 
+def verify_resource_scope(index,run):
+    import candidate_source_scope_report as resource
+    rows=[r for r in index["actual_linked_component_roles"] if r["source_role"]==resource.RESOURCE_ROLE]
+    proof=index.get("mpv_resource_proof")
+    diagnostic=index.get("mpv_resource_diagnostic")
+    if not rows:
+        h.need(proof is None and diagnostic!="verified","resource proof without actual linked role")
+        return None
+    detail={"domain":"direct_build","ownership_status":"unresolved_direct_build","source_role":resource.RESOURCE_ROLE,
+            "archive_name":None,"candidate_stages":[],"required_source_status":"direct_pinned_source_route_review_required"}
+    expected={**detail,"role_id":whole.sha(whole.canonical(detail)),"materials":1,"load_records":1,"selected_member_records":0}
+    h.need(rows==[expected] and all(type(rows[0][k]) is int for k in ("materials","load_records","selected_member_records"))
+           and diagnostic=="verified","candidate exact generated resource linked role")
+    return resource.validate_resource_proof(proof,run)
+
+
 def verify_public_scope(scope,index,notices,run):
     selected=index["source_cache_selection"]
     h.need(len(selected)==90 and len(notices["stages"])==90 and all(notices.get(k)==v for k,v in run.items()),
@@ -138,6 +154,7 @@ def verify_public_scope(scope,index,notices,run):
                    f"{match.group(1)}: unreviewed unresolved source/rebuild role {row['reason']} {omission_id(row)}")
     components=index["actual_linked_component_roles"]
     h.need(0<len(components)<=512,"missing actual linked component closure projection")
+    verify_resource_scope(index,run)
     approved=set(scope["reviewed_linked_source_roles"])
     for row in components:
         h.need(row["required_source_status"]!="unresolved_required_source" and row["source_role"] in approved,
@@ -166,17 +183,21 @@ def verify_public_package(output,env,scope,package):
     source=package["source"]
     with zipfile.ZipFile(output/source["parts"][0]["name"]) as z:
         index=whole.json.loads(z.read("source-companion-index.json"),object_pairs_hook=whole.unique_json_object)
-    def source_json(name):
+    resource_proof=verify_resource_scope(index,run)
+    def source_member(name,cap):
         found=[]
         for part in source["parts"]:
             with zipfile.ZipFile(output/part["name"]) as z:
-                if name in z.namelist():
-                    h.need(z.getinfo(name).file_size<=1024*1024,"candidate rebuild receipt size")
+                occurrences=z.namelist().count(name)
+                if occurrences:
+                    h.need(occurrences==1 and z.getinfo(name).file_size<=cap,"candidate rebuild member size or duplicate")
                     raw=z.read(name)
-                    h.need(index["members"][name]=={"bytes":len(raw),"sha256":whole.sha(raw)},"candidate rebuild receipt identity")
-                    found.append(whole.json.loads(raw,object_pairs_hook=whole.unique_json_object))
-        h.need(len(found)==1,"candidate mandatory rebuild receipt coverage")
+                    h.need(index["members"].get(name)=={"bytes":len(raw),"sha256":whole.sha(raw)},"candidate rebuild member identity")
+                    found.append(raw)
+        h.need(len(found)==1,"candidate mandatory rebuild member coverage")
         return found[0]
+    def source_json(name):
+        return whole.json.loads(source_member(name,1024*1024),object_pairs_hook=whole.unique_json_object)
     smoke=source_json("rebuild/relink-smoke.json");uncombined=source_json("rebuild/uncombined/index.json")
     gme=source_json("rebuild/gme-lgpl-profile.json")
     import relink_smoke as relink
@@ -198,13 +219,28 @@ def verify_public_package(output,env,scope,package):
            and smoke["clean_sdk_relink_verified"] is True and smoke["original_prefix_and_work_hidden_during_link"] is True,
            "candidate clean SDK relink plan identity")
     for key,row in sdk_plan["inputs"].items():
-        h.need(index["members"]["rebuild/sdk/"+key]==row,"candidate exact necessary SDK input identity")
+        h.need(index["members"].get("rebuild/sdk/"+key)==row,"candidate exact necessary SDK input identity")
     for key,row in sdk_index["members"].items():
-        h.need(index["members"]["rebuild/sdk/"+key]==row,"candidate exact generated SDK input identity")
+        h.need(index["members"].get("rebuild/sdk/"+key)==row,"candidate exact generated SDK input identity")
     for name,row in libraries.items():
         h.need(row["path"].startswith("rebuild/sdk/inputs/") and index["members"][row["path"]]=={k:row[k] for k in ("bytes","sha256")},
                "candidate exact uncombined archive identity")
+    import candidate_source_scope_report as resource
+    h.need((resource.RESOURCE_SDK in sdk_plan["inputs"])==(resource_proof is not None),"candidate resource SDK role/proof coverage")
+    if resource_proof is not None:
+        resource_input=sdk_plan["inputs"].get(resource.RESOURCE_SDK)
+        h.need(resource_input==resource_proof["object"],"candidate resource SDK plan input absent or differs")
+        member="rebuild/sdk/"+resource.RESOURCE_SDK
+        raw_resource=source_member(member,resource.RESOURCE_CAP)
+        h.need(resource.resource_identity(raw_resource)==resource_input and resource.resource_object(raw_resource)==resource_proof["sections"],
+               "candidate exact resource SDK object differs")
     with zipfile.ZipFile(output/package["runtime"]["name"]) as z:
+        if resource_proof is not None:
+            member="sources/mpv.tar.gz"
+            h.need(z.namelist().count(member)==1 and z.getinfo(member).file_size==resource_proof["source_archive"]["bytes"],
+                   "candidate resource source archive size or duplicate")
+            resource.validate_resource_proof(resource_proof,run,object_identity=resource_input,archive_identity=digest_zip(z,member))
+            with z.open(member) as stream:resource.verify_resource_archive(stream)
         from collections import Counter
         tc_receipt=whole.json.loads(z.read("licenses/toolchain/same-image.json"),object_pairs_hook=whole.unique_json_object)
         h.need(all(tc_receipt.get(k)==v for k,v in run.items()) and
