@@ -162,9 +162,10 @@ def generated_omission_projection(witness):
     """Recognize only the two distinct, acquisition-verified generated roles."""
     autotools=witness.get("verified_regenerated_omissions",[])
     markers=witness.get("verified_meson_wrap_markers",[])
+    locks=witness.get("verified_meson_wrap_lock",[])
     projection={}
     if autotools:
-        h.need(lame_policy.valid_svn_witness(witness) and not markers,
+        h.need(lame_policy.valid_svn_witness(witness) and not markers and not locks,
                "unexpected regenerated Autotools witness role")
         projection["regenerated_autotools_omission"]={"recipe":"autoreconf -i",
             "svn_origin":witness["public_origin"],"svn_revision":witness["svn_revision"],"members":autotools}
@@ -179,6 +180,15 @@ def generated_omission_projection(witness):
                    in witness["excluded"],"generated Meson wrap marker disposition differs")
         projection["generated_meson_wrap_marker_omission"]={"wrap_git_blob":witness["wrap_git_blob"],
             "wrap_archive_sha256":witness["wrap_archive_sha256"],"members":markers}
+    if locks:
+        h.need(witness.get("stage")==glib_policy.STAGE and len(locks)==1 and not autotools,
+               "unexpected generated Meson directory lock role")
+        lock=locks[0];digest=whole.sha(b"")
+        h.need(lock["path"]==glib_policy.MESON_LOCK and lock["type"]=="file" and lock["bytes"]==0
+               and lock["content_sha256"]==digest and lock["link_target"] is None and lock["mode"]<=0o777 and lock["mode"]&0o111==0
+               and {"path":glib_policy.MESON_LOCK,"reason":"verified_meson_directory_lock","content_sha256":digest} in witness["excluded"],
+               "generated Meson directory lock disposition differs")
+        projection["generated_meson_wrap_lock_omission"]={"members":locks}
     return projection
 
 
@@ -194,11 +204,12 @@ def source_without_git(source,row,dest,witness, notice_capture=None):
     for name,record in expected.items():
         h.need(record.get("type") in ("file","symlink"),"tracked source witness kind")
         public_policy.path_parts(name)
-        h.need(not public_policy.secret_name(name) and (not public_policy.archive_name(name,b"") or opus_policy.checkpoint_allowed(witness,name,record)),"unreviewed sensitive or nested archive selection")
+        h.need((not public_policy.secret_name(name) or public_policy.public_vendor_binding_for_witness(record,witness))
+               and (not public_policy.archive_name(name,b"") or opus_policy.checkpoint_allowed(witness,name,record) or public_policy.public_vendor_archive_for_witness(record,witness)),"unreviewed sensitive or nested archive selection")
     h.ordinary(dest.parent,True)
     with lzma.open(dest,"xb",preset=1) as filtered:
         def check_source_content(name,head):
-            h.need(not public_policy.archive_name(name,head) or opus_policy.checkpoint_allowed(witness,name,expected[name]),"unreviewed nested archive payload")
+            h.need(not public_policy.archive_name(name,head) or opus_policy.checkpoint_allowed(witness,name,expected[name]) or public_policy.public_vendor_archive_for_witness(expected[name],witness),"unreviewed nested archive payload")
         notices,roots=notice_policy.selected_notices(witness) if notice_capture is not None else ({},{})
         captured={}
         old=archive.checked_manifest(source,row["sha256"],filtered_tar=filtered,allowed_paths=allowed,validate_content=check_source_content,
@@ -225,8 +236,10 @@ def source_without_git(source,row,dest,witness, notice_capture=None):
     excluded_paths={r["path"] for r in witness.get("excluded",[])}
     h.need(not excluded_paths&set(expected),"conflicting source witness disposition")
     def svn_admin(path):return verified_svn and path.split("/")[0]==".svn"
-    unknown=sum(r["type"]!="directory" and ".git" not in r["path"].split("/") and not svn_admin(r["path"])
-                and r["path"] not in expected and r["path"] not in excluded_paths for r in old["members"])
+    unknown_rows=public_policy.unknown_acquisition_rows(old["members"],witness,verified_svn=verified_svn)
+    unknown=len(unknown_rows)
+    if unknown_rows:
+        print(f"RF_UNKNOWN_ACQUISITION {witness['stage']} "+whole.canonical(public_policy.unknown_acquisition_diagnostic(unknown_rows)).decode("ascii").strip(),file=sys.stderr,flush=True)
     return {**generated_omissions,"original":old["archive"],"filtered":actual,"selected_member_manifest_sha256":new["member_manifest_sha256"],
             "members":len(wanted),"excluded_git_admin_members":old["git_admin_member_count"],"excluded_other_members":len(old["members"])-len(wanted)-old["git_admin_member_count"],"unknown_payload_member_count":unknown,
             **({"excluded_svn_admin_members":sum(svn_admin(r["path"]) for r in old["members"])} if verified_svn else {})}

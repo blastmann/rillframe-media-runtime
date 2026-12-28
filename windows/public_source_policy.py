@@ -62,6 +62,76 @@ def secret_name(name):
     return any(x.casefold() in SECRET_NAMES or x.casefold()==".env" or x.casefold().startswith(".env.") for x in parts)
 
 
+# The generated public windows-sys API module has a path component named
+# Credentials but contains declarations, not secrets. Only these exact
+# checksum-verified Cargo.lock members from the two pinned vendors qualify.
+PUBLIC_VENDOR_BINDINGS={
+    ("31435de9d76fddd38f6dcc31d4014574cebb2092","vendor/windows-sys-0.59.0/src/Windows/Win32/Security/Credentials/mod.rs"):(56550,"84b0634b59b1d591fcb4c11b95bbb80d61d4642f7341c3c1b6c83abbd5a62faf"),
+    ("96cfcc3fd91df21ba982117dc8459f293837c908","vendor/windows-sys-0.61.2/src/Windows/Win32/Security/Credentials/mod.rs"):(58963,"d74be8a909f4414dcac508ee9840c0e9a0824d72a90bd6a803c1db7131417b5d"),
+    ("96cfcc3fd91df21ba982117dc8459f293837c908","vendor/windows-sys-0.101.0/src/Windows/Win32/Security/Credentials/mod.rs"):(60266,"d88d8bd92028a1435b44130efa1abcbf070e5aba80e816ce9b278892bf093e2b"),
+}
+
+
+# Collateral fixture bytes required to preserve the original Cargo vendor
+# checksum manifest. These 11 tiny opaque files were individually verified
+# from the locked public crates (flate2 MIT/Apache-2.0, mp4parse MPL-2.0,
+# system-deps MIT/Apache-2.0). No nested archive is expanded or executed.
+PUBLIC_VENDOR_ARCHIVES={
+    ('31435de9d76fddd38f6dcc31d4014574cebb2092','vendor/flate2-1.1.2/examples/hello_world.txt.gz'):(33,'8b4c5972b92b8ee8dc99116e278afb9165276ddb13c0d334c8da2770fd4d1f7d'),
+    ('31435de9d76fddd38f6dcc31d4014574cebb2092','vendor/flate2-1.1.2/tests/corrupt-gz-file.bin'):(7128,'083dd284aa1621916a2d0f66ea048c8d3ba7a722b22d0d618722633f51e7d39c'),
+    ('31435de9d76fddd38f6dcc31d4014574cebb2092','vendor/flate2-1.1.2/tests/good-file.gz'):(6766,'87296963e53024a74752179ce7e54087565d358a85d3e65c3b37ef36eaa3d4a6'),
+    ('31435de9d76fddd38f6dcc31d4014574cebb2092','vendor/flate2-1.1.2/tests/multi.gz'):(53,'efa3341da052f95056314cc6920e02a3da15bdef30234b2552fb407812db5cc6'),
+    ('96cfcc3fd91df21ba982117dc8459f293837c908','vendor/flate2-1.1.11/examples/hello_world.txt.gz'):(33,'8b4c5972b92b8ee8dc99116e278afb9165276ddb13c0d334c8da2770fd4d1f7d'),
+    ('96cfcc3fd91df21ba982117dc8459f293837c908','vendor/flate2-1.1.11/tests/good-file.gz'):(6766,'87296963e53024a74752179ce7e54087565d358a85d3e65c3b37ef36eaa3d4a6'),
+    ('96cfcc3fd91df21ba982117dc8459f293837c908','vendor/flate2-1.1.11/tests/multi.gz'):(53,'efa3341da052f95056314cc6920e02a3da15bdef30234b2552fb407812db5cc6'),
+    ('96cfcc3fd91df21ba982117dc8459f293837c908','vendor/mp4parse-0.17.0/tests/corrupt/invalid-avif-colr-multiple.zip'):(1963,'9abddcbc47fde6da20263a29b770c6a9e76c8ab8dc785ef8512f35d9cb3206ed'),
+    ('96cfcc3fd91df21ba982117dc8459f293837c908','vendor/system-deps-9.0.1/src/tests/test.tar.gz'):(344,'5135f7d6b869ae8802228aed4328f2aecf8f38ba597da89ced03b30d6afc3a35'),
+    ('96cfcc3fd91df21ba982117dc8459f293837c908','vendor/system-deps-9.0.1/src/tests/test.tar.xz'):(388,'9b15167891c06d78995781683e9f5db58091a1678b9cedc9f2e04a53b549166e'),
+    ('96cfcc3fd91df21ba982117dc8459f293837c908','vendor/system-deps-9.0.1/src/tests/test.zip'):(784,'cc4f4303d8673b3265ed92c7fbdbbe840b6f96f1e24d6bb92b3990f0c2238b9d'),
+}
+
+
+def public_vendor_archive(row, source_commit, vendor_verified):
+    return (vendor_verified is True and row.get("type")=="file" and row.get("link_target") is None
+            and not secret_name(row["path"]) and type(row.get("mode")) is int and 0<=row["mode"]<=0o777 and row["mode"]&0o111==0
+            and type(row.get("bytes")) is int and 0<row["bytes"]<=8*1024
+            and PUBLIC_VENDOR_ARCHIVES.get((source_commit,row.get("path")))==(row.get("bytes"),row.get("content_sha256")))
+
+
+def public_vendor_binding(row, source_commit, vendor_verified):
+    return (vendor_verified is True and row.get("type")=="file" and row.get("link_target") is None
+            and type(row.get("mode")) is int and 0<=row["mode"]<=0o777 and row["mode"]&0o111==0
+            and PUBLIC_VENDOR_BINDINGS.get((source_commit,row.get("path")))==(row.get("bytes"),row.get("content_sha256")))
+
+
+def public_vendor_binding_for_witness(row,witness):
+    source_commit={"50-rav1e":"31435de9d76fddd38f6dcc31d4014574cebb2092",
+                   "99-librsvg":"96cfcc3fd91df21ba982117dc8459f293837c908"}.get(witness.get("stage"))
+    return (source_commit is not None and witness.get("git_repository",{}).get("commit")==source_commit
+            and public_vendor_binding(row,source_commit,witness.get("locked_vendor_members_verified")))
+
+
+def public_vendor_archive_for_witness(row,witness):
+    source_commit={"50-rav1e":"31435de9d76fddd38f6dcc31d4014574cebb2092",
+                   "99-librsvg":"96cfcc3fd91df21ba982117dc8459f293837c908"}.get(witness.get("stage"))
+    return (source_commit is not None and witness.get("git_repository",{}).get("commit")==source_commit
+            and public_vendor_archive(row,source_commit,witness.get("locked_vendor_members_verified")))
+
+
+def unknown_acquisition_rows(members, witness, *, verified_svn=False):
+    expected={r["path"] for r in witness["selected"]};excluded={r["path"] for r in witness.get("excluded",[])}
+    need(not excluded&expected,"conflicting source witness disposition")
+    return [r for r in members if r["type"]!="directory" and ".git" not in r["path"].split("/")
+            and not (verified_svn and r["path"].split("/")[0]==".svn") and r["path"] not in expected and r["path"] not in excluded]
+
+
+def unknown_acquisition_diagnostic(rows):
+    # Names/targets/content of unknown material never leave the runner; only
+    # bounded path hashes and type/length are eligible for diagnostics.
+    return {"count":len(rows),"members":[{"path_sha256":hashlib.sha256(r["path"].encode("utf-8")).hexdigest(),
+             "type":r["type"],"bytes":r["bytes"]} for r in sorted(rows,key=lambda r:r["path"])[:32]]}
+
+
 def archive_name(name,head):
     return name.casefold().endswith(ARCHIVE_SUFFIX) or head.startswith((b"PK\x03\x04",b"PK\x05\x06",b"PK\x07\x08",b"\x1f\x8b",b"\xfd7zXZ\x00",b"7z\xbc\xaf\x27\x1c",b"Rar!",b"BZh",b"\x28\xb5\x2f\xfd")) or head[257:262]==b"ustar"
 
@@ -282,7 +352,9 @@ def recursive_git_selection(root,pin,repos,rust=None):
         nonlocal total
         path=row["path"];need(path not in seen and len(seen)<MAX_FILES,"duplicate or excessive recursive source membership")
         seen.add(path);total+=row["bytes"];need(total<=MAX_BYTES,"recursive source byte cap")
-        if secret_name(path):reason="sensitive_name_unreviewed"
+        if secret_name(path):
+            reason=None if public_vendor_binding(row,expected["."]["commit"],vendor) else "sensitive_name_unreviewed"
+        elif reason=="nested_archive_unreviewed" and public_vendor_archive(row,expected["."]["commit"],vendor):reason=None
         if reason:excluded.append({"path":path,"reason":reason})
         else:selected.append(row)
     def visit(rel,origin,depth):
@@ -597,7 +669,9 @@ def witness(root,name,dh,repos,pins,rust=None):
         nonlocal total
         path=row["path"];need(path not in seen and len(seen)<MAX_FILES,"duplicate or excessive source witness membership")
         seen.add(path);total+=row["bytes"];need(total<=MAX_BYTES,"tracked Git source byte cap")
-        if secret_name(path):reason="sensitive_name_unreviewed"
+        if secret_name(path):
+            reason=None if public_vendor_binding(row,pin["git_repository"]["commit"],vendor) else "sensitive_name_unreviewed"
+        elif reason=="nested_archive_unreviewed" and public_vendor_archive(row,pin["git_repository"]["commit"],vendor):reason=None
         if reason:excluded.append({"path":path,"reason":reason})
         else:selected.append(row)
     for line in listing.split(b"\0"):
