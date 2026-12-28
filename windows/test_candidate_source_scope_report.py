@@ -82,6 +82,22 @@ class Resource(unittest.TestCase):
         for bad in (self.coff(b".text",0x60000020),self.coff(chars=0x60000040),self.coff()[:-1],self.coff(b".debug"),bytes(64)):
             with self.assertRaises(ValueError):r.resource_object(bad)
 
+    def test_resource_coff_unreferenced_bytes_are_zero_padding_only(self):
+        raw=self.coff()
+        self.assertEqual(r.resource_object(raw+b"\0"*4),[".rsrc"])
+        gap=bytearray(raw[:60]+b"\0"*4+raw[60:]);struct.pack_into("<I",gap,40,64)
+        self.assertEqual(r.resource_object(bytes(gap)),[".rsrc"])
+        bad_gap=bytearray(gap);bad_gap[60]=1
+        for bad in (raw+b"NON_RESOURCE_TRAILING_DATA",raw+b"\0\0X\0",bytes(bad_gap)):
+            with self.assertRaisesRegex(ValueError,"unreferenced resource COFF bytes"):r.resource_object(bad)
+        # Ordinary nonzero relocation/symbol/string ranges remain allowed.
+        header=struct.pack("<HHIIIHH",0x8664,1,0,76,1,0,0)
+        section=struct.pack("<8sIIIIIIHHI",b".rsrc",0,0,4,60,64,0,1,0,0x40000040)
+        linked=header+section+b"DATA"+struct.pack("<IIH",0,0,3)+b"\0\0"+b".rsrc\0\0\0"+b"\0"*10+struct.pack("<I",4)
+        self.assertEqual(r.resource_object(linked),[".rsrc"])
+        changed=bytearray(linked);changed[74]=1
+        with self.assertRaisesRegex(ValueError,"unreferenced resource COFF bytes"):r.resource_object(bytes(changed))
+
     def test_same_run_sdk_archive_and_version_header_binding(self):
         self.assertEqual(r.resource_identity(self.template),r.RESOURCE_SOURCES["common/version.h.in"])
         proof=self.proof()
