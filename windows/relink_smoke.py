@@ -57,6 +57,36 @@ def parse_smoke(raw,expected):
     need(m and int(m.group(1))>0 and int(m.group(2))==expected,"replacement ABI/marker/decode result differs")
     return {"api_version":int(m.group(1)),"modified_marker":bool(expected),"synthetic_pcm_decoded":True,"eof":True}
 
+def verify_relink_prefix_directories(root):
+    """Check the actual owned guest prefix before the expensive direct build.
+
+    No-follow, bounded, read-only. On Linux with ALL capabilities dropped,
+    UID 0 still needs owner write/search access to move directories across
+    parents. The exact final COPY must establish UID/GID 0; modes must already
+    permit the ordinary owner operations. Do not compensate with chmod/chown.
+    """
+    need(root.resolve(strict=True)==root,"SDK isolation prefix root alias")
+    root_dev=root.lstat().st_dev; count=0
+    def check(path, info):
+        name=ascii(path.relative_to(root).as_posix())[:256]
+        mode=stat.S_IMODE(info.st_mode)
+        need(stat.S_ISDIR(info.st_mode) and info.st_dev==root_dev
+             and (info.st_uid,info.st_gid)==(0,0) and mode&stat.S_IRWXU==stat.S_IRWXU,
+             f"SDK isolation directory {name} uid={info.st_uid} gid={info.st_gid} mode={mode:04o}")
+    def walkerr(error):raise error
+    check(root,root.lstat())
+    for directory,dirs,files in os.walk(root,followlinks=False,onerror=walkerr):
+        count+=len(dirs)+len(files);need(count<=whole.MAX_ROWS,"SDK isolation prefix entry bound")
+        for name in list(dirs):
+            path=Path(directory)/name;info=path.lstat()
+            if stat.S_ISLNK(info.st_mode):dirs.remove(name);continue
+            check(path,info)
+        for name in files:
+            path=Path(directory)/name;info=path.lstat()
+            need(info.st_dev==root_dev and (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)),
+                 "SDK isolation prefix special or cross-device entry")
+
+
 def relocate_tree(source, destination):
     """Move only entries in the owned disposable guest; never copy a lower tree.
 
@@ -180,6 +210,7 @@ def run_guest(work, runtime_root, receipt, env):
     original_members=whole.cmd([env["AR"],"t",str(clean_archive)],capture=True).decode().splitlines()
     need(original_members.count("version.o")==1,"SDK original libavutil version.o archive member")
     prefix=Path("/opt/ffbuild")
+    verify_relink_prefix_directories(prefix)
     with hidden_tree(mpv,hidden_mpv), hidden_tree(prefix,hidden_prefix):
         need(not os.path.lexists(mpv) and not os.path.lexists(prefix),"SDK original source/prefix not isolated")
         execute(plan["compile_argv"],cwd=clean_ff,execution_env=clean_env)

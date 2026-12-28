@@ -160,7 +160,8 @@ def instrument(original, pinned_generated, plan, module_index_sha):
     Do not accept caller text as an arbitrary Docker command. Every original
     stage invocation must be recognized exactly; unsupported graph shapes
     refuse before any run/build. Original graph network/mount policy checked
-    by whole.graph; this transformation adds only fixed default-RO binds.
+    by whole.graph; this transformation adds fixed default-RO binds and, for
+    the exact reviewed whole graph only, normalizes final prefix ownership.
     """
     generated, _, recipes = whole.graph(original)
     need(pinned_generated == generated and pinned_generated.endswith("\n") and "\r" not in pinned_generated
@@ -173,6 +174,7 @@ def instrument(original, pinned_generated, plan, module_index_sha):
          "observer names collide with original graph")
     lines = pinned_generated.splitlines(); out = []; seen = 0; alias = None; final_from = 0
     scope_enabled = provenance.root_copy_scope_supported(plan)
+    owned_prefix_copies = 0
     if scope_enabled:
         # Validate both positions in the original graph, not a caller-provided
         # source-stage selector. The separate observer stages read the same
@@ -186,6 +188,8 @@ def instrument(original, pinned_generated, plan, module_index_sha):
             if current in ("combine-layer",None) and line in [v[2] for v in provenance.ROOT_COPY_OPERATIONS]:
                 original_scopes.append((current or "final",line))
         need(original_scopes == [(dest,op) for _,dest,op in provenance.ROOT_COPY_OPERATIONS],"unexpected root copy order or destination")
+        need(whole.sha(original.encode("utf-8")) == provenance.ROOT_COPY_GRAPH_SHA256,
+             "prefix ownership normalization requires exact reviewed graph")
     original_graph_sha = whole.sha(original.encode("utf-8"))
     for line in lines:
         if line.startswith("FROM "):
@@ -198,7 +202,8 @@ def instrument(original, pinned_generated, plan, module_index_sha):
                 # scratch stage, NOT 70+ additional layers in the actual image
                 # exported by BuildKit. No compiler/prefix bytes come from this
                 # stage; the original anonymous final FROM and its remaining
-                # COPY/ENV directives are emitted unchanged below.
+                # COPY/ENV directives are emitted unchanged below except
+                # the exact final ffbuild ownership normalization.
                 need(seen == len(plan), "observer bundle before all stages")
                 if scope_enabled:
                     # Each witness executes from the original pinned base, not
@@ -217,6 +222,15 @@ def instrument(original, pinned_generated, plan, module_index_sha):
                 if scope_enabled:
                     for scope in ROOT_COPY_RECEIPT_DIRS:
                         out.append(f"COPY --link --from={scope} {RECEIPT_ROOT}/{scope}/ {RECEIPT_ROOT}/{scope}/")
+        if scope_enabled and alias is None and line == "COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX":
+            # Acquisition uses the hosted UID/GID. A root stage can preserve
+            # those tar owners (e.g. AMF mv), but the actual direct guest is
+            # root with ALL capabilities dropped. A foreign-owned 0755 dir
+            # cannot be relocated across parents there. Normalize numeric
+            # ownership on this one final copy without touching paths, modes,
+            # file bytes, the intermediate receipts or either root overlay.
+            owned_prefix_copies += 1
+            line = "COPY --link --chown=0:0 --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX"
         if "/stage.sh" not in line and "/cache.tar.xz" not in line:
             out.append(line)
             continue
@@ -242,6 +256,7 @@ def instrument(original, pinned_generated, plan, module_index_sha):
                    +f' && {guest} after {args} "$RILLFRAME_STAGE_BEFORE"')
         seen += 1
     need(seen == len(plan) and final_from == 1, "incomplete observer graph")
+    need(owned_prefix_copies == int(scope_enabled), "unexpected final prefix ownership copy count")
     # A regular COPY materializes the merged receipt tree in one final layer;
     # the scratch stage's individual linked layers are not final-image layers.
     # Exact receipt membership and bytes are still checked from the loaded

@@ -267,6 +267,11 @@ def guest(digest):
     paths={p:Path(p) for p in TARGETS};deadline=time.monotonic()+8400
     with held_inputs(paths,deadline) as (keys,verify):
         need(keys==doc["root_keys"],"direct guest physical identity");mounts=guest_mounts(keys)
+        if doc["consumer_relink"]:
+            # Fail before reconstructing/compiling if the actual final prefix
+            # cannot be relocated by this capability-dropped guest.
+            from relink_smoke import verify_relink_prefix_directories
+            verify_relink_prefix_directories(Path("/opt/ffbuild"))
         driver.exact_small_tree(Path("/stage/adapter"),doc["adapter"])
         root=WORK.parent;root.mkdir(exist_ok=True);need(not any(root.iterdir()) and root.resolve(strict=True)==root,"direct work already used")
         (root/"home").mkdir();scratch=root/"scratch";output=root/"scratch-out";scratch.mkdir();output.mkdir()

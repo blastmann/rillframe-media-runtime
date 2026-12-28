@@ -26,6 +26,31 @@ class RelinkTest(unittest.TestCase):
         chosen=r.selected_lgpl_archives({"materials":materials},rows)
         self.assertEqual(set(chosen),r.FFMPEG_ARCHIVES|{"libgmp.a"})
         with self.assertRaises(ValueError):r.selected_lgpl_archives({"materials":materials+materials[:1]},rows)
+    def test_prefix_relocation_preflight_exact_owned_directory_modes(self):
+        # Model the actual cap-dropped guest owner/mode facts with real tiny
+        # trees and lstat results; Windows cannot create Linux UID 1001 files.
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve(); nested=root/"include/AMF"
+            nested.mkdir(parents=True); (nested/"header.h").write_bytes(b"header")
+            lstat=Path.lstat
+            def owned(path):
+                actual=lstat(path)
+                if stat.S_ISDIR(actual.st_mode):
+                    uid,gid,mode=ownership.get(path,(0,0,0o755))
+                    return SimpleNamespace(st_uid=uid,st_gid=gid,st_mode=stat.S_IFDIR|mode,st_dev=actual.st_dev)
+                return actual
+            ownership={nested:(1001,1001,0o755)}
+            with patch.object(Path,"lstat",owned):
+                with self.assertRaisesRegex(ValueError,"include/AMF.*uid=1001.*gid=1001.*mode=0755"):
+                    r.verify_relink_prefix_directories(root)
+                ownership[nested]=(0,0,0o555)
+                with self.assertRaisesRegex(ValueError,"include/AMF.*uid=0.*mode=0555"):
+                    r.verify_relink_prefix_directories(root)
+                ownership[nested]=(0,0,0o755)
+                r.verify_relink_prefix_directories(root)
+            self.assertEqual((nested/"header.h").read_bytes(),b"header")
+            self.assertTrue(nested.is_dir())
     @unittest.skipUnless(os.name=="posix","overlayfs isolation is a Linux guest seam")
     def test_overlay_directory_exdev_hides_and_restores_both_trees(self):
         with tempfile.TemporaryDirectory() as tmp:

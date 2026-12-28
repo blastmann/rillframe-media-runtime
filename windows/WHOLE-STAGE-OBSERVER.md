@@ -158,3 +158,36 @@ and new scope digest/disjoint count remain in the resolution. No source,
 notice, selected occurrence, link closure, relink, redistribution, release or
 consumer lock permission flag changes to true. Actual hosted witness build
 remains NOT_RUN until this revision is reviewed and executed.
+
+## Final prefix ownership for the actual clean relink guest
+
+Normal candidate run `52189189970` / job `161384621765` (producer
+`d3858deb0c7505169a6f904b1859a01205dc271a`) built the whole graph in
+2,773 seconds and the direct runtime exited 0. During clean SDK prefix
+concealment it failed with `PermissionError` moving
+`/opt/ffbuild/include/AMF` to the hidden sibling's `include/AMF`.
+The same run's acquisition executes with UID/GID 1001:1001, writes
+its stage TAR with original ownership, and the AMF root stage extracts
+that TAR and moves `amf/public/include` into the prefix without an owner
+normalization. The direct guest has UID/GID 0 and `--cap-drop ALL`.
+A foreign-owned 0755 directory requires write access to move across parents
+in that boundary. This is a source- and log-supported cause, not a measured
+UID/mode from the failed guest; actual values were not printed.
+
+Normalize UID/GID to numeric `0:0` in the existing single anonymous final
+`COPY --link --from=combine-layer $FFBUILD_PREFIX/. $FFBUILD_PREFIX` only.
+This deterministic transform applies only to the exact independently
+reviewed original graph SHA above, with the two ordered root COPY witnesses
+unchanged. The original/pinned generated graph and all intermediate stage
+paths, artifact bytes and material receipts remain unchanged, and the
+actual instrumented graph digest records the exact new COPY. There is no
+new layer, RUN, source archive modification, or added guest capability.
+No mode normalization is requested; the guest checks all ordinary prefix
+directories are UID/GID 0 and owner-rwx before retained reconstruction and
+again before actual concealment. Aliases are not followed, incorrect modes,
+foreign owners, special/cross-device entries or scan/size errors fail closed.
+Existing exact relocation/rollback, source absence, restored prefix
+inventory, clean linker input, modified runtime decode and artifact gates
+remain mandatory. The bounded local tests prove graph transformation and
+owner/mode acceptance; the next hosted image must demonstrate actual
+prefix ownership and real SDK relink before publication.
