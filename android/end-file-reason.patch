@@ -1,10 +1,343 @@
 diff --git a/app/src/main/jni/event.cpp b/app/src/main/jni/event.cpp
 --- a/app/src/main/jni/event.cpp
 +++ b/app/src/main/jni/event.cpp
-@@ -98,6 +98,18 @@
+@@ -1,10 +1,324 @@
+ #include <jni.h>
+ 
+ #include <mpv/client.h>
++#include <cstdint>
++#include <cstring>
++#include <mutex>
++#include <unistd.h>
+ 
+ #include "globals.h"
+ #include "jni_utils.h"
+ #include "log.h"
++
++// RILLFRAME_TRACK_WIRE_BEGIN
++namespace rillframe_tracks {
++constexpr int max_rows = 256;
++constexpr int max_fields = 128;
++constexpr size_t max_text = 100;
++constexpr size_t max_input_text = 1024;
++constexpr size_t wire_cap = 4 + max_rows * (1 + 4 + 1 + 1 + 4 + 3 * (1 + max_text)) + 8;
++struct Wire {
++    uint8_t bytes[wire_cap];
++    size_t size = 0;
++    bool u8(uint8_t v) { if (size == wire_cap) return false; bytes[size++] = v; return true; }
++    bool u32(uint32_t v) {
++        for (unsigned i = 0; i < 4; ++i) if (!u8(static_cast<uint8_t>(v >> (i * 8)))) return false;
++        return true;
++    }
++};
++static size_t bounded_len(const char *s, size_t cap) {
++    if (!s) return cap;
++    for (size_t i = 0; i < cap; ++i) if (s[i] == '\0') return i;
++    return cap;
++}
++static bool eq(const char *s, const char *expected) {
++    const size_t n = bounded_len(expected, 64);
++    return n < 64 && bounded_len(s, 64) == n && memcmp(s, expected, n) == 0;
++}
++// Whole bounded input is validated, including text beyond the display cap.
++// Keep complete UTF-8 codepoints, omit control characters, reject path-like
++// absolute paths/URI values/malformed encoding; never serialize unknown node fields.
++static size_t safe_text(const mpv_node *n, uint8_t (&out)[max_text]) {
++    if (!n || n->format != MPV_FORMAT_STRING) return 0;
++    const char *s = n->u.string;
++    const size_t len = bounded_len(s, max_input_text);
++    if (len == max_input_text) return 0;
++    if (len > 0 && (s[0] == '/' || s[0] == '\\')) return 0;
++    if (len >= 3 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) &&
++        s[1] == ':' && (s[2] == '/' || s[2] == '\\')) return 0;
++    // URI-looking values (scheme:// or file:) are not display metadata.
++    size_t scheme = 0;
++    while (scheme < len && scheme < 32 && ((s[scheme] >= 'A' && s[scheme] <= 'Z') ||
++           (s[scheme] >= 'a' && s[scheme] <= 'z') || (scheme > 0 &&
++           ((s[scheme] >= '0' && s[scheme] <= '9') || s[scheme] == '+' || s[scheme] == '-' || s[scheme] == '.')))) ++scheme;
++    if (scheme > 0 && scheme + 2 < len && s[scheme] == ':' && s[scheme+1] == '/' && s[scheme+2] == '/') return 0;
++    if (len >= 5 && (s[0] == 'f' || s[0] == 'F') && (s[1] == 'i' || s[1] == 'I') &&
++        (s[2] == 'l' || s[2] == 'L') && (s[3] == 'e' || s[3] == 'E') && s[4] == ':') return 0;
++    size_t pos = 0, used = 0;
++    bool truncated = false;
++    while (pos < len) {
++        const size_t begin = pos;
++        const uint8_t first = static_cast<uint8_t>(s[pos++]);
++        uint32_t cp = first;
++        unsigned extra = 0;
++        if (first >= 0xc2 && first <= 0xdf) { cp = first & 0x1f; extra = 1; }
++        else if (first >= 0xe0 && first <= 0xef) { cp = first & 0x0f; extra = 2; }
++        else if (first >= 0xf0 && first <= 0xf4) { cp = first & 0x07; extra = 3; }
++        else if (first >= 0x80) return 0;
++        if (len - pos < extra) return 0;
++        for (unsigned i = 0; i < extra; ++i) {
++            const uint8_t b = static_cast<uint8_t>(s[pos++]);
++            if ((b & 0xc0) != 0x80) return 0;
++            cp = (cp << 6) | (b & 0x3f);
++        }
++        if ((extra == 1 && cp < 0x80) || (extra == 2 && cp < 0x800) ||
++            (extra == 3 && cp < 0x10000) || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) return 0;
++        if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) continue;
++        const size_t count = pos - begin;
++        if (truncated || used + count > max_text) { truncated = true; continue; }
++        memcpy(out + used, s + begin, count);
++        used += count;
++    }
++    return used;
++}
++static bool text(Wire &out, const mpv_node *n) {
++    uint8_t safe[max_text];
++    const size_t count = safe_text(n, safe);
++    if (!out.u8(static_cast<uint8_t>(count))) return false;
++    for (size_t i = 0; i < count; ++i) if (!out.u8(safe[i])) return false;
++    return true;
++}
++static bool encode(const mpv_node &node, Wire &out) {
++    out.size = 0;
++    if (node.format != MPV_FORMAT_NODE_ARRAY || !node.u.list) return false;
++    const mpv_node_list &rows = *node.u.list;
++    if (rows.num < 0 || rows.num > max_rows || (rows.num && !rows.values)) return false;
++    // Version, reserved zero, row count little endian. Count filled after filtering.
++    if (!out.u8(1) || !out.u8(0) || !out.u8(0) || !out.u8(0)) return false;
++    uint32_t ids[max_rows] = {};
++    uint8_t kinds[max_rows] = {};
++    unsigned count = 0;
++    const char *names[] = {"type","id","selected","default","forced","hearing-impaired","visual-impaired","external",
++        "demux-channel-count","title","lang","codec"};
++    for (int i = 0; i < rows.num; ++i) {
++        const mpv_node &item = rows.values[i];
++        if (item.format != MPV_FORMAT_NODE_MAP || !item.u.list) return false;
++        const mpv_node_list &map = *item.u.list;
++        if (map.num < 0 || map.num > max_fields || (map.num && (!map.values || !map.keys))) return false;
++        const mpv_node *fields[sizeof(names)/sizeof(names[0])] = {};
++        for (int j = 0; j < map.num; ++j) {
++            if (!map.keys[j] || bounded_len(map.keys[j], 64) == 64) return false;
++            for (size_t k = 0; k < sizeof(names)/sizeof(names[0]); ++k) {
++                if (eq(map.keys[j], names[k])) {
++                    if (fields[k]) return false;
++                    fields[k] = &map.values[j];
++                    break;
++                }
++            }
++        }
++        if (!fields[0] || fields[0]->format != MPV_FORMAT_STRING) return false;
++        const char *type = fields[0]->u.string;
++        const uint8_t kind = eq(type,"audio") ? 1 : eq(type,"sub") ? 2 : 0;
++        if (!kind) { if (eq(type,"video")) continue; return false; }
++        if (!fields[1] || fields[1]->format != MPV_FORMAT_INT64 ||
++            fields[1]->u.int64 <= 0 || fields[1]->u.int64 > 0x7fffffff) return false;
++        const uint32_t id = static_cast<uint32_t>(fields[1]->u.int64);
++        for (unsigned j = 0; j < count; ++j) if (ids[j] == id && kinds[j] == kind) return false;
++        ids[count] = id; kinds[count] = kind;
++        uint8_t known = 0, values = 0;
++        for (unsigned j = 0; j < 6; ++j) {
++            const mpv_node *v = fields[j + 2];
++            if (!v || v->format == MPV_FORMAT_NONE) continue;
++            if (v->format != MPV_FORMAT_FLAG || (v->u.flag != 0 && v->u.flag != 1)) return false;
++            known |= static_cast<uint8_t>(1u << j);
++            if (v->u.flag) values |= static_cast<uint8_t>(1u << j);
++        }
++        uint32_t channels = 0xffffffffu;
++        if (fields[8] && fields[8]->format != MPV_FORMAT_NONE) {
++            if (fields[8]->format != MPV_FORMAT_INT64 || fields[8]->u.int64 < 0 || fields[8]->u.int64 > 0x7fffffff) return false;
++            channels = static_cast<uint32_t>(fields[8]->u.int64);
++        }
++        if (!out.u8(kind) || !out.u32(id) || !out.u8(known) || !out.u8(values) || !out.u32(channels) ||
++            !text(out, fields[9]) || !text(out, fields[10]) || !text(out, fields[11])) return false;
++        ++count;
++    }
++    out.bytes[2] = static_cast<uint8_t>(count & 0xff);
++    out.bytes[3] = static_cast<uint8_t>(count >> 8);
++    return true;
++}
++
++// A submitted role owns an actual reserved reply until its exact reply drains.
++// Partial submission/error never frees a previously queued role.
++constexpr uint8_t track_role = 1, aid_role = 2, sid_role = 4;
++constexpr uint64_t snapshot_tag = UINT64_C(0x5246000000000000);
++constexpr uint64_t aid_tag = UINT64_C(0x5247000000000000);
++constexpr uint64_t sid_tag = UINT64_C(0x5248000000000000);
++constexpr uint64_t snapshot_mask = UINT64_C(0xffff000000000000);
++constexpr uint64_t snapshot_id_mask = UINT64_C(0x0000ffffffffffff);
++static uint8_t reply_role(uint64_t userdata) {
++    const uint64_t tag=userdata & snapshot_mask;
++    return tag==snapshot_tag ? track_role : tag==aid_tag ? aid_role : tag==sid_tag ? sid_role : 0;
++}
++static bool valid_id(uint64_t id) { return id>0 && id<=snapshot_id_mask; }
++
++static bool selector(const mpv_event_property *p, const char *name, uint32_t &value) {
++    if (!p || !eq(p->name, name) || p->format != MPV_FORMAT_STRING || !p->data) return false;
++    const char *s = *static_cast<const char *const *>(p->data);
++    if (eq(s,"no")) { value=0; return true; }
++    const size_t len=bounded_len(s,11);
++    if (!len || len>10 || s[0]=='0') return false;
++    uint64_t n=0;
++    for (size_t i=0;i<len;++i) { if (s[i]<'0'||s[i]>'9') return false; n=n*10+static_cast<unsigned>(s[i]-'0'); }
++    if (n>0x7fffffff) return false;
++    value=static_cast<uint32_t>(n);
++    return true;
++}
++struct ReplyGroup {
++    uint64_t id=0;
++    uint8_t waiting=0;
++    bool selectors=false;
++    int failure=0;
++    uint32_t aid=0, sid=0;
++    Wire wire;
++    void reset() { id=0;waiting=0;selectors=false;failure=0;aid=0;sid=0;wire.size=0; }
++    bool begin(uint64_t n, bool strict) { if (id||!valid_id(n)) return false;reset();id=n;selectors=strict;return true; }
++    void queued(uint8_t role) { waiting|=role; }
++    void failed(int code) { if (!failure) failure=code; }
++    bool receive(uint64_t n,uint8_t role,int error,const mpv_event_property *property) {
++        if (id!=n || !(waiting&role)) return false;
++        waiting&=static_cast<uint8_t>(~role);
++        if (error<0) failed(error);
++        else if (role==track_role) {
++            if (!property || !eq(property->name,"track-list") || property->format!=MPV_FORMAT_NODE ||
++                !property->data || !encode(*static_cast<const mpv_node *>(property->data),wire)) failed(-10001);
++        } else if (role==aid_role) { if (!selector(property,"aid",aid)) failed(-10001); }
++        else if (role==sid_role) { if (!selector(property,"sid",sid)) failed(-10001); }
++        else failed(-10001);
++        return true;
++    }
++    bool done() const { return id && !waiting; }
++    int finish() {
++        if (!done()) return -10001;
++        if (failure) return failure;
++        if (wire.size<4) return -10001;
++        if (selectors) {
++            wire.bytes[1]=1;
++            if (!wire.u32(aid)||!wire.u32(sid)) return -10001;
++        }
++        return 0;
++    }
++};
++
++} // namespace rillframe_tracks
++// RILLFRAME_TRACK_WIRE_END
++
++
++namespace {
++
++constexpr int bad_owner = -10002;
++constexpr int snapshot_busy = -10003;
++using namespace rillframe_tracks;
++std::mutex snapshot_lock;
++rillframe_tracks::ReplyGroup snapshot_pending;
++std::atomic<jmethodID> snapshot_callback{nullptr};
++
++static void reply_snapshot(JNIEnv *env, uint64_t userdata, int status, const rillframe_tracks::Wire *wire)
++{
++    const jmethodID callback = snapshot_callback.load();
++    if (!callback) return;
++    jbyteArray payload = nullptr;
++    if (wire) {
++        payload = env->NewByteArray(static_cast<jsize>(wire->size));
++        if (payload) env->SetByteArrayRegion(payload, 0, static_cast<jsize>(wire->size),
++            reinterpret_cast<const jbyte *>(wire->bytes));
++        if (!payload || env->ExceptionCheck()) {
++            // No partial payload, and never poison later JNI event delivery.
++            if (env->ExceptionCheck()) env->ExceptionClear();
++            if (payload) env->DeleteLocalRef(payload);
++            payload = nullptr;
++            status = MPV_ERROR_NOMEM;
++        }
++    }
++    env->CallStaticVoidMethod(mpv_MPVLib, callback,
++        static_cast<jlong>(userdata & snapshot_id_mask), static_cast<jint>(status), payload);
++    if (payload) env->DeleteLocalRef(payload);
++    // Callback owns a bounded private copy; no raw exception/media logging.
++    if (env->ExceptionCheck()) env->ExceptionClear();
++}
++
++static bool own_snapshot_reply(JNIEnv *env, const mpv_event &event)
++{
++    const uint8_t role=reply_role(event.reply_userdata);
++    if (!role) return false;
++    const uint64_t id=event.reply_userdata & snapshot_id_mask;
++    rillframe_tracks::Wire wire;
++    int status=0;
++    {
++        // Submission is serialized with completion; no wait_event or synchronous
++        // property call while held. Every accepted role is drained even on error.
++        std::lock_guard<std::mutex> guard(snapshot_lock);
++        if (!snapshot_pending.receive(id,role,event.error,
++            static_cast<const mpv_event_property *>(event.data)) || !snapshot_pending.done()) return true;
++        status=snapshot_pending.finish();
++        if (status==0) {
++            wire.size=snapshot_pending.wire.size;
++            memcpy(wire.bytes,snapshot_pending.wire.bytes,wire.size);
++        }
++        snapshot_pending.reset();
++    }
++    // Event-owned property data was copied before next wait, no mpv_free.
++    // No Java callback under native state lock.
++    reply_snapshot(env,id,status,status==0 ? &wire : nullptr);
++    return true;
++}
++} // namespace
++
++void rillframe_track_snapshot_reset()
++{
++    std::lock_guard<std::mutex> guard(snapshot_lock);
++    snapshot_pending.reset();
++}
++
++extern "C" {
++    jni_func(jint, rillframeTrackSnapshotApiVersion);
++    jni_func(jint, rillframeRequestTrackSnapshotV1, jlong requestId, jboolean selectors);
++}
++
++jni_func(jint, rillframeTrackSnapshotApiVersion) {
++    return 1;
++}
++
++jni_func(jint, rillframeRequestTrackSnapshotV1, jlong requestId, jboolean selectors) {
++    // Only the thread that initialized this mpv handle may submit. Host
++    // lifecycle already serializes init/destroy on this owner (Android main).
++    if (g_mpv_owner_tid.load() != static_cast<int>(gettid()) || !g_mpv ||
++        requestId <= 0 || !valid_id(static_cast<uint64_t>(requestId))) return bad_owner;
++    // Old facades never call this method; no optional lookup during init.
++    jmethodID callback = snapshot_callback.load();
++    if (!callback) {
++        callback = env->GetStaticMethodID(mpv_MPVLib, "rillframeTrackSnapshotV1", "(JI[B)V");
++        if (!callback || env->ExceptionCheck()) return bad_owner;
++        snapshot_callback.store(callback);
++    }
++    const uint64_t id=static_cast<uint64_t>(requestId);
++    std::lock_guard<std::mutex> guard(snapshot_lock);
++    if (!snapshot_pending.begin(id,selectors==JNI_TRUE)) return snapshot_busy;
++    auto submit=[&](uint64_t tag,uint8_t role,const char *name,mpv_format format) {
++        const int result=mpv_get_property_async(g_mpv,tag|id,name,format);
++        if (result<0) snapshot_pending.failed(result);
++        else snapshot_pending.queued(role);
++        return result;
++    };
++    int result=submit(snapshot_tag,rillframe_tracks::track_role,"track-list",MPV_FORMAT_NODE);
++    if (result>=0 && selectors==JNI_TRUE) {
++        result=submit(aid_tag,rillframe_tracks::aid_role,"aid",MPV_FORMAT_STRING);
++        if (result>=0) result=submit(sid_tag,rillframe_tracks::sid_role,"sid",MPV_FORMAT_STRING);
++    }
++    // If any role was accepted, finish via callback only after all accepted
++    // roles drain. If none accepted, return immediate failure and free slot.
++    if (!snapshot_pending.waiting) { snapshot_pending.reset();return result; }
++    return 0;
++}
+ 
+ static void sendPropertyUpdateToJava(JNIEnv *env, mpv_event_property *prop)
+ {
+@@ -98,6 +412,26 @@
              mp_property = (mpv_event_property*)mp_event->data;
              sendPropertyUpdateToJava(env, mp_property);
              break;
++        case MPV_EVENT_GET_PROPERTY_REPLY:
++            if (!own_snapshot_reply(env, *mp_event)) sendEventToJava(env, mp_event->event_id);
++            break;
++        case MPV_EVENT_QUEUE_OVERFLOW:
++            // Reserved async replies survive overflow; keep the group occupied
++            // until its actual tagged replies drain or the native owner tears down.
++            sendEventToJava(env, mp_event->event_id);
++            break;
 +        case MPV_EVENT_END_FILE: {
 +            // Deliver the reason on the same event thread immediately before
 +            // END_FILE. Older clients ignore the extra property notification.
@@ -20,3 +353,59 @@ diff --git a/app/src/main/jni/event.cpp b/app/src/main/jni/event.cpp
          default:
              ALOGV("event: %s\n", mpv_event_name(mp_event->event_id));
              sendEventToJava(env, mp_event->event_id);
+diff --git a/app/src/main/jni/globals.h b/app/src/main/jni/globals.h
+--- a/app/src/main/jni/globals.h
++++ b/app/src/main/jni/globals.h
+@@ -5,3 +5,7 @@
+ extern JavaVM *g_vm;
+ extern mpv_handle *g_mpv;
+ extern std::atomic<bool> g_event_thread_request_exit;
++
++// Exact owner thread for the optional async track snapshot API.
++extern std::atomic<int> g_mpv_owner_tid;
++void rillframe_track_snapshot_reset();
+diff --git a/app/src/main/jni/main.cpp b/app/src/main/jni/main.cpp
+--- a/app/src/main/jni/main.cpp
++++ b/app/src/main/jni/main.cpp
+@@ -8,6 +8,7 @@
+ #include <mpv/client.h>
+ 
+ #include <pthread.h>
++#include <unistd.h>
+ 
+ extern "C" {
+     #include <libavcodec/jni.h>
+@@ -16,6 +17,7 @@
+ #include "log.h"
+ #include "jni_utils.h"
+ #include "event.h"
++#include "globals.h"
+ 
+ #define ARRAYLEN(a) (sizeof(a)/sizeof(a[0]))
+ 
+@@ -30,6 +32,7 @@
+ JavaVM *g_vm;
+ mpv_handle *g_mpv;
+ std::atomic<bool> g_event_thread_request_exit(false);
++std::atomic<int> g_mpv_owner_tid{0};
+ 
+ static pthread_t event_thread_id;
+ static jobject global_appctx;
+@@ -75,6 +78,8 @@
+     if (mpv_initialize(g_mpv) < 0)
+         die("mpv init failed");
+ 
++    rillframe_track_snapshot_reset();
++    g_mpv_owner_tid.store(static_cast<int>(gettid()));
+     g_event_thread_request_exit = false;
+     if (pthread_create(&event_thread_id, NULL, event_thread, NULL) != 0)
+         die("thread create failed");
+@@ -87,6 +92,8 @@
+         return;
+     }
+ 
++    g_mpv_owner_tid.store(0);
++    rillframe_track_snapshot_reset();
+     // poke event thread and wait for it to exit
+     g_event_thread_request_exit = true;
+     mpv_wakeup(g_mpv);

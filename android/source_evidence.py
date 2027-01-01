@@ -417,7 +417,7 @@ def main():
     elif args==["validate-output"]:validate_output(out,expected)
     elif args==["patch"]:
         root=work/"mpv-android";patch=Path("android/end-file-reason.patch").resolve()
-        need(git_cmd(root,"diff","--name-only")==b"app/src/main/jni/event.cpp\n","unexpected source patch paths")
+        need(git_cmd(root,"diff","--name-only")==b"app/src/main/jni/event.cpp\napp/src/main/jni/globals.h\napp/src/main/jni/main.cpp\n","unexpected source patch paths")
         git_cmd(root,"apply","--reverse","--check",str(patch));diff=git_cmd(root,"diff","--binary","--no-ext-diff","--no-textconv")
         need(0<len(diff)<=64*1024,"applied patch evidence cap")
         with (out/"build/mpv-android-applied.patch").open("xb") as f:f.write(diff)

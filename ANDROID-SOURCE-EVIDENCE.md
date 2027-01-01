@@ -91,3 +91,5 @@ original buildall script already sets Meson `wrap_mode = 'nodownload'` and
 refuses absent deps, but this is not full actual build network isolation or
 complete toolchain provenance. All release/right/source-completeness/actual
 link/relink booleans stay false. No Rillframe lock change from this candidate.
+
+The declared historical JNI patch now includes the additive track snapshot API and exact three patched upstream paths (event.cpp, globals.h, main.cpp). Its full applied diff and declared patch are bound by the unchanged evidence digest fields.

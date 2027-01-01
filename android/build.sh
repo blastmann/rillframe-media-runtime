@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 root=$PWD
 mkdir work out
 mkdir out/{sources,licenses,build}
-cp android/{build.sh,package.py,sources.lock,end-file-reason.patch} .github/workflows/android.yml out/build/
+cp android/{build.sh,package.py,sources.lock,end-file-reason.patch,test_track_snapshot_wire.cpp,test_track_snapshot_wire.py} .github/workflows/android.yml out/build/
 cp LICENSE out/build/
 git rev-parse HEAD > out/build/recipe.txt
 candidate=${RILLFRAME_CANDIDATE_VERSION:-}
@@ -65,6 +65,7 @@ while read -r name pin url; do
             -exec cp -t "out/licenses/$name" {} +
     fi
 done < android/sources.lock
+python3 -B android/test_track_snapshot_wire.py --event "$src/app/src/main/jni/event.cpp" --include "$build/deps/mpv/include"
 if [[ -n "$candidate" ]]; then
     python3 -B android/source_evidence.py finalize
     if [[ "$profile" == lgpl ]]; then
