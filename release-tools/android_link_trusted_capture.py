@@ -413,7 +413,7 @@ def native_scope(private, log, failure):
     primary = None
     sample_phase = None
     try:
-        with supervised(allow_exited_empty_limits=True) as scope:
+        with supervised(allow_exited_empty_limits=True, allow_exited_terminal_rows=True) as scope:
             try:
                 yield scope
                 primary = scope.child.poll() if scope.child is not None else None
@@ -437,7 +437,8 @@ def native_scope(private, log, failure):
                            cleanupVerified=scope.cleanup_verified)
             if sample_phase is not None:
                 failure.update(processSamplePhase=sample_phase,
-                               exitedEmptyLimitSamples=min(scope.exited_empty_limits,1000000))
+                               exitedEmptyLimitSamples=min(scope.exited_empty_limits,1000000),
+                               exitedTerminalStatSamples=min(scope.exited_terminal_rows,1000000))
             # Projection is diagnostic only. Invalid material cannot mask the
             # primary failure or supply arbitrary result fields.
             for name, project, arg in (("log", native_markers, log), ("ledger", ledger_markers, private),
@@ -487,7 +488,8 @@ def native_command(argv, cwd, env, log, private, failure=None):
     need(C.digest(journal)["sha256"] == scope.history.hexdigest(), "PROCESS_LOG_CHANGED")
     return dict(samples=scope.samples, peakProcesses=scope.peak, peakEvidenceBytes=peak,
                 processHistorySha256=scope.history.hexdigest(), ownedCleanupVerified=True,
-                exitedEmptyLimitSamples=scope.exited_empty_limits)
+                exitedEmptyLimitSamples=scope.exited_empty_limits,
+                exitedTerminalStatSamples=scope.exited_terminal_rows)
 
 
 
