@@ -396,6 +396,8 @@ def refusal_marker(private):
     result = {"refusal": code if code in Result.REASONS and code != "OK" else "UNKNOWN"}
     if code == "OWNER_UNKNOWN_OPTION" and "option" in record:
         result["option"] = O.public_option(record["option"])
+    if code == "OWNER_UNKNOWN_SHARED" and "shared" in record:
+        result["shared"] = O.public_shared(record["shared"])
     return result
 
 
@@ -860,6 +862,8 @@ if __name__ == "__main__":
                     record = {"reason": code}
                     if isinstance(error, O.OptionRefused):
                         record["option"] = error.detail
+                    if isinstance(error, O.SharedRefused):
+                        record["shared"] = error.detail
                     T.write_json(root / "launcher-refusal.json", record)
             except (OSError, ValueError, T.Refused):
                 pass

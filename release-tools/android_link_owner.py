@@ -278,8 +278,83 @@ def deny_side_channels(args, cwd, work, responses):
     raise OptionRefused(args, i, family, context, role)
 
 
+# libxml2 v2.15.4, Meson 1.12.1. This default-built module has no
+# SONAME or install rule. It is not a library in the runtime contract.
+XML_SOURCES = {
+    "meson.build": "93ec777cd13a9f8ab280e7f05319769b0192024b53163edc97c9d65c79bc1939",
+    "testdso.c": "081394d3a4df71e770c27bec223d843325b6838c4a3e63f55e4c867bbd59dedd",
+}
+XML_OBJECT = "testdso.so.p/testdso.c.o"
+
+
+def xml_dir(work, arch):
+    return work / "mpv-android/buildscripts/deps/libxml2" / ("_build_" + arch)
+
+
+def xml_args(work, arch):
+    sdk = work / "mpv-android/buildscripts/sdk/android-ndk-r30"
+    require(sdk.is_symlink(), "SDK_ALIAS")
+    base = sdk.resolve(strict=True) / "toolchains/llvm/prebuilt/linux-x86_64"
+    cpu = {"arm64":"aarch64", "armv7l":"arm", "x86_64":"x86_64"}[arch]
+    triple = cpu + ("-linux-androideabi" if arch == "armv7l" else "-linux-android")
+    lib = base / "bin/../sysroot/usr/lib"
+    api = lib / triple / "23"
+    resource = base / "lib/clang/21/lib/linux"
+    paths = [resource / cpu, api, lib / triple, lib] + ([lib] if arch == "armv7l" else [])
+    head = {"arm64": ["-EL", "--fix-cortex-a53-843419"], "armv7l": ["-EL"], "x86_64": []}[arch]
+    page = "4096" if arch == "armv7l" else "16384"
+    head += ["-z", "now", "-z", "relro", "-z", "max-page-size=" + page, "--no-rosegment"]
+    if arch == "armv7l":
+        head.append("-X")
+    runtime = [str(resource / ("libclang_rt.builtins-" + cpu + "-android.a")), "-l:libunwind.a", "-ldl"]
+    return head + ["--hash-style=gnu", "--eh-frame-hdr", "-m", DAV1D_TARGETS[arch][0],
+                   "-shared", "-o", "testdso.so", str(api / "crtbegin_so.o"),
+                   *("-L" + str(d) for d in paths), XML_OBJECT, "--as-needed", "--allow-shlib-undefined",
+                   "-O1", "-O1", "--icf=safe", "-z", "max-page-size=16384", "-rpath", "lib",
+                   *runtime, "-lc", *runtime, str(api / "crtend_so.o")]
+
+
+def xml_binding(cwd, binding):
+    for name, pin in XML_SOURCES.items():
+        require(C.digest(cwd.parent / name)["sha256"] == pin, "SOURCE_CHANGED")
+    info = cwd / "meson-info"
+    targets, raw = bounded_json(info / "intro-targets.json")
+    tests = [t for t in targets if t["name"] == "testdso"]
+    require(len(tests) == 1 and tests[0]["type"] == "shared module" and
+            tests[0]["installed"] is False and tests[0]["build_by_default"] is True and
+            tests[0]["filename"] == [str(cwd / "testdso.so")], "OWNER_UNKNOWN_SHARED")
+    _, installed = bounded_json(info / "intro-installed.json")
+    require(b"testdso" not in installed, "OWNER_UNKNOWN_SHARED")
+    return sha((binding + sha(raw) + sha(installed) + C.digest(cwd / XML_OBJECT)["sha256"]).encode())
+
+
+class SharedRefused(ValueError):
+    def __init__(self, args, out, arch, responses):
+        super().__init__("OWNER_UNKNOWN_SHARED")
+        ordinal = next(i+1 for i, a in enumerate(args) if a in ("-o","--output") or a.startswith("--output="))
+        name = {"testdso.so":"TESTDSO", "libxml2.so":"LIBXML2", "conftest.so":"CONFTEST"}.get(out.name, "OTHER")
+        prefix = next((k for k in ("testdso","libxml2","conftest") if out.name.startswith(k)), "OTHER")
+        self.detail = dict(output=name, prefix=prefix, arch=arch or "OTHER", phase="XML_BUILD" if arch else "OTHER",
+                           shape="VERSIONED" if ".so." in out.name else "SO", ordinal=ordinal,
+                           role="SHARED" if "-shared" in args or "--shared" in args else "OTHER",
+                           form="RESPONSE" if responses else "DIRECT")
+
+
+def public_shared(row):
+    require(type(row) is dict and set(row) == {"output","prefix","arch","phase","shape","ordinal","role","form"}
+            and row["output"] in ("TESTDSO","LIBXML2","CONFTEST","OTHER")
+            and row["prefix"] in ("testdso","libxml2","conftest","OTHER")
+            and row["arch"] in (*C.ARCH,"OTHER")
+            and row["phase"] == ("OTHER" if row["arch"] == "OTHER" else "XML_BUILD")
+            and row["shape"] in ("VERSIONED","SO") and row["role"] in ("SHARED","OTHER")
+            and row["form"] in ("RESPONSE","DIRECT")
+            and type(row["ordinal"]) is int and 1 <= row["ordinal"] <= C.MAX_EXPANDED_ARGS,
+            "OWNER_UNKNOWN_SHARED")
+    return dict(row)
+
+
 def classify(argv,cwd,work):
-    """Strict concrete output or reviewed owned nonshared build output only.
+    """Selected output, owned nonshared output or the exact XML test module.
     Nonselected is never evidence of actual link closure."""
     cwd=C.canonical(cwd);work=C.canonical(work)
     require(C.beneath(cwd,work),"OWNER_CWD")
@@ -295,10 +370,20 @@ def classify(argv,cwd,work):
     require(C.canonical(out.parent)==out.parent,"OWNER_OUTPUT_PARENT")
     if out.exists() or out.is_symlink():C.ordinary(out)
     roles=C.exact_roles(work)
+    if out not in roles and re.search(r"\.so(?:\.|$)",out.name):
+        arch = next((a for a in C.ARCH if cwd == xml_dir(work,a)), None)
+        if arch and out.name == "testdso.so" and not responses:
+            try:
+                if args == xml_args(work,arch):
+                    return ("XML_TEST_MODULE",None,xml_binding(cwd,binding))
+            except (ValueError, OSError, RuntimeError, KeyError, TypeError):
+                pass
+        raise SharedRefused(args,out,arch,responses)
+    # No downstream use of the test module or its object, even via response.
+    require(not any("testdso.so" in a or a.endswith("/testdso.c.o") or a == "testdso.c.o"
+                    for a in args), "OWNER_UNKNOWN_SHARED")
     if out in roles:return ("SELECTED",roles[out],binding)
-    require(not re.search(r"\.so(?:\.|$)",out.name),"OWNER_UNKNOWN_SHARED")
-    # Only finite exact lock-group and test-mktmp roots. A shared object or
-    # output elsewhere is intentionally refused until actual evidence review.
+    # Only finite exact lock-group and test-mktmp roots.
     roots=[work/"mpv-android/buildscripts/deps"/g for g in DEP_GROUPS]
     roots += [work/".link-tmp",work/"mpv-android/app/src/main/obj"]
     require(any(C.beneath(out,root) for root in roots),"OWNER_UNKNOWN_OUTPUT")
@@ -440,7 +525,7 @@ def capture_names(slot):
             type(start["responses"]) is list and len(start["responses"])<=8,"OWNER_CAPTURE_START")
     return {"start.json","terminal.json","reproduce.tar","link.map","why.txt","trace.txt",
             *(f"input-rsp-{i}.bin" for i in range(len(start["responses"])))}
-def dav1d_overlay(work, evidence):
+def ndk_overlay(work, evidence):
     sdk = work / "mpv-android/buildscripts/sdk/android-ndk-r30"
     return sdk.is_symlink() and sdk.resolve(strict=True) == evidence.parent / "ndk"
 
@@ -455,9 +540,13 @@ def run_one(d,config_sha,work,evidence,tool,argv,cwd,runner,clock=time.monotonic
         kind,role,binding=classify(argv,cwd,work)
         role_name=None if role is None else "-".join(role)
         extra = {}
+        if kind == "XML_TEST_MODULE":
+            require(d["toolSha256"] == GPL_LINKER_SHA and ndk_overlay(work,evidence)
+                    and not (cwd/"testdso.so").exists(), "OWNER_UNKNOWN_SHARED")
+            extra["xmlTest"] = dict(arch=cwd.name[len("_build_"):], binding=binding)
         if any(arg.startswith("-plugin-opt=") for arg in argv):
             require(kind == "OWNED_NONSHARED" and role is None and d["toolSha256"] == GPL_LINKER_SHA and
-                    dav1d_overlay(work, evidence),
+                    ndk_overlay(work, evidence),
                     "OWNER_UNKNOWN_OPTION")
             extra["dav1d"] = dict(arch=dav1d_context(argv, cwd, work), argv=list(argv), binding=binding)
             require(len(json.dumps(extra)) <= 12000, "OWNER_CALL_LIMIT")
@@ -487,6 +576,9 @@ def run_one(d,config_sha,work,evidence,tool,argv,cwd,runner,clock=time.monotonic
                          d["seedMetadataSha256"],argv,cwd,run)
         else:
             rc=run([str(tool),*argv],cwd,None)
+        if kind == "XML_TEST_MODULE":
+            require(rc == 0, "OWNER_CAPTURE_NONPASS")
+            extra["xmlTest"]["output"] = C.digest(cwd/"testdso.so")
         C.write_json(call_slot/"call.json",{"schema":"android-private-link-call-v1",
             "ordinal":num,"kind":kind,"role":role_name,"exitCode":rc,**extra,**FALSE})
         call_rows,count,call_pin=slot_manifest(call_slot,cap)
@@ -528,6 +620,16 @@ def summarize(evidence,config_sha,d,now):
         require(actual_pin==pin["call"],"OWNER_SLOT_CHANGED")
         row,raw=bounded_json(slot/"call.json",16384)
         require("dav1d" in row or len(raw)<=4096, "OWNER_JSON_SIZE")
+        if row.get("kind") == "XML_TEST_MODULE":
+            record = row.pop("xmlTest", None)
+            require(type(record) is dict and set(record) == {"arch","binding","output"}
+                    and record["arch"] in C.ARCH and row["exitCode"] == 0 and "dav1d" not in row
+                    and d["toolSha256"] == GPL_LINKER_SHA, "OWNER_CALL_SCHEMA")
+            work, arch = Path(d["work"]), record["arch"]
+            cwd = xml_dir(work,arch)
+            require(ndk_overlay(work,evidence) and C.digest(cwd/"testdso.so") == record["output"]
+                    and classify(xml_args(work,arch),cwd,work) == ("XML_TEST_MODULE",None,record["binding"]),
+                    "OWNER_CALL_SCHEMA")
         if "dav1d" in row:
             record = row.pop("dav1d")
             require(row["kind"] == "OWNED_NONSHARED" and d["toolSha256"] == GPL_LINKER_SHA and
@@ -536,7 +638,7 @@ def summarize(evidence,config_sha,d,now):
                     and any(a.startswith("-plugin-opt=") for a in record["argv"]), "OWNER_CALL_SCHEMA")
             work = Path(d["work"])
             cwd = work / "mpv-android/buildscripts/deps/dav1d" / ("_build_" + record["arch"])
-            require(dav1d_overlay(work, evidence) and
+            require(ndk_overlay(work, evidence) and
                     classify(record["argv"], cwd, work) == ("OWNED_NONSHARED", None, record["binding"]),
                     "OWNER_CALL_SCHEMA")
         require(set(row)=={"schema","ordinal","kind","role","exitCode",*FALSE} and
@@ -548,7 +650,7 @@ def summarize(evidence,config_sha,d,now):
             require(pin["capture"] is not None and set(call_rows)=={"call.json","stderr.bin"},"OWNER_CALL_FILES")
             selected.add(r);capture_pins[r]=pin["capture"]
         else:
-            require(row["kind"] in ("QUERY","OWNED_NONSHARED") and row["role"] is None,"OWNER_CALL_ROLE")
+            require(row["kind"] in ("QUERY","OWNED_NONSHARED","XML_TEST_MODULE") and row["role"] is None,"OWNER_CALL_ROLE")
             require(pin["capture"] is None and set(call_rows)=={"call.json","stdout.bin","stderr.bin"},"OWNER_CALL_FILES")
             other+=1
         count+=call_bytes
