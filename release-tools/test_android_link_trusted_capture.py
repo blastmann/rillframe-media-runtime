@@ -26,7 +26,9 @@ class BuildMachineTests(unittest.TestCase):
     def test_host_gcc_avoids_ndk_alias_and_shadow_bfd(self):
         cfg = dict(buildMachine=A.build_machine_tools())
         env = A.build_machine_env(cfg)
-        self.assertEqual(set(env), {"CC_FOR_BUILD", "CXX_FOR_BUILD"})
+        self.assertEqual(set(env), {"CC_FOR_BUILD", "CXX_FOR_BUILD", "host_cc", "host_ld"})
+        self.assertEqual(env["host_cc"], env["CC_FOR_BUILD"])
+        self.assertEqual(env["host_ld"], env["CC_FOR_BUILD"])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             launcher = root / "ld.lld"
@@ -43,7 +45,7 @@ class BuildMachineTests(unittest.TestCase):
             marker = root / "intercept"
             self.assertEqual(marker.read_text(), "-plugin")
             marker.unlink()
-            for key in ("CC_FOR_BUILD","CXX_FOR_BUILD"):
+            for key in ("CC_FOR_BUILD", "CXX_FOR_BUILD", "host_cc", "host_ld"):
                 argv = shlex.split(env[key])
                 resolved = subprocess.check_output([*argv,"-print-prog-name=ld.bfd"],env=child)
                 self.assertEqual(resolved.strip(), b"/usr/bin/ld.bfd")
@@ -52,11 +54,38 @@ class BuildMachineTests(unittest.TestCase):
                 self.assertIn(b"GNU ld",after.stdout)
                 self.assertFalse(marker.exists())
 
+    def test_ffmpeg_host_link_avoids_ndk_alias(self):
+        # The pinned FFmpeg configure consumes lower-case host_cc/host_ld;
+        # the exact configure-function replay is separate offline evidence.
+        env = A.build_machine_env(dict(buildMachine=A.build_machine_tools()))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake = root / "ld"
+            fake.write_text('#!/bin/sh\nprintf "%s" "$1" > "$HOME/intercept"\nexit 125\n')
+            fake.chmod(0o700)
+            (root / "ld.bfd").symlink_to("ld")
+            (root / "probe.c").write_text("int main(void) { return 0; }\n")
+            child = dict(PATH=f"{root}:/usr/bin:/bin", HOME=tmp, LC_ALL="C")
+            subprocess.run(["/usr/bin/gcc", "-c", "probe.c", "-o", "probe.o"], cwd=root,
+                           env=child, check=True, timeout=15)
+            before = subprocess.run(["/usr/bin/gcc", "probe.o", "-o", "probe"], cwd=root,
+                                    env=child, capture_output=True, timeout=15)
+            self.assertNotEqual(before.returncode, 0)
+            marker = root / "intercept"
+            self.assertEqual(marker.read_text(), "-plugin")
+            marker.unlink()
+            subprocess.run([*shlex.split(env["host_cc"]), "-c", "probe.c", "-o", "probe.o"],
+                           cwd=root, env=child, check=True, timeout=15)
+            subprocess.run([*shlex.split(env["host_ld"]), "probe.o", "-o", "probe"],
+                           cwd=root, env=child, check=True, timeout=15)
+            self.assertFalse(marker.exists())
+            self.assertEqual((root / "probe").read_bytes()[:4], b"\x7fELF")
+
     def test_tool_or_command_drift_is_fatal(self):
-        for name in ("gcc","g++","ld.bfd","command"):
+        for name in ("gcc", "g++", "ld.bfd", "CC_FOR_BUILD", "CXX_FOR_BUILD", "host_cc", "host_ld"):
             pins = A.build_machine_tools()
-            if name == "command":
-                pins["commands"]["CC_FOR_BUILD"] = "cc"
+            if name in pins["commands"]:
+                pins["commands"][name] = "cc"
             else:
                 pins["binaries"][name]["sha256"] = "a"*64
             with self.assertRaisesRegex(ValueError,"TOOLCHAIN_MISMATCH"):

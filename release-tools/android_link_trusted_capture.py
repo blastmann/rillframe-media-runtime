@@ -226,10 +226,14 @@ def selected_inputs(start, trace, replay, inputs):
 
 
 # buildall prepends the NDK bin directory, whose ld aliases ld.lld.
-# Meson also probes the build machine. Keep native collect2 off that alias
-# without changing PATH, CC/CXX, the Android cross file or the owner policy.
-BUILD_COMPILERS = {"CC_FOR_BUILD": "/usr/bin/gcc -B/usr/bin/ -fuse-ld=bfd",
-                   "CXX_FOR_BUILD": "/usr/bin/g++ -B/usr/bin/ -fuse-ld=bfd"}
+# Meson probes its build machine. FFmpeg d32b387f configure independently
+# defaults its host compiler/linker to gcc (set_default preserves nonempty
+# lower-case host_cc/host_ld). Keep both native routes off the Android alias.
+# PATH, Android CC/CXX, cross files and the owner policy remain unchanged.
+HOST_GCC = "/usr/bin/gcc -B/usr/bin/ -fuse-ld=bfd"
+BUILD_COMPILERS = {"CC_FOR_BUILD": HOST_GCC,
+                   "CXX_FOR_BUILD": "/usr/bin/g++ -B/usr/bin/ -fuse-ld=bfd",
+                   "host_cc": HOST_GCC, "host_ld": HOST_GCC}
 
 
 def build_machine_tools():

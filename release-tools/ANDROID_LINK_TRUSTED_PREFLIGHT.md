@@ -285,8 +285,14 @@ CXX_FOR_BUILD select /usr/bin/gcc and /usr/bin/g++ with -B/usr/bin/
 and -fuse-ld=bfd. Capture records the resolved host binaries and BFD
 hashes in the private config, checks them before each architecture and
 at finish, and the verifier checks them again. These are same-job pins.
-Android CC/CXX, PATH, cross files and the JNI command remain unchanged.
-A standalone -plugin reaching the Android launcher still fails closed.
+For locked FFmpeg d32b387f, configure uses independent lower-case
+host_cc and host_ld defaults. Trusted buildall supplies the same pinned
+host GCC/BFD command through those two variables; the private config
+binds all four command values. The pinned configure host-link functions
+are exercised with a rejecting ld alias in the separate offline fixture.
+This does not change Android CC/CXX, PATH, cross files, selected linker
+roles or the JNI command. A standalone -plugin reaching the Android
+launcher still fails closed.
 GCC_VERSION_SHAPE describes a matching argument pattern only. Neither
 the path nor its hash is exported.
 
