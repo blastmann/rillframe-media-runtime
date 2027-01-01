@@ -19,9 +19,14 @@ on:
         type: boolean
         default: false
       review_android_candidate:
-        description: Inspect current main versioned Android GPL candidate only (never publish)
+        description: Inspect current main versioned Android candidate only (never publish)
         type: boolean
         default: false
+      review_android_profile:
+        description: Explicit current Android candidate profile (LGPL is review only)
+        type: choice
+        options: [gpl, lgpl]
+        default: gpl
       expected_head:
         description: Exact candidate source revision (required for ordinary Windows promotion or unified inspection)
         type: string
@@ -86,6 +91,7 @@ jobs:
           LINK_SHA: ${{ inputs.link_artifact_sha256 }}
           PUBLISH: ${{ inputs.publish }}
           CURRENT_ANDROID: ${{ inputs.review_android_candidate }}
+          REVIEW_ANDROID_PROFILE: ${{ inputs.review_android_profile }}
           LEGACY_UNIFIED: ${{ inputs.review_unified_candidate }}
         run: |
           set -euo pipefail
@@ -93,11 +99,14 @@ jobs:
           args=()
           if [[ "$CURRENT_ANDROID" == true ]]; then
             [[ "$LEGACY_UNIFIED" == false && "$PLATFORM" == android ]] || exit 1
-            args+=(--current-android-candidate)
+            [[ "$REVIEW_ANDROID_PROFILE" == gpl || "$REVIEW_ANDROID_PROFILE" == lgpl ]] || exit 1
+            args+=(--current-android-candidate --android-profile "$REVIEW_ANDROID_PROFILE")
+          else
+            [[ "$REVIEW_ANDROID_PROFILE" == gpl ]] || exit 1
           fi
           python3 -B release-tools/inspect-unified-candidate.py --platform "$PLATFORM" --version "$VERSION" --run-id "$RUN_ID" --head "$HEAD" --artifact-id "$ARTIFACT_ID" --artifact-sha256 "$ARTIFACT_SHA" --link-artifact-id "$LINK_ID" --link-artifact-sha256 "$LINK_SHA" "${args[@]}"
   validate:
-    if: github.ref == 'refs/heads/main' && !inputs.publish && !inputs.review_unified_candidate && !inputs.review_android_candidate
+    if: github.ref == 'refs/heads/main' && !inputs.publish && !inputs.review_unified_candidate && !inputs.review_android_candidate && inputs.review_android_profile == 'gpl'
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.platform == 'windows' && 60 || 15 }}
     permissions:
@@ -119,7 +128,7 @@ jobs:
           REVIEWED_SCOPE_SHA: ${{ inputs.reviewed_scope_sha256 }}
         run: python3 -B release-tools/release-runtime.py --platform "$PLATFORM" --version "$VERSION" --run-id "$RUN_ID" --expected-head "$HEAD" --artifact-id "$ARTIFACT_ID" --artifact-sha256 "$ARTIFACT_SHA" --package-set-sha256 "$PACKAGE_SET_SHA" --reviewed-scope-sha256 "$REVIEWED_SCOPE_SHA"
   publish:
-    if: github.ref == 'refs/heads/main' && inputs.publish && !inputs.review_unified_candidate && !inputs.review_android_candidate
+    if: github.ref == 'refs/heads/main' && inputs.publish && !inputs.review_unified_candidate && !inputs.review_android_candidate && inputs.review_android_profile == 'gpl'
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.platform == 'windows' && 180 || 15 }}
     permissions:

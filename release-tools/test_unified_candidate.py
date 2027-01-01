@@ -258,7 +258,8 @@ class CurrentAndroidReview(unittest.TestCase):
             next(x for x in j["jobs"][0]["steps"] if x["name"]==name)["conclusion"]="skipped"
             with self.assertRaises(ValueError):m.validate_run(run,j,RUN,HEAD,"android",current_android=True)
         with self.assertRaises(ValueError):m.validate_run(run,jobs,RUN,HEAD,"android")
-        with self.assertRaises(ValueError):m.validate_run(run,jobs,RUN,HEAD,"android",current_android=True,android_lgpl=True)
+        self.assertEqual(m.validate_run(run,jobs,RUN,HEAD,"android",current_android=True,android_lgpl=True),2)
+        with self.assertRaises(ValueError):m.validate_run(run,jobs,RUN,HEAD,"windows",current_android=True,android_lgpl=True)
 
     def test_current_artifact_observation_required(self):
         f,manifest=android_fixture()
@@ -338,11 +339,11 @@ class CurrentAndroidReview(unittest.TestCase):
         manifest["runtime_zip"]=row(f["android-runtime.zip"]);manifest["native_libraries_sha256"]={n:sha(b) for n,b in native.items()}
         rec={"schema":"android-native-dynamic-observation-v1","libraries":[{"library":n,**row(b),"needed":[],"dynamicReportSha256":"a"*64} for n,b in native.items()],"actualDynamicDependenciesObserved":True,"deferredGeneratedJniLinkResolved":True,**{k:False for k in ("actualStaticLinkInputsVerified","actualLinkClosureVerified","relinkVerified","releaseAuthorized")}}
         f["build/native-link-observation.json"]=encode(rec);f["build/fresh-candidate.json"]=encode(manifest)
-        def inspect(candidate):
+        def inspect(candidate,lgpl_mode=False):
             files=dict(candidate);files["SHA256SUMS"]=sums(files)
             with tempfile.TemporaryDirectory() as d:
                 p=Path(d)/"c.zip";p.write_bytes(zip_bytes(files))
-                return m.inspect(p,None,"android",VERSION,HEAD,RUN,candidate_name("android"),current_android=True)
+                return m.inspect(p,None,"android",VERSION,HEAD,RUN,f"rillframe-media-android-candidate-lgpl-{VERSION}-{HEAD}" if lgpl_mode else candidate_name("android"),current_android=True,android_lgpl=lgpl_mode)
         result=inspect(f);self.assertTrue(result["androidPlayerJniExportsVerified"]);self.assertEqual(result["androidDeclaredSourceGroupsObserved"],16)
         for path,changed in (("build/source-evidence.json",{**source,"releaseAuthorized":True}),("build/native-link-observation.json",{**rec,"actualStaticLinkInputsVerified":True}),("build/source-evidence.json",{**source,"groups":groups[:-1]}),("build/native-link-observation.json",{**rec,"libraries":rec["libraries"][:-1]})):
             bad=dict(f);bad[path]=encode(changed)
@@ -358,6 +359,42 @@ class CurrentAndroidReview(unittest.TestCase):
             badgroups=copy.deepcopy(groups);g=next(g for g in badgroups if g["group"]=="mpv-android");change(g)
             bad=dict(f);bad["build/source-evidence.json"]=encode({**source,"groups":badgroups});bad["build/source-evidence-mpv-android.json"]=encode(g)
             with self.assertRaises(ValueError):inspect(bad)
+
+        # Current LGPL combines the exact same 16-group, generated, raw ABI
+        # and JNI gates with explicit profile identity, actual retained scripts
+        # and all three CONFIG/HAVE gates, including DVBIN=0.
+        import inspect_android_lgpl as lgpl
+        import difflib
+        experimental=dict(f);v=copy.deepcopy(manifest)
+        v.update(schema="rillframe-android-media-lgpl-candidate-v1",runtime_artifact_name=f"rillframe-media-android-candidate-lgpl-{VERSION}-{HEAD}")
+        experimental["build/licence_profile.py"]=lgpl.PROFILE_PATH.read_bytes()
+        scripts={};patches=[];expected_scripts={}
+        for script in sorted(lgpl.profile.SCRIPTS):
+            _,_,old,new=lgpl.profile.SCRIPTS[script];original=b"before\n"+old+b"\nafter\n";applied=original.replace(old,new)
+            expected_scripts[script]=(sha(original),sha(applied),old,new)
+            experimental["build/profile-original-"+script]=original;experimental["build/profile-applied-"+script]=applied
+            path="buildscripts/scripts/"+script
+            patches.append(f"diff --git a/{path} b/{path}\nindex {lgpl.blob(original)[:7]}..{lgpl.blob(applied)[:7]} 100755\n".encode()+b"".join(difflib.diff_bytes(difflib.unified_diff,original.splitlines(keepends=True),applied.splitlines(keepends=True),fromfile=("a/"+path).encode(),tofile=("b/"+path).encode())))
+            scripts[script]={"originalSha256":sha(original),"appliedSha256":sha(applied)}
+        experimental["build/android-lgpl-applied.patch"]=b"".join(patches);architectures={}
+        for arch in lgpl.profile.ARCHES:
+            rows={}
+            for name,flags in ((f"ffmpeg-{arch}.h",lgpl.profile.FFMPEG_FLAGS),(f"ffmpeg-components-{arch}.h",lgpl.profile.COMPONENT_FLAGS),(f"mpv-{arch}.h",lgpl.profile.CURRENT_MPV_FLAGS)):
+                b="".join(f"#define {k} {value}\n" for k,value in flags.items()).encode()
+                experimental["build/"+name]=b;rows[name]={**row(b),"flags":dict(flags)}
+            architectures[arch]=rows
+        v["android_license_profile"]={"profile":"lgpl-experimental","mpvAndroidRevision":lgpl.profile.PIN,"scripts":scripts,"appliedPatchSha256":sha(experimental["build/android-lgpl-applied.patch"]),"architectures":architectures,"sourceComplete":False,"distributionRightsReviewed":False,"actualLinkClosureVerified":False,"relinkVerified":False,"releaseAuthorized":False}
+        experimental["build/fresh-candidate.json"]=encode(v)
+        with patch.object(lgpl,"LOCK_SHA",sha(experimental["build/sources.lock"])),patch.dict(lgpl.profile.SCRIPTS,expected_scripts):
+            result=inspect(experimental,True)
+            self.assertTrue(result["androidLicenceProfileVerified"]);self.assertTrue(result["androidNativeAlignmentVerified"])
+            with self.assertRaises(ValueError):inspect(experimental,False)
+            with self.assertRaises(ValueError):inspect(f,True)
+            for name,bad in (("build/licence_profile.py",b"old or unreviewed helper"),("build/mpv-arm64.h",experimental["build/mpv-arm64.h"].replace(b"HAVE_DVBIN 0",b"HAVE_DVBIN 1")),("build/ffmpeg-armv7l.h",experimental["build/ffmpeg-armv7l.h"].replace(b"CONFIG_GPL 0",b"CONFIG_GPL 1")),("build/ffmpeg-components-x86_64.h",experimental["build/ffmpeg-components-x86_64.h"].replace(b"CONFIG_AV1_MEDIACODEC_DECODER 1",b"CONFIG_AV1_MEDIACODEC_DECODER 0"))):
+                badf=dict(experimental);badf[name]=bad
+                with self.assertRaises(ValueError):inspect(badf,True)
+            badf=dict(experimental);del badf["build/native-link-observation.json"]
+            with self.assertRaises(KeyError):inspect(badf,True)
 
     def test_current_official_recipe_exact_head_and_bytes(self):
         import base64

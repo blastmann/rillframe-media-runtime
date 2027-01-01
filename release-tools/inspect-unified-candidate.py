@@ -98,7 +98,7 @@ def selected_job_window(run,jobs_response,job_id):
 def validate_run(run, jobs_response, run_id, head, platform, *, android_lgpl=False, current_android=False):
     run_identity(run,run_id,head,current_android=current_android)
     if current_android:
-        need(platform=="android" and not android_lgpl,"current Android GPL scope only")
+        need(platform=="android","current Android scope only")
         rows=jobs_response["jobs"]
         need(type(rows) is list and type(jobs_response["total_count"]) is int and jobs_response["total_count"]==len(rows)==1,"unexpected current Android job listing")
         job=rows[0]
@@ -253,6 +253,7 @@ def verify_current_recipe(path,head):
 
 
 def inspect(path, link_path, platform, version, head, run_id, runtime_name, *, android_lgpl=False, current_android=False):
+    need(not current_android or platform=="android","current Android scope only")
     with ZipFile(path) as z:
         files=zipfiles(z);checksums=small(z,"SHA256SUMS");sums=verified_sums(z,set(files)-{"SHA256SUMS"},checksums)
         need(small(z,"build/recipe.txt")==head.encode()+b"\n" and any(p.startswith("sources/") for p in files) and any(p.startswith("licenses/") for p in files),"candidate source/build observations missing")
@@ -265,7 +266,7 @@ def inspect(path, link_path, platform, version, head, run_id, runtime_name, *, a
             profile=inspect_observations(z,files,m,strict_json,match_bytes)
         if android_lgpl:
             from inspect_android_lgpl import inspect_profile
-            profile=inspect_profile(z,m,strict_json)
+            profile.update(inspect_profile(z,m,strict_json,current_android=current_android))
     return {"candidateManifestSha256":raw_sha(raw),"innerRuntimeSha256":runtime,"outerChecksumsSha256":raw_sha(checksums),**profile}
 
 
@@ -313,12 +314,12 @@ def main():
     p.add_argument("--run-id",required=True);p.add_argument("--head",required=True);p.add_argument("--artifact-id",required=True);p.add_argument("--artifact-sha256",required=True)
     p.add_argument("--link-artifact-id",default="");p.add_argument("--link-artifact-sha256",default="")
     p.add_argument("--android-profile",choices=("gpl","lgpl"),default="gpl",help="Explicit read-only experimental Android LGPL review")
-    p.add_argument("--current-android-candidate",action="store_true",help="Read-only current standalone main GPL versioned candidate")
+    p.add_argument("--current-android-candidate",action="store_true",help="Read-only current standalone main versioned Android candidate")
     a=p.parse_args();need(VERSION.fullmatch(a.version) and ID.fullmatch(a.run_id) and REV.fullmatch(a.head) and ID.fullmatch(a.artifact_id) and is_sha(a.artifact_sha256),"invalid exact candidate selection")
     windows=a.platform=="windows"
     android_lgpl=a.android_profile=="lgpl"
     current_android=a.current_android_candidate
-    need(not current_android or (not windows and not android_lgpl),"current Android GPL scope only")
+    need(not current_android or not windows,"current Android scope only")
     need(not windows or not android_lgpl,"experimental Android only")
     need((ID.fullmatch(a.link_artifact_id) and is_sha(a.link_artifact_sha256) and a.link_artifact_id!=a.artifact_id) if windows else not a.link_artifact_id and not a.link_artifact_sha256,"exact distinct Windows link artifact required only for Windows")
     _,latest_identity=require_latest(int(a.run_id),a.head,current_android=current_android)
@@ -337,7 +338,7 @@ def main():
         if current_android:verify_current_recipe(path,a.head)
         observed=inspect(path,link,a.platform,a.version,a.head,int(a.run_id),name,android_lgpl=android_lgpl,current_android=current_android)
         require_latest(int(a.run_id),a.head,latest_identity,current_android=current_android)
-    print(json.dumps({"schema":"rillframe-current-media-android-candidate-review-v1" if current_android else ("rillframe-unified-media-android-lgpl-review-v1" if android_lgpl else "rillframe-unified-media-candidate-review-v1"),"platform":a.platform,"candidateVersion":a.version,"recipeRevision":a.head,"runId":int(a.run_id),"runAttempt":1,"workflowId":CURRENT_ANDROID_WORKFLOW_ID if current_android else WORKFLOW_ID,"selectedJobId":job_id,"runConclusion":run["conclusion"],"latestRunAttemptVerified":True,"selectedJobStartedAt":window[0].strftime("%Y-%m-%dT%H:%M:%SZ"),"selectedJobCompletedAt":window[1].strftime("%Y-%m-%dT%H:%M:%SZ"),"artifactCreatedAt":artifact["created_at"],"linkArtifactCreatedAt":link_artifact["created_at"] if link_artifact else None,"artifactId":int(a.artifact_id),"artifactSha256":a.artifact_sha256,"linkArtifactId":int(a.link_artifact_id) if windows else None,"linkArtifactSha256":a.link_artifact_sha256 if windows else None,**observed,"candidateBytesVerified":True,"validationOnly":True,"fullCorrespondingSourceVerified":False,"noticeCompletenessVerified":False,"distributionRightsReviewed":False,"actualLinkClosureVerified":False,"relinkVerified":False,"releaseAuthorized":False,"consumerLockUpdateAuthorized":False},sort_keys=True))
+    print(json.dumps({"schema":("rillframe-current-media-android-lgpl-candidate-review-v1" if android_lgpl else "rillframe-current-media-android-candidate-review-v1") if current_android else ("rillframe-unified-media-android-lgpl-review-v1" if android_lgpl else "rillframe-unified-media-candidate-review-v1"),"platform":a.platform,"candidateVersion":a.version,"recipeRevision":a.head,"runId":int(a.run_id),"runAttempt":1,"workflowId":CURRENT_ANDROID_WORKFLOW_ID if current_android else WORKFLOW_ID,"selectedJobId":job_id,"runConclusion":run["conclusion"],"latestRunAttemptVerified":True,"selectedJobStartedAt":window[0].strftime("%Y-%m-%dT%H:%M:%SZ"),"selectedJobCompletedAt":window[1].strftime("%Y-%m-%dT%H:%M:%SZ"),"artifactCreatedAt":artifact["created_at"],"linkArtifactCreatedAt":link_artifact["created_at"] if link_artifact else None,"artifactId":int(a.artifact_id),"artifactSha256":a.artifact_sha256,"linkArtifactId":int(a.link_artifact_id) if windows else None,"linkArtifactSha256":a.link_artifact_sha256 if windows else None,**observed,"candidateBytesVerified":True,"validationOnly":True,"fullCorrespondingSourceVerified":False,"noticeCompletenessVerified":False,"distributionRightsReviewed":False,"actualLinkClosureVerified":False,"relinkVerified":False,"releaseAuthorized":False,"consumerLockUpdateAuthorized":False},sort_keys=True))
 
 
 if __name__=="__main__": main()

@@ -44,7 +44,7 @@ class LicenceProfileTests(TestCase):
         with tempfile.TemporaryDirectory() as t:
             p=Path(t)
             arch="arm64"
-            for filename,flags in ((f"ffmpeg-{arch}.h",profile.FFMPEG_FLAGS),(f"ffmpeg-components-{arch}.h",profile.COMPONENT_FLAGS),(f"mpv-{arch}.h",profile.MPV_FLAGS)):
+            for filename,flags in ((f"ffmpeg-{arch}.h",profile.FFMPEG_FLAGS),(f"ffmpeg-components-{arch}.h",profile.COMPONENT_FLAGS),(f"mpv-{arch}.h",profile.CURRENT_MPV_FLAGS)):
                 (p/filename).write_text("".join(f"#define {k} {v}\n" for k,v in flags.items()),encoding="ascii")
             self.assertEqual(len(profile.config_receipt(p,arch)),3)
             f=p/f"ffmpeg-{arch}.h";raw=f.read_bytes()
@@ -60,11 +60,12 @@ class LicenceProfileTests(TestCase):
             build=Path(temp)
             patch=build/"android-lgpl-applied.patch"
             patch.write_bytes(b"exact diff")
-            with mock.patch.object(profile,"verify_provenance") as provenance:
+            with mock.patch.object(profile,"verify_provenance") as provenance, mock.patch.object(profile,"verify_jni_patch") as jni:
                 with mock.patch.object(profile,"scoped_diff",return_value=b"exact diff") as read:
                     profile.verify_diff(build,build)
                     read.assert_called_once_with(build)
                     provenance.assert_called_once_with(build)
+                    jni.assert_called_once_with(build,build)
                 with mock.patch.object(profile,"scoped_diff",return_value=b"different diff"):
                     with self.assertRaises(ValueError): profile.verify_diff(build,build)
                 patch.write_bytes(b"modified retained patch")
@@ -73,7 +74,7 @@ class LicenceProfileTests(TestCase):
 
     def test_final_provenance_requires_pinned_head_and_exact_tracked_changes(self):
         head=(profile.PIN+"\n").encode()
-        paths=b"app/src/main/jni/event.cpp\nbuildscripts/scripts/ffmpeg.sh\nbuildscripts/scripts/mpv.sh\n"
+        paths=("\n".join([*profile.JNI_PATCH_PATHS,"buildscripts/scripts/ffmpeg.sh","buildscripts/scripts/mpv.sh"])+"\n").encode("ascii")
         with mock.patch.object(profile,"git",side_effect=[head,paths]):
             profile.verify_provenance(Path("."))
         for rows in ([b"0"*40+b"\n",paths], [head,paths+b"unrelated.c\n"], [head,paths.splitlines()[0]+b"\n"]):
@@ -96,3 +97,38 @@ class LicenceProfileTests(TestCase):
         self.assertLess(build.index("source_evidence.py finalize"),build.index("licence_profile.py apply"))
         self.assertLess(build.index("licence_profile.py verify-config"),build.index("ndk-build"))
         self.assertLess(build.index("licence_profile.py verify-final"),build.index("candidate_manifest.py out"))
+
+    def test_current_three_file_jni_patch_provenance(self):
+        paths=[b"app/src/main/jni/event.cpp",b"app/src/main/jni/globals.h",b"app/src/main/jni/main.cpp"]
+        head=(profile.PIN+"\n").encode()
+        post=b"\n".join(paths+[b"buildscripts/scripts/ffmpeg.sh",b"buildscripts/scripts/mpv.sh"])+b"\n"
+        with mock.patch.object(profile,"git",side_effect=[head,post]):
+            profile.verify_provenance(Path("."))
+        for bad in (post.replace(paths[1]+b"\n",b""),post+b"unexpected.cpp\n"):
+            with mock.patch.object(profile,"git",side_effect=[head,bad]):
+                with self.assertRaises(ValueError):profile.verify_provenance(Path("."))
+
+    def test_retained_current_jni_patch_checked_before_overlay(self):
+        from hashlib import sha256
+        with tempfile.TemporaryDirectory() as temp:
+            p=Path(temp);raw=Path(profile.__file__).with_name("end-file-reason.patch").read_bytes()
+            retained=p/"end-file-reason.patch";retained.write_bytes(raw)
+            with mock.patch.object(profile,"git") as git:
+                profile.verify_jni_patch(p,p)
+                git.assert_called_once_with(p,"apply","--reverse","--check",str(retained.resolve()))
+            retained.write_bytes(raw+b"tamper")
+            with mock.patch.object(profile,"git") as git:
+                with self.assertRaises(ValueError):profile.verify_jni_patch(p,p)
+                git.assert_not_called()
+
+    def test_overlay_requires_exact_three_jni_paths_before_script_edits(self):
+        with tempfile.TemporaryDirectory() as temp:
+            p=Path(temp)
+            head=(profile.PIN+"\n").encode();paths=("\n".join(profile.JNI_PATCH_PATHS)+"\n").encode()
+            for wrong in (b"app/src/main/jni/event.cpp\n",paths+b"unrelated.cpp\n"):
+                with mock.patch.object(profile,"git",side_effect=[head,wrong]),mock.patch.object(profile,"verify_jni_patch") as check:
+                    with self.assertRaises(ValueError):profile.apply(p,p)
+                    check.assert_not_called()
+            with mock.patch.object(profile,"git",side_effect=[head,paths]),mock.patch.object(profile,"verify_jni_patch",side_effect=ValueError("stop before edits")) as check:
+                with self.assertRaisesRegex(ValueError,"stop before edits"):profile.apply(p,p)
+                check.assert_called_once_with(p,p)
