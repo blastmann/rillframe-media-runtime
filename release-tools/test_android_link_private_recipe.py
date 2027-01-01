@@ -9,7 +9,7 @@ class RecipeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             p=pathlib.Path(temp).resolve()
             subprocess.run(["git","init","-q",str(p)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-            work=p/"work";work.mkdir();private=p/"private";private.mkdir()
+            work=p/"work";work.mkdir(mode=0o700);private=p/"private";private.mkdir(mode=0o700)
             host=work/"mpv-android";mpv=host/"buildscripts/deps/mpv/common";mpv.mkdir(parents=True)
             old=b"first\n";new=b"second\n";(host/"x").write_bytes(old)
             meson=b"original vcs tag\n";header=b'#define VERSION "@VERSION@"\n#define BUILDDATE __DATE__ " " __TIME__\n'
