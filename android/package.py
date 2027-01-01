@@ -10,6 +10,7 @@ MACHINES = {"arm64-v8a": 183, "armeabi-v7a": 40, "x86_64": 62}
 LIBS = "mpv player c++_shared avcodec avdevice avfilter avformat avutil swresample swscale".split()
 JNI = set("create init destroy attachSurface detachSurface command setOptionString observeProperty grabThumbnail".split())
 JNI.update(op + "Property" + kind for op in ("get", "set") for kind in ("Int", "Double", "Boolean", "String"))
+JNI.update(("rillframeTrackSnapshotApiVersion", "rillframeRequestTrackSnapshotV1"))
 
 
 def validate(path, machine):

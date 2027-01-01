@@ -87,7 +87,7 @@ can distinguish a decoder error from a natural end even without a duration.
 Use `out/android-runtime.zip` for both phone and TV. It contains ten shared
 libraries per ABI under `lib/<abi>/`, including the NDK shared C++ runtime,
 for `arm64-v8a`, `armeabi-v7a` and `x86_64`. [Packaging](android/package.py)
-checks ELF architecture, LOAD alignment and 17 JNI exports. APK assembly,
+checks ELF architecture, LOAD alignment and 19 required JNI exports. APK assembly,
 signing and playback tests on devices remain separate.
 
 ## Windows x64
@@ -229,3 +229,8 @@ and published unchanged in [run 52269966641](https://github.com/blastmann/rillfr
 This representative rebuild/relink SDK and dependency release is not a
 claim of complete companion-only source rebuild, app/device acceptance,
 commercial/Store rights or code signing.
+
+### Optional Android track snapshot API v1
+The pinned JNI patch retains the old event and scalar API; new consumers opt in to the typed asynchronous track list. See ANDROID-TRACK-SNAPSHOT-V1.md. The ordinary producer still builds the full locked media graph; no prebuilt prefix reuse or device acceptance is asserted.
+
+The additive Android track snapshot protocol and its host-only prebuild fixture are documented in [ANDROID-TRACK-SNAPSHOT-V1.md](ANDROID-TRACK-SNAPSHOT-V1.md). A normal Android build runs the exact extracted encoder fixture before cross-compiling; this is not JNI/device acceptance.
