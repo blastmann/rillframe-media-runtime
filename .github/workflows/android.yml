@@ -16,6 +16,14 @@ on:
         options: [gpl, lgpl]
         default: gpl
         required: true
+      trusted_evidence_preflight:
+        description: Trusted public-source ordinary runner capability only (no sandbox claim or native build)
+        type: boolean
+        default: false
+      trusted_evidence:
+        description: Reserved trusted public-source GPL linked-evidence build (not admitted)
+        type: boolean
+        default: false
       linked_evidence_preflight:
         description: Rootless private evidence capability check only; no build, source retrieval or artifact
         type: boolean
@@ -44,11 +52,15 @@ jobs:
           PROFILE: ${{ inputs.android_profile || 'gpl' }}
           LINK_EVIDENCE: ${{ inputs.linked_evidence }}
           LINK_PREFLIGHT: ${{ inputs.linked_evidence_preflight }}
+          TRUSTED_PREFLIGHT: ${{ inputs.trusted_evidence_preflight }}
+          TRUSTED_EVIDENCE: ${{ inputs.trusted_evidence }}
           RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
           set -euo pipefail
           LINK_EVIDENCE=${LINK_EVIDENCE-false}
           LINK_PREFLIGHT=${LINK_PREFLIGHT-false}
+          TRUSTED_PREFLIGHT=${TRUSTED_PREFLIGHT-false}
+          TRUSTED_EVIDENCE=${TRUSTED_EVIDENCE-false}
           RELEASE_VERSION=${RELEASE_VERSION-}
           [[ "$PUBLISH" == false ]] || { echo "Android builds cannot publish; use the separate main-branch promoter"; exit 1; }
           [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -57,7 +69,11 @@ jobs:
           [[ "$LINK_EVIDENCE" == false || ( "$LINK_EVIDENCE" == true && "$PROFILE" == gpl && -z "$RELEASE_VERSION" && -n "$VERSION" && "$VERSION" != 0.2.0 && "$GITHUB_REF" == refs/heads/main && "$GITHUB_RUN_ATTEMPT" == 1 ) ]]
           [[ "$LINK_PREFLIGHT" == false || ( "$LINK_PREFLIGHT" == true && "$LINK_EVIDENCE" == false && "$PROFILE" == gpl && -z "$VERSION" && -z "$RELEASE_VERSION" && "$GITHUB_REF" == refs/heads/main && "$GITHUB_RUN_ATTEMPT" == 1 ) ]]
           [[ "$LINK_EVIDENCE" == false ]] || { echo "Actual linked-evidence build is not admitted"; exit 125; }
-          if [[ "$LINK_PREFLIGHT" == true ]]; then
+          [[ "$TRUSTED_EVIDENCE" == false ]] || { echo "Actual trusted-public-source linked build is not admitted"; exit 125; }
+          [[ "$TRUSTED_PREFLIGHT" == false || ( "$TRUSTED_PREFLIGHT" == true && "$LINK_PREFLIGHT" == false && "$LINK_EVIDENCE" == false && "$TRUSTED_EVIDENCE" == false && "$PROFILE" == gpl && -z "$VERSION" && -z "$RELEASE_VERSION" && "$GITHUB_REF" == refs/heads/main && "$GITHUB_RUN_ATTEMPT" == 1 ) ]]
+          if [[ "$TRUSTED_PREFLIGHT" == true ]]; then
+            name="rillframe-media-android-trusted-evidence-preflight-$GITHUB_SHA"
+          elif [[ "$LINK_PREFLIGHT" == true ]]; then
             name="rillframe-media-android-evidence-preflight-$GITHUB_SHA"
           elif [[ -n "$VERSION" ]]; then
             [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ && "$GITHUB_REF" == refs/heads/main && "$GITHUB_RUN_ATTEMPT" == 1 ]]
@@ -76,7 +92,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Qualify rootless private evidence capability only
-        if: inputs.linked_evidence_preflight == true
+        if: inputs.linked_evidence_preflight == true && inputs.trusted_evidence_preflight != true
         run: python3 -B release-tools/android_link_owner_preflight.py
         env:
           RILLFRAME_ANDROID_LINK_PREFLIGHT: 'true'
@@ -84,8 +100,20 @@ jobs:
           RILLFRAME_ANDROID_PROFILE: ${{ inputs.android_profile || 'gpl' }}
           RILLFRAME_ANDROID_EVIDENCE_PUBLISH: ${{ inputs.publish_release && 'true' || 'false' }}
           RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+      - name: Qualify trusted public-source runner capability only
+        if: inputs.trusted_evidence_preflight == true
+        run: python3 -B release-tools/android_link_trusted_preflight.py
+        env:
+          RILLFRAME_ANDROID_TRUSTED_PREFLIGHT: 'true'
+          RILLFRAME_ANDROID_LINK_PREFLIGHT: 'false'
+          RILLFRAME_ANDROID_LINK_EVIDENCE: 'off'
+          RILLFRAME_ANDROID_TRUSTED_EVIDENCE: 'off'
+          RILLFRAME_ANDROID_PROFILE: ${{ inputs.android_profile || 'gpl' }}
+          RILLFRAME_ANDROID_EVIDENCE_PUBLISH: ${{ inputs.publish_release && 'true' || 'false' }}
+          RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+          RILLFRAME_RELEASE_VERSION: ${{ inputs.release_version }}
       - name: Prepare Linux build tools
-        if: inputs.linked_evidence_preflight != true
+        if: inputs.linked_evidence_preflight != true && inputs.trusted_evidence_preflight != true
         run: |
           sudo apt-get update
           sudo apt-get install -y autoconf pkgconf libtool ninja-build gperf nasm
@@ -97,17 +125,17 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "ndk;30.0.16248370"
           fi
       - name: Verify candidate and cache fixtures
-        if: inputs.linked_evidence_preflight != true && inputs.candidate_version != ''
+        if: inputs.linked_evidence_preflight != true && inputs.trusted_evidence_preflight != true && inputs.candidate_version != ''
         run: python3 -B -m unittest discover -s android -p 'test_candidate*.py'
       - name: Restore only immutable public source archives
-        if: inputs.linked_evidence_preflight != true && inputs.candidate_version != ''
+        if: inputs.linked_evidence_preflight != true && inputs.trusted_evidence_preflight != true && inputs.candidate_version != ''
         id: source_cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ runner.temp }}/rillframe-media-android-source-v1
           key: android-source-v1-${{ runner.os }}-ndk30.0.16248370-meson1.12.1-${{ hashFiles('android/sources.lock', 'android/build.sh', 'android/source_cache.py') }}
       - name: Build and inspect three Android ABIs
-        if: inputs.linked_evidence_preflight != true
+        if: inputs.linked_evidence_preflight != true && inputs.trusted_evidence_preflight != true
         run: bash android/build.sh
         env:
           RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
@@ -115,12 +143,12 @@ jobs:
           RILLFRAME_ANDROID_LINK_EVIDENCE: ${{ inputs.linked_evidence && 'gpl-private-evidence-v1' || 'off' }}
           RILLFRAME_ANDROID_EVIDENCE_PUBLISH: ${{ inputs.publish_release && 'true' || 'false' }}
       - name: Save verified immutable source archives only
-        if: inputs.linked_evidence_preflight != true && inputs.candidate_version != '' && steps.source_cache.outputs.cache-hit != 'true'
+        if: inputs.linked_evidence_preflight != true && inputs.trusted_evidence_preflight != true && inputs.candidate_version != '' && steps.source_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ runner.temp }}/rillframe-media-android-source-v1
           key: ${{ steps.source_cache.outputs.cache-primary-key }}
-      - if: inputs.linked_evidence != true && inputs.linked_evidence_preflight != true
+      - if: inputs.linked_evidence != true && inputs.linked_evidence_preflight != true && inputs.trusted_evidence_preflight != true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ steps.candidate.outputs.runtime_name }}

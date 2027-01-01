@@ -94,6 +94,14 @@ class AndroidProducerGateTests(unittest.TestCase):
                               {"PROFILE":"lgpl"},{"GITHUB_RUN_ATTEMPT":"2"},{"LINK_EVIDENCE":"true"},
                               {"GITHUB_REF":"refs/heads/other"},{"GITHUB_WORKFLOW_REF":unified}):
                 run({**preflight,**overrides},None)
+            trusted={"TRUSTED_PREFLIGHT":"true"}
+            run(trusted,"rillframe-media-android-trusted-evidence-preflight-"+"a"*40)
+            for overrides in ({"PUBLISH":"true"},{"VERSION":"0.2.1"},{"RELEASE_VERSION":"0.2.1"},
+                              {"PROFILE":"lgpl"},{"GITHUB_RUN_ATTEMPT":"2"},{"LINK_EVIDENCE":"true"},
+                              {"LINK_PREFLIGHT":"true"},{"TRUSTED_EVIDENCE":"true"},
+                              {"GITHUB_REF":"refs/heads/other"},{"GITHUB_WORKFLOW_REF":unified}):
+                run({**trusted,**overrides},None)
+            run({"TRUSTED_EVIDENCE":"true","VERSION":"0.2.1"},None)
 
     def test_unified_actual_shell_profile_android_only(self):
         source = (ROOT / "docs/experiments/workflows/build-runtime-candidate.yml").read_text()
