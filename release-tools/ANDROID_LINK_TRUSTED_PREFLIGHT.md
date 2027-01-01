@@ -251,6 +251,22 @@ Any final approval drift suppresses verified hashes and success.
 No receipt certifies external raw custody, source completeness, licensing,
 distribution, release or a consumer lock change.
 
+The pinned buildall.sh prepares mpv, ffmpeg and mbedtls before reaching
+dav1d's Meson setup. Meson 1.12.1 checks the first stdout line of the
+compiler driver with -Wl,--version. For a successful non-capture Android
+PIE version probe with the default a.out operand, the launcher returns
+only the numeric LLD version in a fixed banner to the compiler. The call
+still goes through owner classification, execution and slot accounting.
+It cannot add a selected role. No raw linker stream is forwarded.
+
+On a supervised ABI or JNI command failure, nativeDiagnostic projects
+the last exact buildall marker, its ordinal (saturating at 28), a fixed
+error phrase category, exit class, sampled process peak, cleanup outcome
+and bounded ledger and launcher fields. recordedRoles counts ledger
+entries only. A marker or phrase is a troubleshooting hint, never proof
+of a successful link or a unique cause. Malformed evidence contributes
+UNAVAILABLE without replacing the primary failure.
+
 During trusted source acquisition only, Git automatic maintenance and
 background maintenance/GC detachment are disabled in the child environment.
 A direct adoption is fatal unless waitid on the held pidfd confirms an

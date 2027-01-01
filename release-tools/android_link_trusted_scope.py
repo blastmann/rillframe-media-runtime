@@ -43,6 +43,7 @@ class Scope:
         self.samples = self.peak = 0
         self.child = None
         self.journal = None
+        self.cleanup_verified = False
         self.source_report = source_report
         if source_report is not None:
             source_report.update(adoptedOrdinal=0, reaped=0, cleanupVerified=False)
@@ -185,11 +186,13 @@ def supervised(*, source_report=None):
         T.need(scope.child is not None and scope.child.poll() is not None and
                scope.sample() == 0 and not children(scope.root), "SURVIVOR")
         scope.primary()
+        scope.cleanup_verified = True
         if source_report is not None:
             source_report["cleanupVerified"] = True
     except BaseException:
         scope.primary()
         scope.cleanup()
+        scope.cleanup_verified = True
         if source_report is not None:
             source_report["cleanupVerified"] = True
         raise

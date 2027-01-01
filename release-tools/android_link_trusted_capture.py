@@ -6,7 +6,7 @@ are not containment. Keep all streams, tools, link inputs and output local.
 from pathlib import Path
 import os
 import zipfile
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import re
 import shutil
 import subprocess
@@ -225,7 +225,7 @@ def selected_inputs(start, trace, replay, inputs):
     return selected
 
 
-def run_after_sources(root, env, private, stage):
+def run_after_sources(root, env, private, stage, failure=None):
     """No ordinary fallback. The caller retains custody through verification."""
     root = C.canonical(root)
     ndk = C.canonical(Path(env["ANDROID_HOME"]) / "ndk/30.0.16248370")
@@ -263,7 +263,7 @@ def run_after_sources(root, env, private, stage):
     for i, (argv, extra) in enumerate(commands):
         stage(("ARM64", "ARMV7L", "X86_64", "JNI")[i])
         with (private / f"native-{i}.log").open("xb") as log:
-            report = native_command(argv, build, {**child_env, **extra}, log, private)
+            report = native_command(argv, build, {**child_env, **extra}, log, private, failure)
         K.record_stage(private, reports, f"native-{i}", report)
         slots = K.checkpoint(private, pin, slots)
     stage("PACKAGE")
@@ -295,10 +295,105 @@ def sample_evidence(private):
     return total
 
 
-def native_command(argv, cwd, env, log, private):
+# Literal, colored lines printed by fdf74f68 buildscripts/buildall.sh.
+MARKERS = {f"\x1b[1;34m{phase} {target}...\x1b[m\n".encode(): (phase, target)
+           for target in O.DEP_GROUPS for phase in ("Preparing", "Building")}
+PHRASES = {b"Can't find toolchain inside NDK\n": "NDK_TOOLCHAIN",
+           b"pkg-config is missing!\n": "PKG_CONFIG",
+           b"C compiler test failed.\n": "CONFIGURE_CC",
+           **{f"\x1b[1;31mTarget {target} not found\x1b[m\n".encode(): "DEPENDENCY"
+              for target in O.DEP_GROUPS}}
+
+
+def native_markers(log):
+    path = Path(log.name)
+    phase, target, ordinal, phrase = "NONE", "NONE", 0, "NONE"
+    info = O.slot_file(path, T.LIMITS["FSIZE"])
+    need(E.ident(os.fstat(log.fileno())) == E.ident(E.plain(path)), "LOG_IDENTITY")
+    if info["bytes"]:
+        with E.held(path.parent, path.name, info, T.LIMITS["FSIZE"]) as stream:
+            # Ignore entire overlong lines, including suffixes resembling a marker.
+            continuation = False
+            for _ in range(500000):
+                line = stream.readline(4096)
+                if not line:
+                    break
+                skip, continuation = continuation, not line.endswith(b"\n")
+                if skip or continuation:
+                    continue
+                if line in MARKERS:
+                    phase, target = MARKERS[line]
+                    ordinal = min(ordinal + 1, 2 * len(O.DEP_GROUPS))
+                    phrase = "NONE"
+                elif line in PHRASES:
+                    phrase = PHRASES[line]
+                elif b"ERROR: Unable to detect linker for compiler \x60" in line:
+                    phrase = "MESON_LINKER"
+                elif line.endswith(b": meson: command not found\n"):
+                    phrase = "MESON_MISSING"
+                elif line.endswith(b": ninja: command not found\n"):
+                    phrase = "NINJA_MISSING"
+                elif line.endswith(b"-clang: command not found\n"):
+                    phrase = "CLANG_MISSING"
+            else:
+                need(False, "LOG_BOUND")
+    return dict(phase=phase, target=target, markerOrdinal=ordinal, phrase=phrase)
+
+
+def held_json(path, cap):
+    info = C.digest(path, cap)
+    with E.held(path.parent, path.name, info, cap) as raw:
+        return E.strict_json(raw.read())
+
+
+def ledger_markers(private):
+    state = held_json(private / "ledger/owner-state.json", O.MAX_STATE_BYTES)
+    roles, calls = state["completedRoles"], state["calls"]
+    allowed = {a + "-" + r for a, r in C.exact_roles(Path("/")).values()}
+    need(state["schema"] == "android-private-link-state-v1" and
+         state["configSha256"] == C.digest(private / "config.json", E.MIB)["sha256"] and
+         type(roles) is list and len(set(roles)) == len(roles) and set(roles) <= allowed and
+         type(calls) is int and len(roles) <= calls <= O.MAX_CALLS and type(state["failed"]) is bool,
+         "OWNER_STATE_REFUSED")
+    return dict(recordedRoles=len(roles), calls=calls, ledgerFailed=state["failed"])
+
+
+def refusal_marker(private):
+    path = private / "launcher-refusal.json"
+    if not path.exists():
+        return {"refusal": "NONE"}
+    code = held_json(path, 16384)["reason"]
+    return {"refusal": code if code in Result.REASONS and code != "OK" else "UNKNOWN"}
+
+
+@contextmanager
+def native_scope(private, log, failure):
+    scope = None
+    try:
+        with supervised() as scope:
+            yield scope
+    except Exception:
+        if failure is not None and scope is not None:
+            rc = scope.child.returncode if scope.child is not None else None
+            category = ("UNKNOWN" if rc is None else "SIGNAL" if rc < 0 else
+                        {0: "OK", 125: "REFUSED", 126: "EXEC", 127: "MISSING"}.get(rc, "NONZERO"))
+            failure.update(returnClass=category, peakProcesses=min(scope.peak, T.LIMITS["NPROC"]),
+                           cleanupVerified=scope.cleanup_verified)
+            # Projection is diagnostic only. Invalid material cannot mask the
+            # primary failure or supply arbitrary result fields.
+            for name, project, arg in (("log", native_markers, log), ("ledger", ledger_markers, private),
+                                       ("launcher", refusal_marker, private)):
+                try:
+                    failure.update(project(arg))
+                except Exception:
+                    failure[name] = "UNAVAILABLE"
+        raise
+
+
+def native_command(argv, cwd, env, log, private, failure=None):
     peak = sample_evidence(private)
     journal = Path(log.name).with_suffix(".processes.jsonl")
-    with journal.open("xb", buffering=0) as history, supervised() as scope:
+    with journal.open("xb", buffering=0) as history, native_scope(private, log, failure) as scope:
         scope.journal = history
         scope.child = child = subprocess.Popen(argv, cwd=cwd, env=env, start_new_session=True,
                                                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
@@ -410,6 +505,28 @@ def replay_one(slot, before, tool, pin, private, *, verify=False):
                 "selectedSha256": T.sha(E.canonical(selected))}
 
 
+def driver_version(args):
+    # Meson 1.12.1 guess_nix_linker invokes clang -Wl,--version. Clang
+    # adds the normal Android executable defaults, including "-o a.out".
+    if args.count("--version") != 1 or args.count("-m") != 1 or "-pie" not in args:
+        return False
+    if any(arg in ("-shared", "--shared", "-r", "--relocatable") or arg.startswith("@") for arg in args):
+        return False
+    i = args.index("-m")
+    return (args[i+1:i+2] in (["aarch64linux"], ["armelf_linux_eabi"], ["elf_x86_64"]) and
+            any(args[k:k+2] == ["-o", "a.out"] for k in range(len(args))))
+
+
+def version_banner(path):
+    # Return only a bounded numeric version from a successful held tool.
+    info = C.digest(path, 512)
+    with E.held(path.parent, path.name, info, 512) as stream:
+        match = re.fullmatch(rb"(?:Debian )?LLD ([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})"
+                             rb"(?: \([ -~]{1,320}\))? \(compatible with GNU linkers\)\n?", stream.read())
+    need(match, "VERSION")
+    return b"LLD " + match[1] + b" (compatible with GNU linkers)\n"
+
+
 def launch(private, config_sha, argv, action="link"):
     private = T.private_root(private)
     cfg, raw = O.bounded_json(private / "config.json")
@@ -441,6 +558,10 @@ def launch(private, config_sha, argv, action="link"):
             need(re.fullmatch(rb"LLD [0-9.]+( \([0-9a-f]+\))? \(compatible with GNU linkers\)\n?", line),
                  "VERSION")
             sys.stdout.buffer.write(line)
+        elif rc == 0 and trace is None and driver_version(command[1:]):
+            # Already classified and executed by the ordinary owner path.
+            # No new permitted commands, no query bypass or selected credit.
+            sys.stdout.buffer.write(version_banner(slot / "stdout.bin"))
         return rc
 
     with O.owner_lock(ledger):
