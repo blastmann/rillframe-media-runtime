@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import signal
+import select
 import time
 
 import android_link_trusted_process as T
@@ -34,8 +35,33 @@ def children(pid):
     return census().get(pid, set())
 
 
+def exited_pidfd(fd):
+    """No PID lookup or signal: only an already-held pidfd proves exit."""
+    poll = select.poll()
+    poll.register(fd, select.POLLIN)
+    rows = poll.poll(0)
+    return (len(rows) == 1 and rows[0][0] == fd and
+            bool(rows[0][1] & select.POLLIN) and
+            not bool(rows[0][1] & ~(select.POLLIN | select.POLLHUP)))
+
+
+def sampled_limits(raw, fd, *, allow_exited_empty=False):
+    """Nonempty partial/malformed rows always refuse, even if task exited."""
+    if raw == "" and allow_exited_empty and exited_pidfd(fd):
+        return False
+    lines = raw.splitlines()
+    for name, label in T.PROC_LIMIT_NAMES.items():
+        rows = [line[len(label):].split()[:2] for line in lines
+                if line.startswith(label + " ")]
+        T.need(len(rows) == 1, "PROC_LIMIT_ROWS")
+        pair = rows[0]
+        T.need(len(pair) == 2 and all(v.isdecimal() and int(v) <= T.LIMITS[name]
+                                     for v in pair), "CHILD_LIMIT")
+    return True
+
+
 class Scope:
-    def __init__(self, source_report=None):
+    def __init__(self, source_report=None, *, allow_exited_empty_limits=False):
         self.uid, _ = T.nonroot_runner()
         self.root = os.getpid()
         self.live = {}
@@ -44,6 +70,9 @@ class Scope:
         self.child = None
         self.journal = None
         self.cleanup_verified = False
+        self.sample_phase = "NOT_RUN"
+        self.exited_empty_limits = 0
+        self.allow_exited_empty_limits = allow_exited_empty_limits
         self.source_report = source_report
         if source_report is not None:
             source_report.update(adoptedOrdinal=0, reaped=0, cleanupVerified=False)
@@ -83,6 +112,7 @@ class Scope:
 
     def sample(self, check=True):
         stack, current = [self.root], set()
+        if check: self.sample_phase = "PROC_CENSUS"
         table = census()
         while stack:
             parent = stack.pop()
@@ -90,6 +120,7 @@ class Scope:
             for pid in sorted(pids):
                 fd = None
                 try:
+                    if check: self.sample_phase = "PROC_ROW"
                     row = T.proc_record(pid, self.uid)
                     if row["ppid"] != parent:
                         continue
@@ -98,6 +129,7 @@ class Scope:
                         continue
                     tracked = key in self.live
                     if not tracked:
+                        if check: self.sample_phase = "PIDFD_BIND"
                         fd = os.pidfd_open(pid)
                         if T.proc_record(pid, self.uid) != row:
                             continue
@@ -111,30 +143,35 @@ class Scope:
                     stack.append(pid)
                     raw = T.canonical_json(dict(sample=self.samples, **row))
                     if self.journal is not None and check:
+                        self.sample_phase = "JOURNAL"
                         T.need(self.journal.tell() + len(raw) <= 64 * 1024**2, "PROCESS_LOG_BOUND")
                         self.journal.write(raw)
                         self.history.update(raw)
                     if check:
+                        self.sample_phase = "GROUP"
                         T.need(row["ppid"] != self.root or pid == self.child.pid, "ORPHAN")
                         T.need(row["sid"] == self.live[key][1]["sid"] and
                                row["pgrp"] == self.live[key][1]["pgrp"], "GROUP_CHANGED")
                         if pid == self.child.pid:
                             T.need(row["sid"] == row["pgrp"] == pid, "ROOT_GROUP")
                         # Linked processes may have a tighter file size limit.
+                        self.sample_phase = "STATUS"
                         status = T.status_fields(Path("/proc") / str(pid) / "status")
                         T.need(status["NoNewPrivs"].strip() == "1" and
                                int(status["CapEff"].strip(), 16) == 0, "CHILD_PRIVILEGE")
+                        self.sample_phase = "LIMITS"
                         limits = T.proc_read(Path("/proc") / str(pid) / "limits")
-                        for name, label in T.PROC_LIMIT_NAMES.items():
-                            pair = next(line[len(label):].split()[:2] for line in limits.splitlines()
-                                        if line.startswith(label + " "))
-                            T.need(len(pair) == 2 and all(v.isdecimal() and int(v) <= T.LIMITS[name]
-                                                         for v in pair), "CHILD_LIMIT")
+                        # The exact process identity was bound to this pidfd
+                        # before reading status/limits and passed group checks.
+                        if not sampled_limits(limits, self.live[key][0],
+                                              allow_exited_empty=self.allow_exited_empty_limits):
+                            self.exited_empty_limits += 1
                 except (FileNotFoundError, ProcessLookupError):
                     continue
                 finally:
                     if fd is not None:
                         os.close(fd)
+        if check: self.sample_phase = "PIDFD_RETIRE"
         for key in set(self.live) - current:
             fd, _ = self.live[key]
             try:
@@ -144,6 +181,7 @@ class Scope:
                 del self.live[key]
         self.samples += 1
         self.peak = max(self.peak, len(self.live))
+        if check: self.sample_phase = "COMPLETE"
         return len(self.live)
 
     def cleanup(self):
@@ -172,10 +210,10 @@ class Scope:
 
 
 @contextmanager
-def supervised(*, source_report=None):
+def supervised(*, source_report=None, allow_exited_empty_limits=False):
     # PR_GET_CHILD_SUBREAPER / PR_SET_CHILD_SUBREAPER. Do not take over
     # supervision in a shared interpreter with other children or threads.
-    scope = Scope(source_report)
+    scope = Scope(source_report, allow_exited_empty_limits=allow_exited_empty_limits)
     T.need(len(list(Path("/proc/self/task").iterdir())) == 1 and not children(scope.root),
            "DEDICATED_OWNER")
     libc, old = ctypes.CDLL(None, use_errno=True), ctypes.c_int()

@@ -414,3 +414,18 @@ where the sampled failure arose and the pre-cleanup child status from the
 post-cleanup `returnClass`. A cleanup-induced signal is not evidence of a
 native compiler crash. These are private sampling safeguards, not aggregate
 kernel quota, additional link admission, release or custody authority.
+
+
+### Process sampling terminal metadata boundary
+
+All existing live process group/privilege/limit, pidfd and cleanup gates remain.
+The bounded limit row parser refuses missing/duplicate/malformed nonempty
+rows explicitly, rather than leaking an unclassified iteration exception.
+Only the native observation owner may accept an entirely empty limits read
+after the already identity-bound held pidfd proves that exact task exited;
+a live task, partial data, invalid poll or other route cannot use this exception.
+The process stays in the existing census/pidfd lifecycle, and a private count
+records these empty exited samples (not verified live limit rows). Failure-only
+`processSamplePhase` identifies the finite sampler boundary before cleanup;
+known fixed proc parsing errors have finite reasons. No process IDs, paths,
+raw proc text, arbitrary exception data or new link authority are exported.

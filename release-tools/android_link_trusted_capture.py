@@ -411,14 +411,17 @@ def refusal_marker(private):
 def native_scope(private, log, failure):
     scope = None
     primary = None
+    sample_phase = None
     try:
-        with supervised() as scope:
+        with supervised(allow_exited_empty_limits=True) as scope:
             try:
                 yield scope
                 primary = scope.child.poll() if scope.child is not None else None
                 scope.observation_phase = "SCOPE_FINALIZE"
             except Exception:
                 primary = scope.child.poll() if scope.child is not None else None
+                if getattr(scope,"observation_phase",None)=="PROCESS_SAMPLE":
+                    sample_phase=scope.sample_phase
                 raise
     except Exception:
         if failure is not None and scope is not None:
@@ -432,6 +435,9 @@ def native_scope(private, log, failure):
                                {0: "OK", 125: "REFUSED", 126: "EXEC", 127: "MISSING"}.get(primary, "NONZERO")),
                            peakProcesses=min(scope.peak, T.LIMITS["NPROC"]),
                            cleanupVerified=scope.cleanup_verified)
+            if sample_phase is not None:
+                failure.update(processSamplePhase=sample_phase,
+                               exitedEmptyLimitSamples=min(scope.exited_empty_limits,1000000))
             # Projection is diagnostic only. Invalid material cannot mask the
             # primary failure or supply arbitrary result fields.
             for name, project, arg in (("log", native_markers, log), ("ledger", ledger_markers, private),
@@ -480,7 +486,8 @@ def native_command(argv, cwd, env, log, private, failure=None):
          final_state["configSha256"]==start_state["configSha256"],"OWNER_STATE_REFUSED")
     need(C.digest(journal)["sha256"] == scope.history.hexdigest(), "PROCESS_LOG_CHANGED")
     return dict(samples=scope.samples, peakProcesses=scope.peak, peakEvidenceBytes=peak,
-                processHistorySha256=scope.history.hexdigest(), ownedCleanupVerified=True)
+                processHistorySha256=scope.history.hexdigest(), ownedCleanupVerified=True,
+                exitedEmptyLimitSamples=scope.exited_empty_limits)
 
 
 
