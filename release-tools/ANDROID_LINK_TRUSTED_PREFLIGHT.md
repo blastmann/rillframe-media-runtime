@@ -275,8 +275,13 @@ The dav1d marker identifies the nonselected tools/dav1d executable from
 the pinned static release setup with b_lto=true. API 23 r30 driver dry
 runs show mcpu=generic on ARM and mcpu=x86-64 on x86_64, then
 -emulated-tls on all three and -enable-tlsdesc on ARM64. The ordinary
--O1 flags are not plugin optimization options. Recognition alone does
-not authorize the plugin options or count a selected link.
+-O1 flags are not plugin optimization options. Only this ordered contiguous block is admitted
+on direct argv at the exact per-architecture dav1d build directory.
+The owner checks the PIE target, loader, output, both CLI objects,
+src/libdav1d.a, the input and output archives, and API 23 overlay paths.
+Response files, extra backend flags and shared outputs remain refused.
+The private call retains the original argv and binding for census checks.
+This auxiliary executable earns zero selected slots or relink credit.
 
 During trusted source acquisition only, Git automatic maintenance and
 background maintenance/GC detachment are disabled in the child environment.
