@@ -356,6 +356,27 @@ class Dav1dDiagnosticTests(unittest.TestCase):
             self.refusal(cwd, args)
             obj.unlink()
 
+    def test_split_plugin_is_always_denied_and_never_exports_operand(self):
+        cwd, args = self.fixture("arm64")
+        for token, label in (("-plugin","PLUGIN_SINGLE"), ("--plugin","PLUGIN_DOUBLE"),
+                             ("-plugin-opt","PLUGIN_OPT_SINGLE"), ("--plugin-opt","PLUGIN_OPT_DOUBLE")):
+            detail = self.refusal(cwd, [token,"/private/secret","--version"])
+            self.assertEqual((detail["operand"], detail["form"], detail["role"]), (label,"TOKEN","OTHER"))
+            self.assertEqual(detail["knownTokenSha256"],hashlib.sha256(token.encode()).hexdigest())
+            self.assertNotIn("secret",str(detail))
+            self.refusal(cwd, [token, "x", *args])
+        for directory in ("lib","libexec"):
+            vector = ["-plugin", f"/usr/{directory}/gcc/x86_64-linux-gnu/13/liblto_plugin.so", "--version"]
+            detail = self.refusal(cwd,vector)
+            self.assertEqual(detail["role"],"GCC_VERSION_SHAPE")
+            self.assertNotIn("liblto",str(detail))
+            self.assertEqual(self.refusal(cwd,vector[:-1])["role"],"OTHER")
+            self.assertEqual(self.refusal(cwd,vector+["-shared"])["role"],"OTHER")
+            del detail["knownTokenSha256"]
+            for bad in ({"operand":"OTHER"},{"form":"INLINE"},{"ordinal":2}):
+                with self.assertRaises(ValueError):
+                    O.public_option({**detail,**bad})
+
     def test_private_operand_and_modified_projection_rejected(self):
         import android_link_trusted_capture as A
         cwd, _ = self.fixture("arm64")

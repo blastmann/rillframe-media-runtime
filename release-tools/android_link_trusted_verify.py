@@ -81,6 +81,7 @@ def verify_native(private, obs, stage):
     need(cfg["subject"] == obs["subject"] and cfg["tools"] == obs["tools"], "RECEIPT_CHANGED")
     need(cfg["toolSha256"] == obs["subject"]["toolSha256"] == obs["tools"]["ld.lld"]["sha256"],
          "TOOLCHAIN_MISMATCH")
+    need(cfg["buildMachine"] == A.build_machine_tools(), "TOOLCHAIN_MISMATCH")
     for name, info in cfg["tools"].items():
         path = private / "ndk" / A.BIN / name
         if name in ("ld.lld", "llvm-strip"):
