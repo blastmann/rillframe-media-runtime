@@ -158,3 +158,106 @@ class JobTests(unittest.TestCase):
             pin = J.C.digest(private / "observations.json")
             stage, code, hashes = J.verifier(ROOT, private, pin, self.env, "")
             self.assertEqual((stage, code, hashes), ("VERIFY", "TRUSTED_SOURCE_TOOL", {}))
+
+
+@unittest.skipUnless(sys.platform == "linux" and os.getuid(), "requires nonroot Linux")
+class SourceStartupTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name).resolve()
+        self.repo = self.base / "repo"
+        self.script = self.repo / "android/build.sh"
+        fixture = JobTests()
+        fixture.setUp()
+        # Block every network transport even on the real script's first fetch.
+        self.env = dict(fixture.env, GIT_ALLOW_PROTOCOL="file", GIT_CONFIG_NOSYSTEM="1")
+        self.report = {}
+
+    def run_source(self, script=None):
+        if script is not None:
+            self.script.parent.mkdir(parents=True)
+            self.script.write_text('set -euo pipefail\n[[ "$1" == --trusted-sources-only ]]\n' + script)
+        try:
+            J.sources(self.repo, self.base, self.env, self.report)
+        finally:
+            print("source-fixture", self._testMethodName, self.report, flush=True)
+            self.assertTrue(self.report["cleanupVerified"])
+            self.assertNotIn(str(self.base), str(self.report))
+
+    def test_real_startup_blocks_network_at_first_git_fetch(self):
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        J.checkout(ROOT, self.repo, revision)
+        with self.assertRaisesRegex(ValueError, "SOURCE_FAILED"):
+            self.run_source()
+        self.assertEqual((self.report["ordinal"], self.report["rootState"], self.report["primary"]),
+                         (1, "EXITED", "FATAL_128"))
+        self.assertIn(self.report["marker"], ("INIT", "FETCH"))
+        self.assertFalse((self.repo / "out/android-runtime.zip").exists())
+
+    def test_local_git_tree_substitutions_and_no_auto_maintenance(self):
+        self.run_source("""
+            git init -q seed
+            echo fixture > seed/file
+            git -C seed add file
+            git -C seed -c user.name=Fixture -c user.email=test@example.invalid commit -qm fixture
+            pin=$(git -C seed rev-parse HEAD)
+            git init -q clone
+            [[ $(git -C clone config --get maintenance.auto) == false ]]
+            git -C clone fetch --quiet --depth=1 "file://$PWD/seed" "$pin"
+            git -C clone checkout -q --detach FETCH_HEAD
+            [[ $(git -C clone rev-parse HEAD) == "$pin" ]]
+            mkdir -p out/build
+            touch out/build/source-evidence.json
+        """)
+        self.assertEqual((self.report["primary"], self.report["adoptedOrdinal"]), ("OK", 0))
+
+    def test_completed_subshell_reaped_while_root_active(self):
+        self.run_source("""
+            value=$(sleep .02 & echo done)
+            [[ "$value" == done ]]
+            sleep .35
+            mkdir -p out/build
+            touch out/build/source-evidence.json
+        """)
+        self.assertEqual((self.report["primary"], self.report["reaped"]), ("OK", 1))
+        self.assertEqual(self.report["session"], "SAME")
+        self.assertEqual(self.report["rootAtAdoption"], "ALIVE")
+
+    def test_primary_failure_not_masked_by_completed_child(self):
+        with self.assertRaisesRegex(ValueError, "SOURCE_FAILED"):
+            self.run_source("sleep .03; sleep .01 & exit 23")
+        self.assertEqual((self.report["primary"], self.report["adoptedState"], self.report["reaped"]),
+                         ("NONZERO", "EXITED", 1))
+
+    def test_adopted_failure_cannot_turn_into_success(self):
+        with self.assertRaisesRegex(T.Refused, "ORPHAN"):
+            self.run_source("sleep .03; (exit 2) & exit 0")
+        self.assertEqual((self.report["primary"], self.report["reaped"]), ("OK", 0))
+
+    def test_exited_detached_adoption_is_still_refused(self):
+        with self.assertRaisesRegex(T.Refused, "ORPHAN"):
+            self.run_source("sleep .03; (setsid /bin/true &); sleep .35")
+        self.assertEqual((self.report["session"], self.report["adoptedState"]), ("OTHER", "EXITED"))
+
+    def check_live(self, prefix, session, end):
+        with self.assertRaisesRegex(T.Refused, "ORPHAN"):
+            self.run_source(f"sleep .03; ({prefix}sleep 30 & echo $! > pid); {end}")
+        self.assertEqual((self.report["adoptedState"], self.report["session"]), ("LIVE", session))
+        self.assertIn(self.report["pidfdRole"], ("FIRST_DIRECT", "TRACKED_DESCENDANT"))
+        self.assertFalse(Path("/proc", (self.repo / "pid").read_text().strip()).exists())
+
+    def test_live_same_session_killed_after_primary_failure(self):
+        self.check_live("", "SAME", "exit 23")
+        self.assertEqual(self.report["primary"], "NONZERO")
+
+    def test_detached_killed_even_with_root_alive(self):
+        self.check_live("setsid ", "OTHER", "sleep 30")
+        self.assertEqual(self.report["rootState"], "ALIVE")
+
+    def test_tracked_descendant_reparent_keeps_pidfd_and_fails(self):
+        with self.assertRaisesRegex(T.Refused, "ORPHAN"):
+            self.run_source("(sleep 30 & echo $! > pid; sleep .6); sleep 30")
+        self.assertEqual(self.report["pidfdRole"], "TRACKED_DESCENDANT")
+        self.assertEqual(self.report["adoptedState"], "LIVE")
+        self.assertFalse(Path("/proc", (self.repo / "pid").read_text().strip()).exists())

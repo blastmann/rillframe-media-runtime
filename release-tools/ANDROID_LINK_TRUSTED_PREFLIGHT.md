@@ -251,6 +251,20 @@ Any final approval drift suppresses verified hashes and success.
 No receipt certifies external raw custody, source completeness, licensing,
 distribution, release or a consumer lock change.
 
+During trusted source acquisition only, Git automatic maintenance and
+background maintenance/GC detachment are disabled in the child environment.
+A direct adoption is fatal unless waitid on the held pidfd confirms an
+already-exited child of the same UID, shell session and process group.
+A nonzero adopted exit can only be reaped without ORPHAN when the shell
+itself has already failed. Live, signalled or escaped adoptions still fail
+and trigger cleanup. Native and verifier scopes retain the strict rule.
+On source failure, sourceDiagnostic gives the last visible filesystem
+milestone and 1-based lock ordinal (0 before the loop), primary exit class,
+adoption and cleanup state. The milestone is not a failing-command trace.
+FIRST_DIRECT means first seen after adoption. TRACKED_DESCENDANT means
+the owner already held its pidfd before reparenting. No raw PID, path,
+command line or child stream is emitted.
+
 On ordinary exit or exception the owner cleans its temporary checkout
 and evidence directory after verification. Cancellation also relies on
 the disposable hosted runner's teardown. The verifier shares the same

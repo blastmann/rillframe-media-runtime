@@ -35,7 +35,7 @@ def children(pid):
 
 
 class Scope:
-    def __init__(self):
+    def __init__(self, source_report=None):
         self.uid, _ = T.nonroot_runner()
         self.root = os.getpid()
         self.live = {}
@@ -43,6 +43,42 @@ class Scope:
         self.samples = self.peak = 0
         self.child = None
         self.journal = None
+        self.source_report = source_report
+        if source_report is not None:
+            source_report.update(adoptedOrdinal=0, reaped=0, cleanupVerified=False)
+
+    def primary(self):
+        if self.source_report is None or self.child is None:
+            return
+        rc = self.child.poll()
+        self.source_report.update(rootState="ALIVE" if rc is None else "EXITED",
+            primary="PENDING" if rc is None else "OK" if rc == 0 else "SIGNAL" if rc < 0 else
+                    {125: "REFUSED", 126: "EXEC", 127: "MISSING", 128: "FATAL_128"}.get(rc, "NONZERO"))
+
+    def source_adoption(self, key, row, tracked):
+        # Only the source shell may leave already-exited, same-group children.
+        # Never wait for a live adoption to become acceptable.
+        report = self.source_report
+        self.primary()
+        fd, original = self.live[key]
+        same = row["sid"] == row["pgrp"] == self.child.pid
+        status = os.waitid(os.P_PIDFD, fd, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        report.update(adoptedOrdinal=report["adoptedOrdinal"] + 1,
+                      rootAtAdoption=report["rootState"], sampleOrdinal=min(self.samples + 1, 18001),
+                      pidfdRole="TRACKED_DESCENDANT" if tracked else "FIRST_DIRECT",
+                      session="SAME" if row["sid"] == self.child.pid else "OTHER",
+                      group="SAME" if row["pgrp"] == self.child.pid else "OTHER",
+                      adoptedState="LIVE" if status is None else "SIGNALLED" if status.si_code != os.CLD_EXITED
+                                   else "NONZERO" if status.si_status else "EXITED")
+        T.need(same and original["sid"] == original["pgrp"] == self.child.pid and
+               status is not None and status.si_pid == row["pid"] and status.si_uid == self.uid and
+               status.si_code == os.CLD_EXITED and
+               (status.si_status == 0 or self.child.returncode not in (None, 0)), "ORPHAN")
+        T.need(report["reaped"] < T.LIMITS["NPROC"], "CHILD_COUNT")
+        T.need(os.waitid(os.P_PIDFD, fd, os.WEXITED | os.WNOHANG) == status, "OWNED_CLEANUP")
+        report["reaped"] += 1
+        del self.live[key]
+        os.close(fd)
 
     def sample(self, check=True):
         stack, current = [self.root], set()
@@ -59,15 +95,19 @@ class Scope:
                     key = (pid, row["start"])
                     if key in current:
                         continue
-                    if key not in self.live:
+                    tracked = key in self.live
+                    if not tracked:
                         fd = os.pidfd_open(pid)
                         if T.proc_record(pid, self.uid) != row:
                             continue
                         self.live[key] = (fd, row)
                         fd = None
                     current.add(key)
-                    stack.append(pid)
                     T.need(not check or len(current) <= T.LIMITS["NPROC"], "CHILD_COUNT")
+                    if check and self.source_report is not None and parent == self.root and pid != self.child.pid:
+                        self.source_adoption(key, row, tracked)
+                        continue
+                    stack.append(pid)
                     raw = T.canonical_json(dict(sample=self.samples, **row))
                     if self.journal is not None and check:
                         T.need(self.journal.tell() + len(raw) <= 64 * 1024**2, "PROCESS_LOG_BOUND")
@@ -131,10 +171,10 @@ class Scope:
 
 
 @contextmanager
-def supervised():
+def supervised(*, source_report=None):
     # PR_GET_CHILD_SUBREAPER / PR_SET_CHILD_SUBREAPER. Do not take over
     # supervision in a shared interpreter with other children or threads.
-    scope = Scope()
+    scope = Scope(source_report)
     T.need(len(list(Path("/proc/self/task").iterdir())) == 1 and not children(scope.root),
            "DEDICATED_OWNER")
     libc, old = ctypes.CDLL(None, use_errno=True), ctypes.c_int()
@@ -144,8 +184,14 @@ def supervised():
         yield scope
         T.need(scope.child is not None and scope.child.poll() is not None and
                scope.sample() == 0 and not children(scope.root), "SURVIVOR")
+        scope.primary()
+        if source_report is not None:
+            source_report["cleanupVerified"] = True
     except BaseException:
+        scope.primary()
         scope.cleanup()
+        if source_report is not None:
+            source_report["cleanupVerified"] = True
         raise
     finally:
         for fd, _ in scope.live.values():
