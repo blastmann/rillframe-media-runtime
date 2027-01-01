@@ -202,3 +202,65 @@ class OwnerTests(unittest.TestCase):
         self.assertEqual(p.stderr.strip(),b"ANDROID_PRIVATE_LINK_OWNER_NONPASS")
 
 if __name__=="__main__":unittest.main()
+
+
+class Dav1dDiagnosticTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.work = pathlib.Path(temp.name).resolve()
+        self.root = self.work / "mpv-android/buildscripts/deps/dav1d"
+
+    def fixture(self, arch):
+        machine, loader, _ = O.DAV1D_TARGETS[arch]
+        cwd = self.root / ("_build_" + arch)
+        (cwd / "tools/dav1d.p").mkdir(parents=True, exist_ok=True)
+        return cwd, ["-m", machine, "-pie", "-dynamic-linker", loader, "-o", "tools/dav1d",
+                     *O.dav1d_options(arch), "tools/dav1d.p/dav1d.c.o", "tools/dav1d.p/dav1d_cli_parse.c.o",
+                     "--as-needed", "--no-undefined", "-O1", "-O1", "--icf=safe", "-z", "max-page-size=16384"]
+
+    def refusal(self, cwd, args):
+        with self.assertRaises(O.OptionRefused) as denied:
+            O.classify(args, cwd, self.work)
+        self.assertEqual(str(denied.exception), "OWNER_UNKNOWN_OPTION")
+        return O.public_option(denied.exception.detail)
+
+    def test_proved_r30_combinations_are_not_generic_lto(self):
+        for arch in O.DAV1D_TARGETS:
+            cwd, args = self.fixture(arch)
+            info = self.refusal(cwd, args)
+            self.assertEqual((info["family"], info["combination"], info["role"], info["ordinal"]),
+                             ("plugin", arch, "DAV1D_CLI", 8))
+            self.assertEqual(info["knownTokenSha256"], hashlib.sha256(args[7].encode()).hexdigest())
+            self.assertEqual(info["operand"], "CPU_X86_64" if arch == "x86_64" else "CPU_GENERIC")
+
+    def test_untrusted_combination_does_not_match(self):
+        cwd, args = self.fixture("arm64")
+        for vector in (args[:7] + args[8:], args[:8] + args[9:], args[:8] + args[8:10][::-1] + args[10:],
+                       args + [args[7]], args + ["-plugin-opt=O3"], args + ["-shared"],
+                       args[:6] + ["tools/other"] + args[7:], args + ["--thinlto-cache-dir=/private"],
+                       args + ["-plugin=/private/lib.so"], args + ["--opt-remarks-filename=/private"],
+                       args + ["-plugin-opt=save-temps"], args + ["-plugin-opt=-load=/private"]):
+            self.assertEqual(self.refusal(cwd, vector)["combination"], "OTHER")
+        (cwd / "args.rsp").write_text(" ".join(args))
+        self.assertEqual(self.refusal(cwd, ["@args.rsp"])["combination"], "OTHER")
+        self.assertEqual(self.refusal(self.root, args)["combination"], "OTHER")
+        selected = next(iter(C.exact_roles(self.work)))
+        self.assertEqual(self.refusal(cwd, args[:6] + [str(selected)] + args[7:])["role"], "SELECTED")
+
+    def test_private_operand_and_modified_projection_rejected(self):
+        import android_link_trusted_capture as A
+        cwd, _ = self.fixture("arm64")
+        with self.assertRaises(O.OptionRefused) as denied:
+            O.classify(["-o", "a.out", "-plugin-opt=/private/secret"], cwd, self.work)
+        detail = denied.exception.detail
+        receipt = self.work / "launcher-refusal.json"
+        receipt.write_text(json.dumps(dict(reason="OWNER_UNKNOWN_OPTION", option=detail)))
+        public = A.refusal_marker(self.work)
+        self.assertNotIn("private", str(public))
+        self.assertIsNone(public["option"]["knownTokenSha256"])
+        for patch in (dict(family="secret"), dict(ordinal=True), dict(ordinal=0), dict(role="secret"),
+                      dict(knownTokenSha256="a"*64), dict(operand="secret"), dict(combination="secret")):
+            receipt.write_text(json.dumps(dict(reason="OWNER_UNKNOWN_OPTION", option={**detail, **patch})))
+            with self.assertRaises(ValueError):
+                A.refusal_marker(self.work)

@@ -113,16 +113,87 @@ SIDE_CHANNEL_FAMILIES=("reproduce","map","print-map","why-extract","trace",
     "time-trace","error-handling-script","chroot","remap-inputs",
     "script","default-script","rsp-quoting","response-file")
 
-def deny_side_channels(args):
-    for arg in args:
-        if not arg.startswith("-"):continue
-        # Disallow explicit end-of-options, compiler-forwarding forms, and
-        # short aliases with joined operands: -Tscript, -ysymbol, -dT file.
-        require(arg!="--" and not arg.startswith(("-T","-dT","-y","-Wl,")) and
-                arg not in ("-M","-t"),"OWNER_UNKNOWN_OPTION")
-        name=arg.lstrip("-").split("=",1)[0].casefold()
-        require(not any(name==family or name.startswith(family+"-") for family in SIDE_CHANNEL_FAMILIES),
-                "OWNER_UNKNOWN_OPTION")
+# NDK 30.0.16248370 API 23 Clang -###, Meson 1.12.1, dav1d 12da134e.
+# Diagnostic vocabulary only. Never return an unknown token or its hash.
+DAV1D_TARGETS = {
+    "arm64": ("aarch64linux", "/system/bin/linker64", "generic"),
+    "armv7l": ("armelf_linux_eabi", "/system/bin/linker", "generic"),
+    "x86_64": ("elf_x86_64", "/system/bin/linker64", "x86-64"),
+}
+OPTION_CLASSES = {"-plugin-opt=mcpu=generic": "CPU_GENERIC", "-plugin-opt=mcpu=x86-64": "CPU_X86_64",
+                  "-plugin-opt=-emulated-tls": "EMULATED_TLS", "-plugin-opt=-enable-tlsdesc": "TLSDESC"}
+
+
+def dav1d_options(arch):
+    return ("-plugin-opt=mcpu=" + DAV1D_TARGETS[arch][2], "-plugin-opt=-emulated-tls") + (
+        ("-plugin-opt=-enable-tlsdesc",) if arch == "arm64" else ())
+
+
+def blocked_family(arg):
+    if not arg.startswith("-"):
+        return None
+    if arg == "--" or arg.startswith(("-T", "-dT", "-y", "-Wl,")) or arg in ("-M", "-t"):
+        return "SHORT_OR_FORWARD"
+    name = arg.lstrip("-").split("=", 1)[0].casefold()
+    return next((f for f in SIDE_CHANNEL_FAMILIES if name == f or name.startswith(f + "-")), None)
+
+
+def dav1d_context(args, cwd, work):
+    for arch, (machine, loader, _) in DAV1D_TARGETS.items():
+        if cwd != work / "mpv-android/buildscripts/deps/dav1d" / ("_build_" + arch):
+            continue
+        if any(a in ("-shared", "--shared", "-r", "--relocatable", "--version") for a in args):
+            return None
+        if (args.count("-pie") != 1 or args.count("tools/dav1d.p/dav1d.c.o") != 1 or
+                args.count("tools/dav1d.p/dav1d_cli_parse.c.o") != 1):
+            return None
+        for flag, value in (("-m", machine), ("-dynamic-linker", loader), ("-o", "tools/dav1d")):
+            if args.count(flag) != 1 or args[args.index(flag)+1:args.index(flag)+2] != [value]:
+                return None
+        return arch
+    return None
+
+
+class OptionRefused(ValueError):
+    def __init__(self, args, index, family, context, role):
+        super().__init__("OWNER_UNKNOWN_OPTION")
+        arg = args[index]
+        self.detail = dict(family=family, ordinal=index + 1, role=role,
+                           form="INLINE" if "=" in arg else "TOKEN",
+                           operand=OPTION_CLASSES.get(arg, "OTHER"), combination=context or "OTHER")
+
+
+def public_option(detail):
+    # Revalidate the private refusal file before projecting fixed public enums.
+    require(type(detail) is dict and set(detail) == {"family", "ordinal", "role", "form", "operand", "combination"}
+            and detail["family"] in (*SIDE_CHANNEL_FAMILIES, "SHORT_OR_FORWARD")
+            and type(detail["ordinal"]) is int and 1 <= detail["ordinal"] <= C.MAX_EXPANDED_ARGS
+            and detail["role"] in ("DAV1D_CLI", "SELECTED", "OTHER")
+            and detail["form"] in ("INLINE", "TOKEN")
+            and detail["operand"] in (*OPTION_CLASSES.values(), "OTHER")
+            and detail["combination"] in (*DAV1D_TARGETS, "OTHER"), "OWNER_UNKNOWN_OPTION")
+    token = next((t for t, label in OPTION_CLASSES.items() if label == detail["operand"]), None)
+    return dict(detail, knownTokenSha256=sha(token.encode()) if token else None)
+
+
+def deny_side_channels(args, cwd, work, responses):
+    blocked = [(i, family) for i, arg in enumerate(args) if (family := blocked_family(arg))]
+    if not blocked:
+        return
+    i, family = blocked[0]
+    arch = dav1d_context(args, cwd, work) if not responses else None
+    context = None
+    if arch and blocked == [(i+j, "plugin") for j in range(len(dav1d_options(arch)))] and (
+            tuple(args[i:i+len(blocked)]) == dav1d_options(arch)):
+        context = arch
+    role = "DAV1D_CLI" if arch else "OTHER"
+    try:
+        if C.command_output(args, cwd) in C.exact_roles(work):
+            role = "SELECTED"
+    except ValueError:
+        pass
+    raise OptionRefused(args, i, family, context, role)
+
 
 def classify(argv,cwd,work):
     """Strict concrete output or reviewed owned nonshared build output only.
@@ -132,7 +203,7 @@ def classify(argv,cwd,work):
     args,responses=C.expand(argv,cwd,work)
     binding=sha(json.dumps({"args":args,"responses":[[str(p),m] for p,m,_ in responses]},
                           sort_keys=True,separators=(",",":")).encode())
-    deny_side_channels(args)
+    deny_side_channels(args, cwd, work, responses)
     if args==list(SAFE_QUERY):
         require(argv==list(SAFE_QUERY),"OWNER_QUERY_RESPONSE")
         return ("QUERY",None,binding)
