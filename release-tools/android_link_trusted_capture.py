@@ -178,6 +178,8 @@ def unpack(f, replay, budget):
             parts = E.safe_name(member.name)
             need(parts[0] == "reproduce" and len(parts) > 1 and member.isfile()
                  and 0 < member.size <= C.MAX_FILE, "REPRO_MEMBER")
+            if member.name.endswith(".ver"):
+                need(member.size <= R.SCRIPT_CAP, "VERSION_SCRIPT")
             path = replay.joinpath(*parts[1:])
             directories.update("/".join(parts[1:i]) for i in range(2, len(parts)))
             need(len(directories) + len(expected) + 1 <= R.REPLAY_ENTRIES, "REPLAY_DIRECTORY_BOUND")
@@ -333,14 +335,33 @@ def replay_one(slot, before, tool, pin, private, *, verify=False):
                                                        E.CAPS["argv.json"])).read())
         need(start["output"] == str(before) and start["toolSha256"] == pin and
              all(start[k] == record[k] for k in ("abi", "role", "seedSha256")), "COMMAND_BINDING")
-        for i, response in enumerate(start["responses"]):
+        expanded = []
+        responses = iter(enumerate(start["responses"]))
+        for arg in start["originalArgv"]:
+            if not arg.startswith("@"):
+                expanded.append(arg)
+                continue
+            i, response = next(responses)
+            need(str(C.absolute_operand(arg[1:], Path(start["cwd"]))) == response["path"], "COMMAND_BINDING")
             info = {k: response[k] for k in ("bytes", "sha256")}
-            stack.enter_context(E.held(slot, f"input-rsp-{i}.bin", info, C.MAX_RESPONSE))
+            rsp = stack.enter_context(E.held(slot, f"input-rsp-{i}.bin", info, C.MAX_RESPONSE))
+            expanded.extend(C.response_tokens(rsp.read(), C.MAX_EXPANDED_ARGS - len(expanded)))
+        need(next(responses, None) is None, "COMMAND_BINDING")
+        version = R.version_input(expanded, Path(start["cwd"]), before, start["role"])
         replay = Path(tmp)
         budget = R.Budget(private, replay)
         inputs = unpack(files["reproduce.tar"], replay, budget)
-        kinds = R.binary_inputs(replay, inputs)
+        script = None
+        if version:
+            script = (Path(start["cwd"]) / version).as_posix().lstrip("/")
+            need(script in inputs, "VERSION_SCRIPT")
+            expected = R.version_bytes(start["role"])[1]
+            need(R.hold_version(stack, replay, script, expected) == inputs[script], "VERSION_SCRIPT")
+        kinds = R.binary_inputs(replay, {k: v for k, v in inputs.items() if k != script})
+        if script:
+            kinds[script] = "linker-script"
         selected = selected_inputs(start, files["trace.txt"], replay, inputs)
+        need(all(x["input"] != script for x in selected), "VERSION_SCRIPT")
         # Bound simultaneous descriptors. Keep command and captured TAR held
         # throughout, verify every materialized input before and after exec.
         identities = {k: E.ident(E.plain(replay / k)) for k in inputs}
@@ -349,7 +370,7 @@ def replay_one(slot, before, tool, pin, private, *, verify=False):
                 pass
         response = stack.enter_context(E.held(replay, "response.txt", inputs["response.txt"], C.MAX_RESPONSE))
         args = C.response_tokens(response.read())
-        operands = R.parse(args, inputs, before.name)
+        operands = R.parse(args, inputs, before.name, script)
         output = C.command_output(args, replay)
         need(output == replay / before.name and not output.exists(), "REPLAY_OUTPUT")
         need(not any((replay / n).exists() for n in ("link.map", "why.txt", "stdout.bin", "stderr.bin")),
@@ -403,7 +424,17 @@ def launch(private, config_sha, argv, action="link"):
     tool = private / "ndk" / BIN.parent / "original/ld.lld"
 
     def run(command, cwd, trace, slot, cap, seconds):
-        rc = execute(command, cfg["toolSha256"], cwd, private, slot, trace, seconds, cap)
+        with ExitStack() as held:
+            if trace is not None:
+                args, _ = C.expand(argv, cwd, work)
+                output = C.command_output(args, cwd)
+                _, role = C.exact_roles(work)[output]
+                version = R.version_input(args, cwd, output, role)
+                if version:
+                    template, generated = R.version_bytes(role)
+                    R.hold_version(held, cwd.parent, Path(version).with_suffix(".v").as_posix(), template)
+                    R.hold_version(held, cwd, version, generated)
+            rc = execute(command, cfg["toolSha256"], cwd, private, slot, trace, seconds, cap)
         if command[1:] == list(O.SAFE_QUERY) and rc == 0:
             with (slot / "stdout.bin").open("rb") as stream:
                 line = stream.read(257)
