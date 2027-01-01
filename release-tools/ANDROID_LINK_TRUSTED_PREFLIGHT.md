@@ -131,6 +131,35 @@ submitted as a normalized android_link_evidence.validate receipt. Missing
 work includes real configure-probe and response grammar qualification,
 generated source and header dependencies per selected object, SDK component
 source revision and applicable notice review, trusted admission, private
-lifecycle and packaging, plus comparison to the final ZIP and independent
-candidate inspection. Installed JNI files alone do not establish shipped
+lifecycle, actual candidate packaging and independent candidate inspection. Installed JNI files alone do not establish shipped
 ZIP identity. No release, consumer change or rights decision follows.
+
+### Local supervision and byte binding
+
+The single-purpose Linux owner requires a child-free, single-threaded
+process. It temporarily becomes a child subreaper. It samples the same-UID
+process tree, validates ancestry, NNP and resource ceilings, retains pidfds
+and journals sampled identities under a 64 MiB limit. On failure it reaps
+adopted orphans, including detached sessions, using signals only on owned
+pidfds. Sampling cannot certify every transient child. It also checks the
+ledger, strip material, generated files, private receipts, logs and package
+against a shared sampled count and byte budget. This excludes the copied
+NDK, build tree, home and temporary directories and is not a quota. The
+link callback's file limit is applied before the tool executes.
+
+Replays hold the LLD materials, original response copies, raw output and
+replay response. Materialized inputs are individually opened and hashed,
+with identity checked across execution. Archive selections include member
+offsets. Strip preimages and command receipts have separate local pins.
+These files share a trust domain. No independent attestation is implied.
+The private packaging continuation calls the existing package.py and
+compares all 30 decompressed entries with observed installed identities
+while holding the exact ZIP. The host fixture uses its own small ZIP.
+The production NDK drivers and package.py have not run in this test.
+
+Two separate reviews remain. Workflow admission must bind an independently
+reviewed run before checkout-dependent native work, leave ordinary routes
+unchanged, and exclude ordinary upload and promotion. Evidence normalization
+must separately bind a reviewed subject, selected source and notice mapping,
+SDK provenance and exact retained leaves under android_link_evidence.validate.
+Neither review follows from passing host tests.

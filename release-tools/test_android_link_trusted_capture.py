@@ -92,7 +92,13 @@ class CaptureTests(unittest.TestCase):
                             shutil.copyfile(before, sdk)
                             shutil.copyfile(sdk, installed.parent / sdk.name)
                         self.assertIn(b"foo.o", (slot / "why.txt").read_bytes())
-                receipt = A.finish(private, pin)
+                package = private / "package/android-runtime.zip"
+                package.parent.mkdir(mode=0o700)
+                with A.zipfile.ZipFile(package, "x", A.zipfile.ZIP_DEFLATED) as z:
+                    for name in sorted(A.G.NATIVES):
+                        z.write(main / "libs" / name[4:], name)
+                zip_pin = C.digest(package)
+                receipt = A.finish(private, pin, zip_pin)
                 observed, raw = O.bounded_json(private / "observations.json")
                 self.assertEqual(T.sha(raw), receipt["sha256"])
                 self.assertEqual(set(observed["sdk"]["prebuilts"]), A.E.SDK)
@@ -104,11 +110,98 @@ class CaptureTests(unittest.TestCase):
                 self.assertFalse(any(observed[k] for k in T.AUTH_FALSE))
                 with self.assertRaisesRegex(ValueError, "STRIP_CHAIN"):
                     A.compare_install(private, cfg, f"lib/{abi}/lib{role}.so", C.digest(before), {})
+                self.assertEqual(observed["runtimeZip"], zip_pin)
+                strip = private / "strips" / f"{abi}-lib{role}.so/strip.json"
+                strip.write_bytes(strip.read_bytes().replace(b"--strip-unneeded", b"--strip-xxxxxxxx"))
+                with self.assertRaisesRegex(ValueError, "evidence hash"):
+                    A.compare_install(private, cfg, f"lib/{abi}/lib{role}.so", C.digest(before), C.digest(installed))
                 census = O.summarize(private / "ledger", pin, cfg, A.time.monotonic_ns())
                 self.assertEqual(census["selectedCaptureSlots"], 27)
                 self.assertFalse(census["releaseAuthorized"])
+                run = A.execute
+                def replace_input(command, pin, cwd, *args):
+                    rc = run(command, pin, cwd, *args)
+                    path = next(cwd.rglob("libtest.a"))
+                    replacement = cwd / "replacement"
+                    shutil.copyfile(path, replacement)
+                    replacement.replace(path)
+                    return rc
+                with patch.object(A, "execute", replace_input), self.assertRaisesRegex(ValueError, "REPLAY_INPUT_CHANGED"):
+                    A.replay_one(slot, before, real, sha, private)
+                raw_rsp = slot / "input-rsp-0.bin"
+                original = raw_rsp.read_bytes()
+                raw_rsp.write_bytes(b"x" * len(original))
+                with self.assertRaisesRegex(ValueError, "evidence hash"):
+                    A.replay_one(slot, before, real, sha, private)
+                raw_rsp.write_bytes(original)
                 (slot / "link.map").write_text("changed")
                 with self.assertRaisesRegex(ValueError, "MATERIAL_CHANGED"):
                     A.replay_one(slot, before, real, sha, private)
                 with self.assertRaisesRegex(ValueError, "SLOT_CHANGED"):
                     O.summarize(private / "ledger", pin, cfg, A.time.monotonic_ns())
+
+
+@unittest.skipUnless(sys.platform == "linux" and os.getuid(), "requires nonroot Linux")
+class SupervisionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        for name in ("ledger", "strips", "generated", "strip-pins", "home", "tmp"):
+            (self.root / name).mkdir(mode=0o700)
+        O.initial_state(self.root / "ledger", "a"*64, A.time.monotonic_ns())
+        self.env = T.trusted_env(self.root / "home", self.root / "tmp")
+
+    def native(self, code):
+        with (self.root / "test.log").open("xb") as log:
+            return A.native_command([sys.executable, "-IB", "-c", code], self.root, self.env, log, self.root)
+
+    def test_native_observed(self):
+        r = self.native("import subprocess; subprocess.run(['/bin/sleep','0.35'], check=True)")
+        self.assertGreaterEqual(r["peakProcesses"], 2)
+        self.assertGreater(r["peakEvidenceBytes"], 0)
+        self.assertTrue(r["ownedCleanupVerified"])
+        log = self.root / "test.processes.jsonl"
+        self.assertEqual(r["processHistorySha256"], C.digest(log)["sha256"])
+        self.assertGreaterEqual(len({T.json.loads(line)["pid"] for line in log.read_bytes().splitlines()}), 2)
+
+    def orphan(self, new_session):
+        with self.assertRaisesRegex((ValueError, T.Refused), "ORPHAN|SURVIVOR|NATIVE"):
+            self.native("import subprocess,time,pathlib; p=subprocess.Popen(['/bin/sleep','30'],"
+                        f"start_new_session={new_session}); pathlib.Path('pid').write_text(str(p.pid));"
+                        "time.sleep(.3)")
+        pid = int((self.root / "pid").read_text())
+        self.assertFalse(Path(f"/proc/{pid}").exists())
+
+    def test_root_exit_same_group_cleanup(self):
+        self.orphan(False)
+
+    def test_root_exit_detached_session_cleanup(self):
+        self.orphan(True)
+
+    def test_sampled_byte_budget(self):
+        with patch.object(T, "MAX_TREE_BYTES", 4096), self.assertRaisesRegex(ValueError, "PRIVATE_BUDGET"):
+            self.native("import time;open('large.log','wb').write(b'a'*8192);time.sleep(10)")
+
+    def test_file_cap_applied_during_exec(self):
+        tool = Path(sys.executable).resolve()
+        rc = A.execute([str(tool), "-IB", "-c", "import os;f=open('overflow','wb');os.write(f.fileno(),b'x'*8192);os.write(f.fileno(),b'y')"],
+                       C.digest(tool)["sha256"], self.root, self.root, self.root, cap=4096)
+        self.assertNotEqual(rc, 0)
+        self.assertEqual((self.root / "overflow").stat().st_size, 4096)
+
+    def test_zip_identity_and_member_tamper(self):
+        path = self.root / "runtime.zip"
+        with A.zipfile.ZipFile(path, "x") as z:
+            for name in A.G.NATIVES:
+                z.writestr(name, b"fixture")
+        expected = dict.fromkeys(A.G.NATIVES, {"bytes": 7, "sha256": T.sha(b"fixture")})
+        pin = C.digest(path)
+        self.assertEqual(A.check_zip(path, pin, expected), pin)
+        expected[next(iter(A.E.LINKS))] = {"bytes": 7, "sha256": "0"*64}
+        with self.assertRaisesRegex(ValueError, "ZIP_BYTES"):
+            A.check_zip(path, pin, expected)
+        with path.open("ab") as f:
+            f.write(b"changed")
+        with self.assertRaisesRegex(ValueError, "evidence size"):
+            A.check_zip(path, pin, expected)
