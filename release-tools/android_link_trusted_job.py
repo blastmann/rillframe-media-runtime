@@ -183,8 +183,14 @@ def main(args, env):
                 hashes["sourceDiagnostic"] = report
                 raise
             mark("ADMISSION")
-            pin = A.run_after_sources(repo, dict(context, RUNNER_TEMP=str(base),
-                                                 ANDROID_HOME=env["ANDROID_HOME"]), private, mark)
+            failure = {}
+            try:
+                pin = A.run_after_sources(repo, dict(context, RUNNER_TEMP=str(base),
+                                                     ANDROID_HOME=env["ANDROID_HOME"]), private, mark, failure)
+            except Exception:
+                if failure:
+                    hashes["nativeDiagnostic"] = failure
+                raise
             mark("VERIFY")
             # The verifier runs even if optional independent review was absent.
             index = ""

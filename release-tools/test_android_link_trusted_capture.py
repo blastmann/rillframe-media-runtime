@@ -1,6 +1,7 @@
 """Real LLVM fixture. No downloaded runtime, NDK, runner token or CI required."""
 from pathlib import Path
 import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -166,6 +167,17 @@ class CaptureTests(unittest.TestCase):
                 for name in ("NOTICE", "package.xml"):
                     (copy / name).write_text("fixture")
                 deps = work / "mpv-android/buildscripts/deps"
+                probe = deps / "dav1d"
+                probe.mkdir(parents=True)
+                output = io.TextIOWrapper(io.BytesIO())
+                with contextlib.chdir(probe), contextlib.redirect_stdout(output):
+                    rc = A.launch(private, pin, ["-m", "aarch64linux", "-pie", "-o", "a.out",
+                                                 "--version", "-O1", "--icf=safe", "-z", "max-page-size=16384"])
+                self.assertEqual(rc, 0)
+                self.assertRegex(output.buffer.getvalue(), rb"^LLD [0-9.]+ \(compatible with GNU linkers\)\n$")
+                state = O.load_state(private / "ledger", pin)
+                self.assertEqual((state["calls"], state["completedRoles"]), (1, []))
+                self.assertFalse((probe / "a.out").exists())
                 for arch in A.G.ARCHES:
                     ff = deps / "ffmpeg" / ("_build_" + arch)
                     mpv = deps / "mpv" / ("_build_" + arch)
@@ -341,6 +353,76 @@ class SupervisionTests(unittest.TestCase):
     def native(self, code):
         with (self.root / "test.log").open("xb") as log:
             return A.native_command([sys.executable, "-IB", "-c", code], self.root, self.env, log, self.root)
+
+    def test_native_failure_bounded_after_cleanup(self):
+        T.write_json(self.root / "config.json", {"fixture": True})
+        ledger = self.root / "ledger"
+        state = O.load_state(ledger, "a"*64)
+        state["configSha256"] = C.digest(self.root / "config.json")["sha256"]
+        O.save_state(ledger, state)
+        raw = (b"\x1b[1;34mPreparing mpv...\x1b[m\n\x1b[1;34mPreparing ffmpeg...\x1b[m\n"
+               b"\x1b[1;34mPreparing mbedtls...\x1b[m\n\x1b[1;34mBuilding mbedtls...\x1b[m\n"
+               b"\x1b[1;34mPreparing dav1d...\x1b[m\n\x1b[1;34mBuilding dav1d...\x1b[m\n"
+               b"meson.build:1:0: ERROR: Unable to detect linker for compiler \x60/private/secret\x60\n"
+               b"\x1b[1;34mBuilding secret...\x1b[m\n" + b"x"*4096 + b"\x1b[1;34mBuilding lua...\x1b[m\n")
+        failure = {}
+        code = f"import os,time;os.write(2,{raw!r});time.sleep(.2);raise SystemExit(1)"
+        with (self.root / "test.log").open("xb") as log, self.assertRaisesRegex(ValueError, "NATIVE"):
+            A.native_command([sys.executable, "-IB", "-c", code], self.root, self.env, log, self.root, failure)
+        self.assertEqual(failure, dict(phase="Building", target="dav1d", markerOrdinal=6, phrase="MESON_LINKER",
+                                      recordedRoles=0, calls=0, ledgerFailed=False, refusal="NONE",
+                                      returnClass="NONZERO", peakProcesses=1, cleanupVerified=True))
+        self.assertNotIn("secret", str(failure))
+
+    def test_native_success_no_projection_and_forced_refusal(self):
+        failure = {}
+        for n, reason in enumerate((None, "OWNER_OUTPUT_SCOPE", "/private/secret")):
+            if reason:
+                (self.root / "launcher-refusal.json").write_bytes(T.canonical_json({"reason": reason}))
+            with (self.root / f"test{n}.log").open("xb") as log:
+                def command():
+                    return A.native_command(["/bin/sleep", ".2"], self.root, self.env, log, self.root, failure)
+                if not reason:
+                    command()
+                    self.assertEqual(failure, {})
+                    continue
+                with self.assertRaisesRegex(ValueError, "OWNER_OUTPUT_SCOPE" if n == 1 else "NATIVE"):
+                    command()
+                self.assertEqual(failure["refusal"], reason if n == 1 else "UNKNOWN")
+                self.assertEqual(failure["ledger"], "UNAVAILABLE")
+                self.assertTrue(failure["cleanupVerified"])
+                self.assertNotIn("secret", str(failure))
+
+    def test_held_markers_and_replaced_log(self):
+        path = self.root / "test.log"
+        for line, phrase in ((b"Can't find toolchain inside NDK\n", "NDK_TOOLCHAIN"),
+                             (b"pkg-config is missing!\n", "PKG_CONFIG"),
+                             (b"C compiler test failed.\n", "CONFIGURE_CC"),
+                             (b"\x1b[1;31mTarget mbedtls not found\x1b[m\n", "DEPENDENCY"),
+                             (b"private: meson: command not found\n", "MESON_MISSING")):
+            with path.open("wb") as log:
+                log.write(line)
+                log.flush()
+                self.assertEqual(A.native_markers(log)["phrase"], phrase)
+        with path.open("wb") as log:
+            path.rename(self.root / "old")
+            path.write_bytes(b"secret")
+            with self.assertRaisesRegex(ValueError, "LOG_IDENTITY"):
+                A.native_markers(log)
+
+    def test_driver_version_no_arbitrary_streams(self):
+        args = ["-pie", "-m", "aarch64linux", "-o", "a.out", "--version"]
+        self.assertTrue(A.driver_version(args))
+        for extra in ("--version", "-shared", "@args", "-r"):
+            self.assertFalse(A.driver_version(args + [extra]))
+        self.assertFalse(A.driver_version(["--version"]))
+        path = self.root / "version"
+        path.write_bytes(b"LLD 22.0.1 (/secret) (compatible with GNU linkers)\n")
+        self.assertEqual(A.version_banner(path), b"LLD 22.0.1 (compatible with GNU linkers)\n")
+        for data in (b"LLD 22.0.1 (compatible with GNU linkers)\nsecret", b"X"*513):
+            path.write_bytes(data)
+            with self.assertRaises((ValueError, T.Refused)):
+                A.version_banner(path)
 
     def test_native_observed(self):
         r = self.native("import subprocess; subprocess.run(['/bin/sleep','0.35'], check=True)")
