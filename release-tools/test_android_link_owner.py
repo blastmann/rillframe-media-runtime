@@ -164,15 +164,15 @@ class OwnerTests(unittest.TestCase):
     def test_config_exclusive_mode_and_launcher_no_path_lookup(self):
         d={"schema":"android-private-link-owner-v1","mode":O.MODE,"profile":"gpl","publish":False,
            "candidateVersion":"0.2.1","work":str(self.work),"evidence":str(self.ev),"overlay":str(self.root/"overlay"),
-           "realTool":str(self.tool),"toolSha256":"b"*64,"seedMetadataSha256":"c"*64,
+           "realTool":str(self.tool),"toolSha256":O.GPL_LINKER_SHA,"seedMetadataSha256":"c"*64,
            "python":str(self.root/"python"),"pythonSha256":"d"*64,"ownerSha256":"e"*64,"captureSha256":"f"*64,
-           "recipeRevision":"1"*40,"runId":123,"runAttempt":1,"sourceDateEpoch":1780000000,**O.GPL_SEED}
+           "recipeRevision":"1"*40,"runId":123,"runAttempt":1,"sourceDateEpoch":O.GPL_SOURCE_DATE_EPOCH,**O.GPL_SEED}
         raw=json.dumps(d).encode();pin=O.sha(raw)
         self.assertEqual(O.config_view(raw,pin),d)
         launch=O.launcher_bytes(self.root/"config",pin,self.root/"python",self.root/"owner.py")
         self.assertIn(str(self.root/"python").encode(),launch);self.assertIn(pin.encode(),launch)
         self.assertIn(b'-- "$@"',launch)
-        for k,v in (("publish",True),("profile","lgpl-experimental"),("mode","other"),("seedRunId",53133513178),("seedMetadataSha256","0"*64),("candidateVersion","0.2.0")):
+        for k,v in (("publish",True),("profile","lgpl-experimental"),("mode","other"),("seedRunId",53133513178),("seedMetadataSha256","0"*64),("candidateVersion","0.2.0"),("toolSha256","b"*64),("sourceDateEpoch",1780000000)):
             modified=dict(d);modified[k]=v;bad=json.dumps(modified).encode()
             with self.assertRaises(ValueError):O.config_view(bad,O.sha(bad))
     def test_exact_workflow_request_scope(self):

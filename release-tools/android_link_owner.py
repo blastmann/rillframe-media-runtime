@@ -25,6 +25,8 @@ C=importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(C)
 
 MODE="gpl-private-evidence-v1"
+GPL_LINKER_SHA="e056852f9ab38648c7eed62e29673998e038110641b36d84d5556b5ffc2ecc0d"
+GPL_SOURCE_DATE_EPOCH=1797032371
 GPL_SEED={"seedRunId":53130002552,"seedArtifactId":18398801064,
     "seedArtifactSha256":"8d8b37160c3c8d5ec339d0ae64110618d1b3efd73f20570e0e1f4de9e25fa637",
     "seedRecipeRevision":"9a17c8d079796c540fb4224a1cddaad2798e9c82",
@@ -83,7 +85,8 @@ def config_view(raw,expected_sha):
             d["candidateVersion"]!=GPL_SEED["seedCandidateVersion"] and
             type(d["runId"]) is int and d["runId"]>0 and type(d["runAttempt"]) is int and d["runAttempt"]==1 and
             bool(re.fullmatch(r"[0-9a-f]{40}",d["recipeRevision"])) and
-            type(d["sourceDateEpoch"]) is int and 0<d["sourceDateEpoch"]<=4_000_000_000 and
+            type(d["sourceDateEpoch"]) is int and d["sourceDateEpoch"]==GPL_SOURCE_DATE_EPOCH and
+            d["toolSha256"]==GPL_LINKER_SHA and
             bool(re.fullmatch(r"(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})",d["candidateVersion"])),
             "OWNER_CONFIG_SCOPE")
     require(all(type(d[k]) is str and bool(C.HEX.fullmatch(d[k])) for k in
