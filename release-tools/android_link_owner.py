@@ -114,7 +114,7 @@ SIDE_CHANNEL_FAMILIES=("reproduce","map","print-map","why-extract","trace",
     "script","default-script","rsp-quoting","response-file")
 
 # NDK 30.0.16248370 API 23 Clang -###, Meson 1.12.1, dav1d 12da134e.
-# Diagnostic vocabulary only. Never return an unknown token or its hash.
+# Never return an unknown token or its hash.
 DAV1D_TARGETS = {
     "arm64": ("aarch64linux", "/system/bin/linker64", "generic"),
     "armv7l": ("armelf_linux_eabi", "/system/bin/linker", "generic"),
@@ -176,6 +176,71 @@ def public_option(detail):
     return dict(detail, knownTokenSha256=sha(token.encode()) if token else None)
 
 
+def dav1d_cli(args, cwd, arch, index):
+    """Only r30's contiguous integrated LTO scalars for the auxiliary CLI."""
+    machine, loader, _ = DAV1D_TARGETS[arch]
+    target = ["-m", machine, "-pie", "-dynamic-linker", loader, "-o", "tools/dav1d"]
+    start = args.index("-m")
+    objects = ["tools/dav1d.p/dav1d.c.o", "tools/dav1d.p/dav1d_cli_parse.c.o"]
+    end = index + len(dav1d_options(arch))
+    if (args[start:start+len(target)] != target or start + len(target) > index or
+            args[end:end+2] != objects or any("@" in a for a in args)):
+        return False
+    archives = ["src/libdav1d.a", "tools/libdav1d_input.a", "tools/libdav1d_output.a"]
+    project = objects + ["--as-needed", "--no-undefined", "-O1", "-O1", "--icf=safe",
+                         "-z", "max-page-size=16384", "--start-group"] + archives
+    if args[end:end+len(project)] != project:
+        return False
+    tail = args[end+len(project):]
+    # libm may be in the Meson dependency group or immediately after it.
+    for group in (["--end-group", "-lm"], ["-lm", "--end-group"], ["--end-group"]):
+        if tail[:len(group)] == group:
+            tail = tail[len(group):]
+            break
+    else:
+        return False
+    head = args[:start]
+    flags = {"arm64": ["-EL", "--fix-cortex-a53-843419"], "armv7l": ["-EL"], "x86_64": []}
+    page = "4096" if arch == "armv7l" else "16384"
+    expected = flags[arch] + ["-z", "now", "-z", "relro", "-z", "max-page-size=" + page,
+                              "--no-rosegment"] + (["-X"] if arch == "armv7l" else [])
+    if head != expected + ["--hash-style=gnu", "--eh-frame-hdr"]:
+        return False
+    search = args[start+len(target):index]
+    sdk = cwd.parents[2] / "sdk/android-ndk-r30"
+    if not sdk.is_symlink():
+        return False
+    base = sdk.resolve(strict=True) / "toolchains/llvm/prebuilt/linux-x86_64"
+    cpu = {"arm64": "aarch64", "armv7l": "arm", "x86_64": "x86_64"}[arch]
+    triple = cpu + ("-linux-androideabi" if arch == "armv7l" else "-linux-android")
+    lib = base / "sysroot/usr/lib"
+    resource = base / "lib/clang/21/lib/linux"
+    api = lib / triple / "23"
+    paths = [resource / cpu, api, lib / triple, lib]
+    if arch == "armv7l":
+        paths.append(lib)
+    if not search or any(not a.startswith("-L/") for a in search[1:]):
+        return False
+    if [Path(a[2:]).resolve(strict=True) for a in search[1:]] != paths:
+        return False
+    if len(tail) != 8 or not all(a.startswith("/") for a in (search[0], tail[0], tail[-1])):
+        return False
+    runtime = [tail[0], "-l:libunwind.a", "-ldl"]
+    if tail[:-1] != runtime + ["-lc"] + runtime:
+        return False
+    for name, expected_path in ((search[0], api / "crtbegin_dynamic.o"),
+                                (tail[-1], api / "crtend_android.o"),
+                                (tail[0], resource / ("libclang_rt.builtins-" + cpu + "-android.a"))):
+        if Path(name).resolve(strict=True) != expected_path or not expected_path.is_file():
+            return False
+    try:
+        for name in objects + archives:
+            C.ordinary(cwd / name)
+    except (ValueError, OSError):
+        return False
+    return True
+
+
 def deny_side_channels(args, cwd, work, responses):
     blocked = [(i, family) for i, arg in enumerate(args) if (family := blocked_family(arg))]
     if not blocked:
@@ -186,6 +251,11 @@ def deny_side_channels(args, cwd, work, responses):
     if arch and blocked == [(i+j, "plugin") for j in range(len(dav1d_options(arch)))] and (
             tuple(args[i:i+len(blocked)]) == dav1d_options(arch)):
         context = arch
+        try:
+            if dav1d_cli(args, cwd, arch, i):
+                return
+        except (OSError, RuntimeError):
+            pass
     role = "DAV1D_CLI" if arch else "OTHER"
     try:
         if C.command_output(args, cwd) in C.exact_roles(work):
@@ -357,6 +427,11 @@ def capture_names(slot):
             type(start["responses"]) is list and len(start["responses"])<=8,"OWNER_CAPTURE_START")
     return {"start.json","terminal.json","reproduce.tar","link.map","why.txt","trace.txt",
             *(f"input-rsp-{i}.bin" for i in range(len(start["responses"])))}
+def dav1d_overlay(work, evidence):
+    sdk = work / "mpv-android/buildscripts/sdk/android-ndk-r30"
+    return sdk.is_symlink() and sdk.resolve(strict=True) == evidence.parent / "ndk"
+
+
 def run_one(d,config_sha,work,evidence,tool,argv,cwd,runner,clock=time.monotonic_ns):
     """Requires exclusive outer flock (Linux entrypoint below). Fake runner tests
     exercise real ledger transitions without executing any tool."""
@@ -366,6 +441,13 @@ def run_one(d,config_sha,work,evidence,tool,argv,cwd,runner,clock=time.monotonic
         require(state["calls"]<MAX_CALLS,"OWNER_CALL_LIMIT")
         kind,role,binding=classify(argv,cwd,work)
         role_name=None if role is None else "-".join(role)
+        extra = {}
+        if any(arg.startswith("-plugin-opt=") for arg in argv):
+            require(kind == "OWNED_NONSHARED" and role is None and d["toolSha256"] == GPL_LINKER_SHA and
+                    dav1d_overlay(work, evidence),
+                    "OWNER_UNKNOWN_OPTION")
+            extra["dav1d"] = dict(arch=dav1d_context(argv, cwd, work), argv=list(argv), binding=binding)
+            require(len(json.dumps(extra)) <= 12000, "OWNER_CALL_LIMIT")
         require(role_name not in state["completedRoles"],"OWNER_ROLE_DUPLICATE")
         # Strict reserved file cardinality and real disk free-space leave room
         # for the private evidence slot. Whole-build quota is a separate gate.
@@ -393,7 +475,7 @@ def run_one(d,config_sha,work,evidence,tool,argv,cwd,runner,clock=time.monotonic
         else:
             rc=run([str(tool),*argv],cwd,None)
         C.write_json(call_slot/"call.json",{"schema":"android-private-link-call-v1",
-            "ordinal":num,"kind":kind,"role":role_name,"exitCode":rc,**FALSE})
+            "ordinal":num,"kind":kind,"role":role_name,"exitCode":rc,**extra,**FALSE})
         call_rows,count,call_pin=slot_manifest(call_slot,cap)
         require(set(call_rows)==({"call.json","stderr.bin"} if kind=="SELECTED" else
                                  {"call.json","stdout.bin","stderr.bin"}),"OWNER_CALL_FILES")
@@ -431,7 +513,19 @@ def summarize(evidence,config_sha,d,now):
         key=f"{n:04d}";slot=private_dir(calls/key);pin=state["slotPins"][key]
         call_rows,call_bytes,actual_pin=slot_manifest(slot,FILE_CAP)
         require(actual_pin==pin["call"],"OWNER_SLOT_CHANGED")
-        row,_=bounded_json(slot/"call.json",4096)
+        row,raw=bounded_json(slot/"call.json",16384)
+        require("dav1d" in row or len(raw)<=4096, "OWNER_JSON_SIZE")
+        if "dav1d" in row:
+            record = row.pop("dav1d")
+            require(row["kind"] == "OWNED_NONSHARED" and d["toolSha256"] == GPL_LINKER_SHA and
+                    set(record) == {"arch", "argv", "binding"} and record["arch"] in DAV1D_TARGETS and
+                    type(record["argv"]) is list and all(type(a) is str and not a.startswith("@") for a in record["argv"])
+                    and any(a.startswith("-plugin-opt=") for a in record["argv"]), "OWNER_CALL_SCHEMA")
+            work = Path(d["work"])
+            cwd = work / "mpv-android/buildscripts/deps/dav1d" / ("_build_" + record["arch"])
+            require(dav1d_overlay(work, evidence) and
+                    classify(record["argv"], cwd, work) == ("OWNED_NONSHARED", None, record["binding"]),
+                    "OWNER_CALL_SCHEMA")
         require(set(row)=={"schema","ordinal","kind","role","exitCode",*FALSE} and
                 row["schema"]=="android-private-link-call-v1" and row["ordinal"]==n and
                 type(row["exitCode"]) is int and all(row[k] is False for k in FALSE),"OWNER_CALL_SCHEMA")

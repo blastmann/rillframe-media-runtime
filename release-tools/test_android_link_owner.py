@@ -201,7 +201,6 @@ class OwnerTests(unittest.TestCase):
         self.assertEqual(p.returncode,125);self.assertEqual(p.stdout,b"")
         self.assertEqual(p.stderr.strip(),b"ANDROID_PRIVATE_LINK_OWNER_NONPASS")
 
-if __name__=="__main__":unittest.main()
 
 
 class Dav1dDiagnosticTests(unittest.TestCase):
@@ -215,9 +214,39 @@ class Dav1dDiagnosticTests(unittest.TestCase):
         machine, loader, _ = O.DAV1D_TARGETS[arch]
         cwd = self.root / ("_build_" + arch)
         (cwd / "tools/dav1d.p").mkdir(parents=True, exist_ok=True)
-        return cwd, ["-m", machine, "-pie", "-dynamic-linker", loader, "-o", "tools/dav1d",
-                     *O.dav1d_options(arch), "tools/dav1d.p/dav1d.c.o", "tools/dav1d.p/dav1d_cli_parse.c.o",
-                     "--as-needed", "--no-undefined", "-O1", "-O1", "--icf=safe", "-z", "max-page-size=16384"]
+        for obj in ("dav1d.c.o", "dav1d_cli_parse.c.o"):
+            (cwd / "tools/dav1d.p" / obj).write_bytes(b"fixture")
+        (cwd / "src").mkdir(exist_ok=True)
+        archives = ["src/libdav1d.a", "tools/libdav1d_input.a", "tools/libdav1d_output.a"]
+        for path in archives:
+            (cwd / path).write_bytes(b"archive")
+        head = {"arm64": ["-EL", "--fix-cortex-a53-843419"], "armv7l": ["-EL"], "x86_64": []}[arch]
+        head += ["-z", "now", "-z", "relro", "-z", "max-page-size=" + ("4096" if arch=="armv7l" else "16384"),
+                 "--no-rosegment"]
+        if arch == "armv7l":
+            head.append("-X")
+        sdk = cwd.parents[2] / "sdk/android-ndk-r30"
+        ndk = self.work / "ndk"
+        sdk.parent.mkdir(exist_ok=True)
+        if not sdk.is_symlink():
+            sdk.symlink_to(ndk)
+        base = ndk.resolve() / "toolchains/llvm/prebuilt/linux-x86_64"
+        cpu = {"arm64":"aarch64", "armv7l":"arm", "x86_64":"x86_64"}[arch]
+        triple = cpu + ("-linux-androideabi" if arch=="armv7l" else "-linux-android")
+        lib, resource = base/"sysroot/usr/lib", base/"lib/clang/21/lib/linux"
+        api = lib/triple/"23"
+        api.mkdir(parents=True,exist_ok=True)
+        (resource/cpu).mkdir(parents=True,exist_ok=True)
+        paths = [resource/cpu, api, lib/triple, lib] + ([lib] if arch=="armv7l" else [])
+        builtins = resource/("libclang_rt.builtins-"+cpu+"-android.a")
+        for path in (builtins,api/"crtbegin_dynamic.o", api/"crtend_android.o"):
+            path.touch()
+        search = [str(api/"crtbegin_dynamic.o")] + ["-L"+str(path) for path in paths]
+        runtime = [str(builtins), "-l:libunwind.a", "-ldl"]
+        return cwd, head + ["--hash-style=gnu", "--eh-frame-hdr", "-m", machine, "-pie", "-dynamic-linker", loader, "-o", "tools/dav1d",
+                     *search, *O.dav1d_options(arch), "tools/dav1d.p/dav1d.c.o", "tools/dav1d.p/dav1d_cli_parse.c.o",
+                     "--as-needed", "--no-undefined", "-O1", "-O1", "--icf=safe", "-z", "max-page-size=16384",
+                     "--start-group", *archives, "--end-group", *runtime, "-lc", *runtime, str(api/"crtend_android.o")]
 
     def refusal(self, cwd, args):
         with self.assertRaises(O.OptionRefused) as denied:
@@ -228,17 +257,21 @@ class Dav1dDiagnosticTests(unittest.TestCase):
     def test_proved_r30_combinations_are_not_generic_lto(self):
         for arch in O.DAV1D_TARGETS:
             cwd, args = self.fixture(arch)
-            info = self.refusal(cwd, args)
+            self.assertEqual(O.classify(args, cwd, self.work)[:2], ("OWNED_NONSHARED", None))
+            info = self.refusal(cwd, args + ["--unknown"])
             self.assertEqual((info["family"], info["combination"], info["role"], info["ordinal"]),
-                             ("plugin", arch, "DAV1D_CLI", 8))
-            self.assertEqual(info["knownTokenSha256"], hashlib.sha256(args[7].encode()).hexdigest())
+                             ("plugin", arch, "DAV1D_CLI", args.index(O.dav1d_options(arch)[0])+1))
+            self.assertEqual(info["knownTokenSha256"], hashlib.sha256(O.dav1d_options(arch)[0].encode()).hexdigest())
             self.assertEqual(info["operand"], "CPU_X86_64" if arch == "x86_64" else "CPU_GENERIC")
 
     def test_untrusted_combination_does_not_match(self):
         cwd, args = self.fixture("arm64")
-        for vector in (args[:7] + args[8:], args[:8] + args[9:], args[:8] + args[8:10][::-1] + args[10:],
-                       args + [args[7]], args + ["-plugin-opt=O3"], args + ["-shared"],
-                       args[:6] + ["tools/other"] + args[7:], args + ["--thinlto-cache-dir=/private"],
+        i = args.index("-plugin-opt=mcpu=generic")
+        out = args.index("tools/dav1d")
+        for vector in (args[:i] + args[i+1:], args[:i+1] + args[i+2:],
+                       args[:i+1] + args[i+1:i+3][::-1] + args[i+3:],
+                       args + [args[i]], args + ["-plugin-opt=O3"], args + ["-shared"],
+                       args[:out] + ["tools/other"] + args[out+1:], args + ["--thinlto-cache-dir=/private"],
                        args + ["-plugin=/private/lib.so"], args + ["--opt-remarks-filename=/private"],
                        args + ["-plugin-opt=save-temps"], args + ["-plugin-opt=-load=/private"]):
             self.assertEqual(self.refusal(cwd, vector)["combination"], "OTHER")
@@ -246,7 +279,82 @@ class Dav1dDiagnosticTests(unittest.TestCase):
         self.assertEqual(self.refusal(cwd, ["@args.rsp"])["combination"], "OTHER")
         self.assertEqual(self.refusal(self.root, args)["combination"], "OTHER")
         selected = next(iter(C.exact_roles(self.work)))
-        self.assertEqual(self.refusal(cwd, args[:6] + [str(selected)] + args[7:])["role"], "SELECTED")
+        self.assertEqual(self.refusal(cwd, args[:out] + [str(selected)] + args[out+1:])["role"], "SELECTED")
+
+    def test_exact_private_argv_no_selected_credit(self):
+        ev = self.work/"ledger"
+        ev.mkdir(mode=0o700)
+        O.initial_state(ev, "a"*64, 100)
+        d = dict(work=str(self.work), toolSha256=O.GPL_LINKER_SHA)
+        def runner(command, where, trace, slot, cap, seconds):
+            self.assertIsNone(trace)
+            self.assertEqual(command[1:], args)
+            for name in ("stdout.bin", "stderr.bin"):
+                (slot/name).write_bytes(b"")
+            return 0
+        for n, arch in enumerate(O.DAV1D_TARGETS, 1):
+            cwd,args = self.fixture(arch)
+            self.assertEqual(O.run_one(d,"a"*64,self.work,ev,"ld.lld",args,cwd,runner,lambda:100),0)
+            call = json.loads((ev/"calls"/f"{n:04d}"/"call.json").read_bytes())
+            self.assertEqual(call["dav1d"],dict(arch=arch, argv=args, binding=O.classify(args,cwd,self.work)[2]))
+            self.assertEqual(O.load_state(ev,"a"*64)["completedRoles"],[])
+            self.assertFalse(list((ev/"captures").iterdir()))
+            for j,a in enumerate(args):
+                if a.startswith(("-L/", "/")):
+                    self.refusal(cwd, args[:j] + ["/wrong/"+a.split("/")[-1]] + args[j+1:])
+
+    def test_private_cli_census_rechecks_original_operands(self):
+        owner = OwnerTests()
+        owner.setUp()
+        self.addCleanup(owner.doCleanups)
+        for path in C.exact_roles(owner.work):
+            owner.out = path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            owner.call(["-o", path.name])
+        self.work = owner.work
+        self.root = self.work / "mpv-android/buildscripts/deps/dav1d"
+        (owner.root/"ndk").mkdir()
+        (self.work/"ndk").symlink_to(owner.root/"ndk")
+        cwd,args = self.fixture("arm64")
+        owner.d["work"] = str(self.work)
+        with patch.object(O, "GPL_LINKER_SHA", owner.d["toolSha256"]):
+            O.run_one(owner.d,owner.config,self.work,owner.ev,owner.tool,args,cwd,owner.fake,lambda:owner.now)
+            summary = O.summarize(owner.ev,owner.config,owner.d,owner.now)
+            self.assertEqual((summary["nonselectedCalls"],summary["selectedCaptureSlots"]),(1,27))
+            self.assertNotIn(str(self.work),str(summary))
+            (cwd/"src/libdav1d.a").unlink()
+            with self.assertRaises(O.OptionRefused):
+                O.summarize(owner.ev,owner.config,owner.d,owner.now)
+
+    def test_wrong_abi_order_object_and_unknown_options(self):
+        for arch in O.DAV1D_TARGETS:
+            cwd, args = self.fixture(arch)
+            start = args.index(O.dav1d_options(arch)[0])
+            for i in range(start, start + len(O.dav1d_options(arch))):
+                for replacement in ([], [args[i], args[i]], [args[i].upper()], ["-" + args[i]],
+                                    ["-plugin-opt", args[i].split("=", 1)[1]], [args[i] + "/path"]):
+                    self.refusal(cwd, args[:i] + replacement + args[i+1:])
+            for other in O.DAV1D_TARGETS:
+                if other != arch:
+                    self.refusal(cwd, self.fixture(other)[1])
+            for extra in ("--plugin-opt=O1", "-plugin-opt=O1", "-plugin-opt=O3", "-plugin-opt=mcpu=other",
+                          "--lto-O3", "--load-pass-plugin=/private", "--emulation=elf_x86_64", "--dynamic-linker=x",
+                          "-mllvm", "--no-pie", "--dependency-file=x", "--unknown", "--script=x"):
+                self.refusal(cwd, args + [extra])
+            pos = args.index("tools/dav1d.p/dav1d.c.o")
+            self.refusal(cwd, args[:pos] + ["-O1"] + args[pos:])
+            for path in ("src/libdav1d.a", "tools/libdav1d_input.a", "tools/libdav1d_output.a"):
+                i = args.index(path)
+                for replacement in ([], [path, path], ["../"+path], ["libdav1d.a"], ["extra.so"]):
+                    self.refusal(cwd, args[:i] + replacement + args[i+1:])
+            for extra in ("other.o", "other.a", "other.so", "tools/dav1d", "-O1"):
+                self.refusal(cwd, args + [extra])
+            obj = cwd / args[pos]
+            obj.unlink()
+            self.refusal(cwd, args)
+            obj.symlink_to("dav1d_cli_parse.c.o")
+            self.refusal(cwd, args)
+            obj.unlink()
 
     def test_private_operand_and_modified_projection_rejected(self):
         import android_link_trusted_capture as A
@@ -264,3 +372,5 @@ class Dav1dDiagnosticTests(unittest.TestCase):
             receipt.write_text(json.dumps(dict(reason="OWNER_UNKNOWN_OPTION", option={**detail, **patch})))
             with self.assertRaises(ValueError):
                 A.refusal_marker(self.work)
+
+if __name__=="__main__":unittest.main()
