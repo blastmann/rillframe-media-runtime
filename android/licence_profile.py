@@ -10,6 +10,7 @@ import sys
 PIN = "fdf74f6830c47dbaa8a22ac79726e8303f1db5af"
 CALLER = "blastmann/rillframe-media-runtime/.github/workflows/android.yml@refs/heads/main"
 ARCHES = ("arm64", "armv7l", "x86_64")
+JNI_PATCH_PATHS = ("app/src/main/jni/event.cpp","app/src/main/jni/globals.h","app/src/main/jni/main.cpp")
 SCRIPTS = {
     "ffmpeg.sh": (
         "3d6693d3ef359437ca54cabaadb973901a95198d4d917a4438d8bf285af3f6fe",
@@ -28,6 +29,9 @@ COMPONENT_FLAGS.update({"CONFIG_"+codec+"_DECODER":1 for codec in ("H264","HEVC"
 MPV_FLAGS = {"HAVE_"+k:1 for k in ("ANDROID","GL","EGL_ANDROID","LIBASS","LIBPLACEBO","FFMPEG")}
 MPV_FLAGS["HAVE_GPL"] = 0
 MPV_FLAGS["HAVE_VULKAN"] = 0
+# Legacy archived receipt flags remain unchanged. Current LGPL explicitly
+# verifies the only GPL-gated mpv platform feature observed in GPL 0.2.0.
+CURRENT_MPV_FLAGS = {**MPV_FLAGS,"HAVE_DVBIN":0}
 
 
 def need(ok, message):
@@ -74,8 +78,15 @@ def git(root, *args):
 def verify_provenance(root):
     need(git(root,"rev-parse","HEAD") == (PIN+"\n").encode(), "wrong profile upstream")
     actual=git(root,"diff","--name-only","--no-renames","HEAD","--")
-    expected=sorted(["app/src/main/jni/event.cpp"]+["buildscripts/scripts/"+name for name in SCRIPTS])
+    expected=sorted([*JNI_PATCH_PATHS]+["buildscripts/scripts/"+name for name in SCRIPTS])
     need(actual.decode("ascii").splitlines()==expected, "unexpected profile tracked changes")
+
+
+def verify_jni_patch(root, build):
+    declared=build/"end-file-reason.patch"
+    expected=Path(__file__).with_name("end-file-reason.patch")
+    need(fixed_read(declared,64*1024)==fixed_read(expected,64*1024),"current retained JNI patch differs")
+    git(root,"apply","--reverse","--check",str(declared.resolve(strict=True)))
 
 
 def scoped_diff(root):
@@ -87,13 +98,15 @@ def scoped_diff(root):
 
 def verify_diff(root, build):
     verify_provenance(root)
+    verify_jni_patch(root,build)
     retained = fixed_read(build/"android-lgpl-applied.patch",16*1024)
     need(scoped_diff(root)==retained, "applied profile diff changed")
 
 
 def apply(root, build):
     need(git(root,"rev-parse","HEAD") == (PIN+"\n").encode(), "wrong profile upstream")
-    need(git(root,"diff","--name-only","--no-renames","HEAD","--")==b"app/src/main/jni/event.cpp\n", "unexpected pre-profile changes")
+    need(git(root,"diff","--name-only","--no-renames","HEAD","--")==("\n".join(JNI_PATCH_PATHS)+"\n").encode("ascii"), "unexpected pre-profile changes")
+    verify_jni_patch(root,build)
     for name in SCRIPTS:
         rel = "buildscripts/scripts/"+name
         path = root/rel
@@ -135,7 +148,7 @@ def config_receipt(build, arch):
     result={}
     for filename, expected in ((f"ffmpeg-{arch}.h", FFMPEG_FLAGS),
                               (f"ffmpeg-components-{arch}.h", COMPONENT_FLAGS),
-                              (f"mpv-{arch}.h", MPV_FLAGS)):
+                              (f"mpv-{arch}.h", CURRENT_MPV_FLAGS)):
         raw=fixed_read(build/filename)
         result[filename]={"sha256":sha(raw),"bytes":len(raw),"flags":flags(raw,expected)}
     return result

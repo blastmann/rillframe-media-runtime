@@ -62,9 +62,10 @@ def verify_applied_patch(raw, scripts):
     need(not remaining,"experimental patch extraneous content")
 
 
-def inspect_profile(z,m,strict_json):
+def inspect_profile(z,m,strict_json,*,current_android=False):
     receipt=m["android_license_profile"]
-    need(sha(small(z,"build/sources.lock"))==LOCK_SHA and sha(small(z,"build/licence_profile.py"))==HELPER_SHA,
+    helper_sha=sha(PROFILE_PATH.read_bytes()) if current_android else HELPER_SHA
+    need(sha(small(z,"build/sources.lock"))==LOCK_SHA and sha(small(z,"build/licence_profile.py"))==helper_sha,
          "experimental pinned source lock/helper mismatch")
     scripts={}
     script_receipts={}
@@ -81,7 +82,7 @@ def inspect_profile(z,m,strict_json):
         files={}
         for name,flags in ((f"ffmpeg-{arch}.h", profile.FFMPEG_FLAGS),
                            (f"ffmpeg-components-{arch}.h",profile.COMPONENT_FLAGS),
-                           (f"mpv-{arch}.h",profile.MPV_FLAGS)):
+                           (f"mpv-{arch}.h",profile.CURRENT_MPV_FLAGS if current_android else profile.MPV_FLAGS)):
             raw=small(z,"build/"+name)
             files[name]={"sha256":sha(raw),"bytes":len(raw),"flags":profile.flags(raw,flags)}
         architectures[arch]=files
