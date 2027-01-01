@@ -11,6 +11,16 @@ PIN = "fdf74f6830c47dbaa8a22ac79726e8303f1db5af"
 CALLER = "blastmann/rillframe-media-runtime/.github/workflows/android.yml@refs/heads/main"
 ARCHES = ("arm64", "armv7l", "x86_64")
 JNI_PATCH_PATHS = ("app/src/main/jni/event.cpp","app/src/main/jni/globals.h","app/src/main/jni/main.cpp")
+# Verified by applying the exact declared patch to official Git blob bytes
+# at PIN in an isolated fixture and matching actual standalone artifact
+# 18394744720's three patched source members byte-for-byte.
+JNI_PATCH_SOURCE = Path(__file__).with_name("end-file-reason.patch")
+JNI_PATCH_SHA = "b0c4c192546ac77c68aa44afe00b6b0a156c8cff718fecbbd773115b65fb7692"
+JNI_POSTIMAGES = {
+    JNI_PATCH_PATHS[0]:(19170,"b3766783ae4c122da0b629f0fbfe38c39dd133587434d2060aa9dbcc2015a538"),
+    JNI_PATCH_PATHS[1]:(280,"8ceabfc310965de1130fe40e2962e67b057a1c9cea5c06cd328e5230bf1e4709"),
+    JNI_PATCH_PATHS[2]:(3116,"d5620b1387af32aec517a6760e28ebb5bde3421b96fe1b3100782d845884e370"),
+}
 SCRIPTS = {
     "ffmpeg.sh": (
         "3d6693d3ef359437ca54cabaadb973901a95198d4d917a4438d8bf285af3f6fe",
@@ -84,9 +94,14 @@ def verify_provenance(root):
 
 def verify_jni_patch(root, build):
     declared=build/"end-file-reason.patch"
-    expected=Path(__file__).with_name("end-file-reason.patch")
-    need(fixed_read(declared,64*1024)==fixed_read(expected,64*1024),"current retained JNI patch differs")
+    raw=fixed_read(declared,64*1024)
+    need(sha(raw)==JNI_PATCH_SHA and raw==fixed_read(JNI_PATCH_SOURCE,64*1024),"current retained JNI patch differs")
     git(root,"apply","--reverse","--check",str(declared.resolve(strict=True)))
+    for path,(size,digest) in JNI_POSTIMAGES.items():
+        post=fixed_read(root/path,64*1024)
+        need(len(post)==size and sha(post)==digest,"current JNI postimage differs")
+    actual=git(root,"diff","--binary","--no-ext-diff","--no-textconv","HEAD","--",*JNI_PATCH_PATHS)
+    need(actual==fixed_read(build/"mpv-android-applied.patch",64*1024),"current retained JNI applied diff differs")
 
 
 def scoped_diff(root):
