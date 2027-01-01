@@ -1,8 +1,4 @@
-"""Dormant trusted GPL owner subject contract; no rootless fallback.
-
-The actual capture adapter and fresh same-job trusted qualification remain
-separate activation work. No native invocation is available in this module.
-"""
+"""GPL subject contract for the reviewed public-source route. No rootless fallback."""
 import hashlib,json,re
 import android_link_trusted_process as T
 # Existing reviewed pure owner constants only; no rootless invoke or mount.
@@ -40,7 +36,7 @@ def unique_json(raw):
     return json.loads(raw,object_pairs_hook=pairs)
 
 def bind_subject(binding_raw,capability_raw,subject,env):
-    """Future actual owner must bind fresh same-job source receipt and trusted
+    """The owner must bind fresh same-job source receipt and trusted
     capability; historical GPL input reference does not certify new artifact.
     No actual build/overlay path or raw custody asserted by this pure binder."""
     request(env,subject)

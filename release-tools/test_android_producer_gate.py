@@ -102,6 +102,14 @@ class AndroidProducerGateTests(unittest.TestCase):
                               {"GITHUB_REF":"refs/heads/other"},{"GITHUB_WORKFLOW_REF":unified}):
                 run({**trusted,**overrides},None)
             run({"TRUSTED_EVIDENCE":"true","VERSION":"0.2.1"},None)
+            observed = dict(TRUSTED_EVIDENCE="true", VERSION="0.2.1", GITHUB_RUN_ID="123",
+                            RF_GPL_REVIEW="a"*40 + ":0.2.1")
+            run(observed, "rillframe-media-android-observation-123")
+            for bad in ({"PROFILE":"lgpl"}, {"TRUSTED_PREFLIGHT":"true"}, {"LINK_PREFLIGHT":"true"},
+                        {"LINK_EVIDENCE":"true"}, {"GITHUB_RUN_ID": "0"}, {"GITHUB_RUN_ATTEMPT":"2"},
+                        {"RF_GPL_REVIEW":""}, {"VERSION":"0.2.0"}, {"RELEASE_VERSION":"0.2.1"},
+                        {"PUBLISH":"true"}, {"GITHUB_REF":"refs/heads/other"}):
+                run({**observed, **bad}, None)
 
     def test_unified_actual_shell_profile_android_only(self):
         source = (ROOT / "docs/experiments/workflows/build-runtime-candidate.yml").read_text()

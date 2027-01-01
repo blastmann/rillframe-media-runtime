@@ -1,4 +1,4 @@
-"""Private, non-publishing trusted GPL observation. No workflow admission.
+"""Private, non-publishing trusted GPL observation. Reviewed main run only.
 
 Only public pinned inputs on a disposable runner. Process samples and rlimits
 are not containment. Keep all streams, tools, link inputs and output local.
@@ -17,6 +17,8 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from android_link_trusted_scope import supervised
+import android_link_trusted_admission as D
+import android_link_trusted_result as Result
 import android_link_trusted_replay as R
 import android_link_trusted_custody as K
 import android_link_trusted_owner as U
@@ -30,18 +32,15 @@ T, O, C = U.T, U.O, U.O.C
 need = U.need
 BIN = Path("toolchains/llvm/prebuilt/linux-x86_64/bin")
 TRIPLES = dict(zip(E.ABIS, ("aarch64-linux-android", "arm-linux-androideabi", "x86_64-linux-android")))
-# Review must independently admit the exact run, revision and new version.
-# No dispatch input, ambient environment or previous successful run grants it.
-REVIEWED = frozenset()
 
 
-def admit(env):
-    subject = dict(runId=int(env["GITHUB_RUN_ID"]), recipeRevision=env["GITHUB_SHA"],
-                   candidateVersion=env["RILLFRAME_CANDIDATE_VERSION"])
-    U.request(env, subject)
-    need((subject["runId"], subject["recipeRevision"], subject["candidateVersion"]) in REVIEWED,
-         "UNREVIEWED_RUN")
-    return subject
+def check_launcher(private, subject):
+    need(T.read_json(private / "admission.json") == D.receipt(subject) and
+         T.sha(T.canonical_json(D.receipt(subject))) == subject["admissionSha256"] and
+         T.read_json(private / "subject.json") == subject, "ADMISSION_CHANGED")
+    for name, key in (("capability.json", "capabilitySha256"),
+                      ("fresh-source-binding.json", "freshSourceBindingSha256")):
+        need(C.digest(private / name, E.MIB)["sha256"] == subject[key], "RECEIPT_CHANGED")
 
 
 def source_groups(receipt, notices):
@@ -52,8 +51,10 @@ def source_groups(receipt, notices):
             for group in receipt["groups"]}
 
 
-def qualify(root, private, ndk, env):
-    subject = admit(env)
+def qualify(root, private, ndk, env, stage):
+    subject = D.approve(env)
+    T.write_json(private / "admission.json", D.receipt(subject))
+    stage("PREFLIGHT")
     need(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root,
                                  text=True).strip() == subject["recipeRevision"], "CHECKOUT")
     T.nonroot_runner()
@@ -62,6 +63,7 @@ def qualify(root, private, ndk, env):
     capability = P.run_parent(probe)
     need(capability["qualified"] and capability["phase"] == "VERIFIED", "CAPABILITY")
     T.write_json(private / "capability.json", capability)
+    stage("FRESH_SOURCE")
     F._bind_sources(root, private, subject, retain_inventory=True)
     _, binding = O.bounded_json(private / "fresh-source-binding.json")
     _, raw = O.bounded_json(private / "capability.json")
@@ -87,6 +89,7 @@ def qualify(root, private, ndk, env):
     bound["recipeTree"] = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=root,
                                                    text=True).strip()
     bound["sourceGroups"] = source_groups(receipt, notices)
+    bound["admissionSha256"] = C.digest(private / "admission.json")["sha256"]
     T.write_json(private / "subject.json", bound)
     return bound
 
@@ -211,19 +214,17 @@ def selected_inputs(start, trace, replay, inputs):
     return selected
 
 
-def run_after_sources(root, env):
-    """Future owner seam after source_evidence finalize, before ordinary NDK.
-
-    No dispatch admission, fallback, upload or caller-provided command.
-    """
-    admit(env)
+def run_after_sources(root, env, private, stage):
+    """No ordinary fallback. The caller retains custody through verification."""
     root = C.canonical(root)
     ndk = C.canonical(Path(env["ANDROID_HOME"]) / "ndk/30.0.16248370")
     base = C.canonical(env["RUNNER_TEMP"])
-    private = Path(tempfile.mkdtemp(prefix="rf-trusted-native-", dir=base))
+    T.private_root(private)
+    need(private.parent == base and not any(private.iterdir()), "REQUEST_REFUSED")
     work = C.canonical(root / "work")
     work.chmod(0o700)
-    subject = qualify(root, private, ndk, env)
+    subject = qualify(root, private, ndk, env, stage)
+    stage("TOOLCHAIN")
     copy, _, pin = overlay(ndk, private, work, subject)
     build = work / "mpv-android/buildscripts"
     sdk = build / "sdk"
@@ -236,7 +237,7 @@ def run_after_sources(root, env):
         shutil.copyfileobj(source, target)
     gas.chmod(0o700)
     child_env = T.trusted_env(private / "home", private / "tmp")
-    child_env["PATH"] = str(base / "meson/bin") + ":/usr/bin:/bin"
+    child_env["PATH"] = f"{base}/meson/bin:{base}/rf-host-tools/usr/bin:/usr/bin:/bin"
     tmp = work / ".link-tmp"
     tmp.mkdir(mode=0o700)
     child_env["TMPDIR"] = str(tmp)
@@ -246,11 +247,15 @@ def run_after_sources(root, env):
     commands.append(([str(copy / "ndk-build"), "-C", str(work / "mpv-android/app/src/main"),
                       "-j" + str(len(os.sched_getaffinity(0)))], prefixes))
     reports, slots = {}, {}
+    stage("ADMISSION")
+    need(D.receipt(D.approve(env)) == D.receipt(subject), "ADMISSION_CHANGED")
     for i, (argv, extra) in enumerate(commands):
+        stage(("ARM64", "ARMV7L", "X86_64", "JNI")[i])
         with (private / f"native-{i}.log").open("xb") as log:
             report = native_command(argv, build, {**child_env, **extra}, log, private)
         K.record_stage(private, reports, f"native-{i}", report)
         slots = K.checkpoint(private, pin, slots)
+    stage("PACKAGE")
     package = private / "package"
     package.mkdir(mode=0o700)
     with (private / "package.log").open("xb") as log:
@@ -258,7 +263,7 @@ def run_after_sources(root, env):
                                  str(work / "mpv-android/app/src/main/libs"), str(package)], root,
                                 dict(child_env, PATH=str(copy / BIN) + ":/usr/bin:/bin"), log, private)
     K.record_stage(private, reports, "package", report)
-    return finish(private, pin, C.digest(package / "android-runtime.zip"), reports, slots)
+    return finish(private, pin, C.digest(package / "android-runtime.zip"), reports, slots, stage)
 
 
 def sample_evidence(private):
@@ -292,6 +297,10 @@ def native_command(argv, cwd, env, log, private):
             O.remaining_seconds(O.bounded_json(private / "ledger/owner-state.json")[0], time.monotonic_ns())
             peak = max(peak, sample_evidence(private))
             time.sleep(.1)
+        refusal = private / "launcher-refusal.json"
+        if refusal.exists():
+            code = T.read_json(refusal)["reason"]
+            raise ValueError(code if code in Result.REASONS and code != "OK" else "NATIVE")
         need(child.returncode == 0 and scope.peak > 0, "NATIVE")
         peak = max(peak, sample_evidence(private))
     need(C.digest(journal)["sha256"] == scope.history.hexdigest(), "PROCESS_LOG_CHANGED")
@@ -300,7 +309,7 @@ def native_command(argv, cwd, env, log, private):
 
 
 
-def replay_one(slot, before, tool, pin, private):
+def replay_one(slot, before, tool, pin, private, *, verify=False):
     record, _ = O.bounded_json(slot / "terminal.json")
     need(record["toolSha256"] == pin and C.digest(before) == record["output"], "BEFORE_CHANGED")
     with tempfile.TemporaryDirectory(dir=T.private_root(private / "scratch")) as tmp, ExitStack() as stack:
@@ -347,6 +356,13 @@ def replay_one(slot, before, tool, pin, private):
         need({p.relative_to(replay).as_posix() for p in replay.rglob("*") if not p.is_dir()}
              == expected_files, "REPLAY_EXTRA")
         retained = private / "relays" / slot.name
+        if verify:
+            need(C.digest(retained / "relink.so") == C.digest(output) and
+                 C.digest(retained / "relink-response.txt") == inputs["response.txt"] and
+                 O.bounded_json(retained / "relocation.json")[0] == {
+                     "argv": command, "operands": operands, "originalCommand": start_info,
+                     "response": inputs["response.txt"]}, "REPLAY_MISMATCH")
+            return inputs, kinds, selected
         retained.mkdir(mode=0o700)
         for path, name, expected in ((output, "relink.so", record["output"]),
                                      (replay / "response.txt", "relink-response.txt", inputs["response.txt"])):
@@ -370,7 +386,7 @@ def launch(private, config_sha, argv, action="link"):
     need(T.sha(raw) == config_sha and cfg["mode"] == T.MODE and cfg["toolSha256"] == O.GPL_LINKER_SHA,
          "LAUNCHER_PIN")
     s = cfg["subject"]
-    need((s["runId"], s["recipeRevision"], s["candidateVersion"]) in REVIEWED, "UNREVIEWED_RUN")
+    check_launcher(private, s)
     work, ledger = T.private_root(cfg["work"]), private / "ledger"
     if action == "strip":
         return strip_call(private, cfg, argv)
@@ -559,7 +575,8 @@ def collect_sdk(private, cfg, libs):
     return {"metadata": notices, "prebuilts": sdk, "componentSourceVerified": False}
 
 
-def finish(private, pin, zip_pin, reports, slots):
+def finish(private, pin, zip_pin, reports, slots, stage=lambda _: None):
+    stage("CENSUS")
     need(tuple(reports) == K.STAGES, "STAGE_CENSUS")
     K.processes(private, reports)
     K.checkpoint(private, pin, slots, sealed=True)
@@ -572,7 +589,9 @@ def finish(private, pin, zip_pin, reports, slots):
     with O.owner_lock(ledger):
         census = O.summarize(ledger, pin, cfg, time.monotonic_ns())
         state_pin = C.digest(ledger / "owner-state.json")
+        stage("GENERATED")
         generated = collect_generated(work, private)
+        stage("SDK")
         sdk = collect_sdk(private, cfg, libs)
         links = {}
         tool = private / "ndk" / BIN.parent / "original/ld.lld"
@@ -583,7 +602,9 @@ def finish(private, pin, zip_pin, reports, slots):
             shipped = C.digest(installed)
             with E.held(libs, f"{abi}/lib{role}.so", shipped, C.MAX_FILE) as f:
                 E.binary_shape(f, name)
+            stage("REPLAY")
             row = replay_one(slot, before, tool, cfg["toolSha256"], private)
+            stage("STRIP")
             install = compare_install(private, cfg, name, row["rawReplay"], shipped)
             links[name] = dict(**row, install=install, shipped=shipped)
         need(set(links) == E.LINKS, "LINK_CENSUS")
@@ -598,6 +619,7 @@ def finish(private, pin, zip_pin, reports, slots):
             need(C.digest(path.resolve(strict=True)) == info, "FINAL_TOOL_CHANGED")
         expected = {name: row["shipped"] for name, row in links.items()}
         expected.update({name: row["binary"] for name, row in sdk["prebuilts"].items()})
+        stage("PAYLOAD")
         archive = check_zip(private / "package/android-runtime.zip", zip_pin, expected)
         installed_root = private / "installed"
         installed_root.mkdir(mode=0o700)
@@ -630,11 +652,18 @@ def finish(private, pin, zip_pin, reports, slots):
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1:] == ["after-sources"]:
-            print(run_after_sources(Path.cwd(), os.environ)["sha256"])
-            sys.exit(0)
+        need(len(sys.argv) >= 5 and sys.argv[1] in ("link", "strip"), "REQUEST_REFUSED")
+        sys.exit(launch(Path(sys.argv[2]), sys.argv[3], sys.argv[4:], sys.argv[1]))
+    except Exception as error:
+        # Native stdout and stderr stay private. Preserve the first finite
+        # refusal even when a configure script swallows the exit status.
+        code = Result.reason(error)
         if len(sys.argv) >= 5 and sys.argv[1] in ("link", "strip"):
-            sys.exit(launch(Path(sys.argv[2]), sys.argv[3], sys.argv[4:], sys.argv[1]))
-        raise ValueError("NO_ADMISSION")
-    except Exception:
+            try:
+                root = T.private_root(sys.argv[2])
+                if root.name.startswith("rf-trusted-native-") and C.digest(root / "config.json")["sha256"] == sys.argv[3]:
+                    T.write_json(root / "launcher-refusal.json", {"reason": code})
+            except (OSError, ValueError, T.Refused):
+                pass
+        Result.emit("STRIP" if sys.argv[1:2] == ["strip"] else "REQUEST", code)
         sys.exit(125)

@@ -2,7 +2,7 @@
 
 Not a rootless/mount/cgroup/security sandbox. No adversarial containment, no
 egress, no aggregate write quota or link/release authority is asserted here.
-The actual trusted linked-evidence route remains unadmitted.
+The trusted route requires separate exact run approval.
 """
 from __future__ import annotations
 import ctypes,hashlib,json,os,re,signal,stat,subprocess,sys,time
