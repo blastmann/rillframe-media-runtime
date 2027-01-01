@@ -109,17 +109,43 @@ class LicenceProfileTests(TestCase):
                 with self.assertRaises(ValueError):profile.verify_provenance(Path("."))
 
     def test_retained_current_jni_patch_checked_before_overlay(self):
-        from hashlib import sha256
         with tempfile.TemporaryDirectory() as temp:
-            p=Path(temp);raw=Path(profile.__file__).with_name("end-file-reason.patch").read_bytes()
-            retained=p/"end-file-reason.patch";retained.write_bytes(raw)
-            with mock.patch.object(profile,"git") as git:
-                profile.verify_jni_patch(p,p)
-                git.assert_called_once_with(p,"apply","--reverse","--check",str(retained.resolve()))
-            retained.write_bytes(raw+b"tamper")
+            p=Path(temp);raw=profile.JNI_PATCH_SOURCE.read_bytes()
+            retained=p/"end-file-reason.patch";retained.write_bytes(raw+b"tamper")
             with mock.patch.object(profile,"git") as git:
                 with self.assertRaises(ValueError):profile.verify_jni_patch(p,p)
                 git.assert_not_called()
+
+    def test_real_git_reverse_check_not_exact_postimage(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp).resolve();source=root/"source";source.mkdir();build=root/"build";build.mkdir()
+            def git(*args):
+                return subprocess.check_output(["git","-C",str(source),*args],stderr=subprocess.DEVNULL)
+            git("init","-q");git("config","core.autocrlf","false")
+            new={}
+            for name in profile.JNI_PATCH_PATHS:
+                p=source/name;p.parent.mkdir(parents=True,exist_ok=True)
+                old=b"".join(f"line {i}\n".encode() for i in range(40));p.write_bytes(old);git("add",name)
+                new[name]=old.replace(b"line 1\n",b"reviewed line 1\n")
+            git("-c","user.name=Source test fixture","-c","user.email=fixture@example.invalid","commit","-qm","Synthetic exact source fixture")
+            for name,data in new.items():(source/name).write_bytes(data)
+            diff=git("diff","--binary","--no-ext-diff","--no-textconv","HEAD","--",*profile.JNI_PATCH_PATHS)
+            expected=root/"declared.patch";expected.write_bytes(diff)
+            (build/"end-file-reason.patch").write_bytes(diff);(build/"mpv-android-applied.patch").write_bytes(diff)
+            pins={name:(len(data),profile.sha(data)) for name,data in new.items()}
+            with mock.patch.object(profile,"JNI_PATCH_SOURCE",expected),mock.patch.object(profile,"JNI_PATCH_SHA",profile.sha(diff)),mock.patch.object(profile,"JNI_POSTIMAGES",pins):
+                profile.verify_jni_patch(source,build)
+                changed=source/profile.JNI_PATCH_PATHS[1]
+                changed.write_bytes(new[profile.JNI_PATCH_PATHS[1]].replace(b"line 39\n",b"unreviewed edit\n"))
+                # This is the exact old loophole: reverse-check still passes.
+                git("apply","--reverse","--check",str((build/"end-file-reason.patch").resolve()))
+                with self.assertRaisesRegex(ValueError,"current JNI postimage differs"):
+                    profile.verify_jni_patch(source,build)
+                changed.write_bytes(new[profile.JNI_PATCH_PATHS[1]])
+                (build/"mpv-android-applied.patch").write_bytes(diff+b"tamper")
+                with self.assertRaisesRegex(ValueError,"current retained JNI applied diff differs"):
+                    profile.verify_jni_patch(source,build)
 
     def test_overlay_requires_exact_three_jni_paths_before_script_edits(self):
         with tempfile.TemporaryDirectory() as temp:
