@@ -120,7 +120,9 @@ DAV1D_TARGETS = {
     "armv7l": ("armelf_linux_eabi", "/system/bin/linker", "generic"),
     "x86_64": ("elf_x86_64", "/system/bin/linker64", "x86-64"),
 }
-OPTION_CLASSES = {"-plugin-opt=mcpu=generic": "CPU_GENERIC", "-plugin-opt=mcpu=x86-64": "CPU_X86_64",
+OPTION_CLASSES = {"-plugin": "PLUGIN_SINGLE", "--plugin": "PLUGIN_DOUBLE",
+                  "-plugin-opt": "PLUGIN_OPT_SINGLE", "--plugin-opt": "PLUGIN_OPT_DOUBLE",
+                  "-plugin-opt=mcpu=generic": "CPU_GENERIC", "-plugin-opt=mcpu=x86-64": "CPU_X86_64",
                   "-plugin-opt=-emulated-tls": "EMULATED_TLS", "-plugin-opt=-enable-tlsdesc": "TLSDESC"}
 
 
@@ -158,6 +160,11 @@ class OptionRefused(ValueError):
     def __init__(self, args, index, family, context, role):
         super().__init__("OWNER_UNKNOWN_OPTION")
         arg = args[index]
+        # A diagnostic shape only, never an authorization or compiler identity.
+        if (role == "OTHER" and index == 0 and arg == "-plugin" and len(args) >= 3
+                and re.fullmatch(r"/usr/lib(?:exec)?/gcc/x86_64-linux-gnu/[0-9]+/liblto_plugin\.so", args[1])
+                and "--version" in args and not any(a in ("-shared", "--shared") for a in args)):
+            role = "GCC_VERSION_SHAPE"
         self.detail = dict(family=family, ordinal=index + 1, role=role,
                            form="INLINE" if "=" in arg else "TOKEN",
                            operand=OPTION_CLASSES.get(arg, "OTHER"), combination=context or "OTHER")
@@ -168,11 +175,17 @@ def public_option(detail):
     require(type(detail) is dict and set(detail) == {"family", "ordinal", "role", "form", "operand", "combination"}
             and detail["family"] in (*SIDE_CHANNEL_FAMILIES, "SHORT_OR_FORWARD")
             and type(detail["ordinal"]) is int and 1 <= detail["ordinal"] <= C.MAX_EXPANDED_ARGS
-            and detail["role"] in ("DAV1D_CLI", "SELECTED", "OTHER")
+            and detail["role"] in ("DAV1D_CLI", "SELECTED", "OTHER", "GCC_VERSION_SHAPE")
             and detail["form"] in ("INLINE", "TOKEN")
             and detail["operand"] in (*OPTION_CLASSES.values(), "OTHER")
             and detail["combination"] in (*DAV1D_TARGETS, "OTHER"), "OWNER_UNKNOWN_OPTION")
     token = next((t for t, label in OPTION_CLASSES.items() if label == detail["operand"]), None)
+    if detail["role"] == "GCC_VERSION_SHAPE":
+        require(token == "-plugin" and detail["ordinal"] == 1 and detail["combination"] == "OTHER",
+                "OWNER_UNKNOWN_OPTION")
+    if token:
+        require(detail["family"] == "plugin" and detail["form"] == ("INLINE" if "=" in token else "TOKEN"),
+                "OWNER_UNKNOWN_OPTION")
     return dict(detail, knownTokenSha256=sha(token.encode()) if token else None)
 
 

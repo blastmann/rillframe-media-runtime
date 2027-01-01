@@ -225,6 +225,33 @@ def selected_inputs(start, trace, replay, inputs):
     return selected
 
 
+# buildall prepends the NDK bin directory, whose ld aliases ld.lld.
+# Meson also probes the build machine. Keep native collect2 off that alias
+# without changing PATH, CC/CXX, the Android cross file or the owner policy.
+BUILD_COMPILERS = {"CC_FOR_BUILD": "/usr/bin/gcc -B/usr/bin/ -fuse-ld=bfd",
+                   "CXX_FOR_BUILD": "/usr/bin/g++ -B/usr/bin/ -fuse-ld=bfd"}
+
+
+def build_machine_tools():
+    tools = {}
+    try:
+        for name, pattern in (("gcc", r"x86_64-linux-gnu-gcc-[0-9]+"),
+                              ("g++", r"x86_64-linux-gnu-g\+\+-[0-9]+"),
+                              ("ld.bfd", r"x86_64-linux-gnu-ld\.bfd")):
+            binary = (Path("/usr/bin") / name).resolve(strict=True)
+            need(binary.parent == Path("/usr/bin") and re.fullmatch(pattern, binary.name)
+                 and os.access(binary, os.X_OK) and not binary.stat().st_mode & 0o022, "TOOLCHAIN_MISMATCH")
+            tools[name] = dict(file=binary.name, **C.digest(binary))
+    except (OSError, ValueError, RuntimeError):
+        raise ValueError("TOOLCHAIN_MISMATCH") from None
+    return dict(commands=dict(BUILD_COMPILERS), binaries=tools)
+
+
+def build_machine_env(config):
+    need(config["buildMachine"] == build_machine_tools(), "TOOLCHAIN_MISMATCH")
+    return dict(BUILD_COMPILERS)
+
+
 def run_after_sources(root, env, private, stage, failure=None):
     """No ordinary fallback. The caller retains custody through verification."""
     root = C.canonical(root)
@@ -236,7 +263,7 @@ def run_after_sources(root, env, private, stage, failure=None):
     work.chmod(0o700)
     subject = qualify(root, private, ndk, env, stage)
     stage("TOOLCHAIN")
-    copy, _, pin = overlay(ndk, private, work, subject)
+    copy, cfg, pin = overlay(ndk, private, work, subject)
     build = work / "mpv-android/buildscripts"
     sdk = build / "sdk"
     need(sdk.resolve() == sdk, "SDK_ALIAS")
@@ -262,6 +289,8 @@ def run_after_sources(root, env, private, stage, failure=None):
     need(D.receipt(D.approve(env)) == D.receipt(subject), "ADMISSION_CHANGED")
     for i, (argv, extra) in enumerate(commands):
         stage(("ARM64", "ARMV7L", "X86_64", "JNI")[i])
+        if argv[0] == "./buildall.sh":
+            extra = build_machine_env(cfg)
         with (private / f"native-{i}.log").open("xb") as log:
             report = native_command(argv, build, {**child_env, **extra}, log, private, failure)
         K.record_stage(private, reports, f"native-{i}", report)
@@ -589,7 +618,7 @@ def overlay(ndk, private, work, subject):
         tools[name] = C.digest(path)
         need(tools[name] == C.digest((ndk / BIN / name).resolve(strict=True)), "NDK_COPY")
     need(tools["ld.lld"]["sha256"] == subject["toolSha256"] == O.GPL_LINKER_SHA, "LINKER_PIN")
-    cfg = dict(mode=T.MODE, work=str(work), subject=subject, tools=tools,
+    cfg = dict(mode=T.MODE, work=str(work), subject=subject, tools=tools, buildMachine=build_machine_tools(),
                toolSha256=O.GPL_LINKER_SHA, seedMetadataSha256=subject["freshSourceBindingSha256"])
     C.write_json(private / "config.json", cfg)
     pin = C.digest(private / "config.json")["sha256"]
@@ -777,6 +806,7 @@ def finish(private, pin, zip_pin, reports, slots, stage=lambda _: None):
         T.bounded_tree(ledger)
         T.bounded_tree(private / "strips")
         T.bounded_tree(private / "generated")
+        need(cfg["buildMachine"] == build_machine_tools(), "FINAL_TOOL_CHANGED")
         for name, info in cfg["tools"].items():
             path = private / "ndk" / BIN / name
             if name in ("ld.lld", "llvm-strip"):

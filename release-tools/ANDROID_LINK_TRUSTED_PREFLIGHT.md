@@ -267,6 +267,18 @@ entries only. A marker or phrase is a troubleshooting hint, never proof
 of a successful link or a unique cause. Malformed evidence contributes
 UNAVAILABLE without replacing the primary failure.
 
+The NDK places an ld alias to ld.lld first on PATH. During cross
+configuration Meson probes both the Android compiler and a compiler for
+the build machine. For trusted buildall only, CC_FOR_BUILD and
+CXX_FOR_BUILD select /usr/bin/gcc and /usr/bin/g++ with -B/usr/bin/
+and -fuse-ld=bfd. Capture records the resolved host binaries and BFD
+hashes in the private config, checks them before each architecture and
+at finish, and the verifier checks them again. These are same-job pins.
+Android CC/CXX, PATH, cross files and the JNI command remain unchanged.
+A standalone -plugin reaching the Android launcher still fails closed.
+GCC_VERSION_SHAPE describes a matching argument pattern only. Neither
+the path nor its hash is exported.
+
 For OWNER_UNKNOWN_OPTION, the launcher retains the first blocked family,
 1-based expanded token ordinal, role, inline or token form, fixed operand
 class and recognized combination. Only a known public constant receives

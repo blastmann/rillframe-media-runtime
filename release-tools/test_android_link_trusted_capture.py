@@ -3,6 +3,7 @@ from pathlib import Path
 import contextlib
 import io
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,49 @@ import android_link_trusted_normalize as N
 C, O, T = A.C, A.O, A.T
 FOO = b".text\n.globl foo\nfoo:\n.byte 0\n"
 BAR = b".globl avsubtitle_free\navsubtitle_free:\n.text\n.globl bar\nbar:\n.byte 1\n"
+
+
+@unittest.skipUnless(sys.platform == "linux" and os.uname().machine == "x86_64",
+                     "hosted Linux x86_64 toolchain")
+class BuildMachineTests(unittest.TestCase):
+    def test_host_gcc_avoids_ndk_alias_and_shadow_bfd(self):
+        cfg = dict(buildMachine=A.build_machine_tools())
+        env = A.build_machine_env(cfg)
+        self.assertEqual(set(env), {"CC_FOR_BUILD", "CXX_FOR_BUILD"})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            launcher = root / "ld.lld"
+            launcher.write_text('#!/bin/sh\nprintf "%s" "$1" > "$HOME/intercept"\nexit 125\n')
+            launcher.chmod(0o700)
+            for name in ("ld", "ld.bfd"):
+                (root/name).symlink_to("ld.lld")
+            child = dict(PATH=f"{root}:/usr/bin:/bin", HOME=tmp, LC_ALL="C")
+            def check(argv):
+                return subprocess.run([*argv,"-Wl,--version"], cwd=tmp, env=child,
+                                      capture_output=True, timeout=15)
+            before = check(["/usr/bin/gcc"])
+            self.assertNotEqual(before.returncode,0)
+            marker = root / "intercept"
+            self.assertEqual(marker.read_text(), "-plugin")
+            marker.unlink()
+            for key in ("CC_FOR_BUILD","CXX_FOR_BUILD"):
+                argv = shlex.split(env[key])
+                resolved = subprocess.check_output([*argv,"-print-prog-name=ld.bfd"],env=child)
+                self.assertEqual(resolved.strip(), b"/usr/bin/ld.bfd")
+                after = check(argv)
+                self.assertEqual(after.returncode,0)
+                self.assertIn(b"GNU ld",after.stdout)
+                self.assertFalse(marker.exists())
+
+    def test_tool_or_command_drift_is_fatal(self):
+        for name in ("gcc","g++","ld.bfd","command"):
+            pins = A.build_machine_tools()
+            if name == "command":
+                pins["commands"]["CC_FOR_BUILD"] = "cc"
+            else:
+                pins["binaries"][name]["sha256"] = "a"*64
+            with self.assertRaisesRegex(ValueError,"TOOLCHAIN_MISMATCH"):
+                A.build_machine_env(dict(buildMachine=pins))
 
 
 class CaptureTests(unittest.TestCase):
