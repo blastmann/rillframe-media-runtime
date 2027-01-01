@@ -444,8 +444,40 @@ class SupervisionTests(unittest.TestCase):
             A.native_command([sys.executable, "-IB", "-c", code], self.root, self.env, log, self.root, failure)
         self.assertEqual(failure, dict(phase="Building", target="dav1d", markerOrdinal=6, phrase="MESON_LINKER",
                                       recordedRoles=0, calls=0, ledgerFailed=False, refusal="NONE",
-                                      returnClass="NONZERO", peakProcesses=1, cleanupVerified=True))
+                                      returnClass="NONZERO", primaryBeforeCleanup="NONZERO", observationPhase="CHILD_TERMINAL", peakProcesses=1, cleanupVerified=True))
         self.assertNotIn("secret", str(failure))
+
+    def test_deadline_snapshot_not_live_state_generation(self):
+        path=self.root/"ledger/owner-state.json"
+        before=O.bounded_json(path)[0]
+        reads=[]
+        original=O.bounded_json
+        def observed(p,*args,**kwargs):
+            if p==path: reads.append(1)
+            return original(p,*args,**kwargs)
+        code=("import json,os,time;from pathlib import Path;"
+              f"p=Path({str(path)!r});d=json.loads(p.read_bytes());"
+              "time.sleep(.2);d['startNs']+=1;"
+              "q=p.with_name('owner-state.next');q.write_text(json.dumps(d));os.replace(q,p);time.sleep(.2)")
+        with patch.object(O,"bounded_json",observed),self.assertRaisesRegex(ValueError,"OWNER_STATE_REFUSED"):
+            self.native(code)
+        self.assertEqual(len(reads),2)
+        self.assertEqual(O.bounded_json(path)[0]["startNs"],before["startNs"]+1)
+
+    def test_sampling_failure_distinguishes_cleanup_signal(self):
+        failure = {}
+        real=A.sample_evidence
+        def sample(private, *, live=False):
+            if live: raise FileNotFoundError("private sample failure")
+            return real(private, live=live)
+        with patch.object(A,"sample_evidence",sample), (self.root/"test.log").open("xb") as log:
+            with self.assertRaises(FileNotFoundError):
+                A.native_command(["/bin/sleep","5"],self.root,self.env,log,self.root,failure)
+        self.assertEqual(failure["observationPhase"],"LIVE_EVIDENCE_SAMPLE")
+        self.assertEqual(failure["primaryBeforeCleanup"],"PENDING_OR_NOT_STARTED")
+        self.assertEqual(failure["returnClass"],"SIGNAL")
+        self.assertTrue(failure["cleanupVerified"])
+        self.assertNotIn("private sample failure",str(failure))
 
     def test_native_success_no_projection_and_forced_refusal(self):
         failure = {}

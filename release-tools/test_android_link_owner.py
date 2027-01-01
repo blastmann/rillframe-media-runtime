@@ -24,6 +24,18 @@ class OwnerTests(unittest.TestCase):
     def call(self,argv,runner=None):
         return O.run_one(self.d,self.config,self.work,self.ev,self.tool,argv,self.out.parent,
                          runner or self.fake,lambda:self.now)
+    def test_atomic_state_publish_cap_before_creation(self):
+        old=O.state_path(self.ev).read_bytes()
+        next_path=self.ev/"owner-state.next"
+        with self.assertRaisesRegex(ValueError,"OWNER_JSON_SIZE"):
+            O.save_state(self.ev,{"x":"x"*O.MAX_STATE_BYTES})
+        self.assertEqual(O.state_path(self.ev).read_bytes(),old)
+        self.assertFalse(next_path.exists())
+        data=O.load_state(self.ev,self.config)
+        O.save_state(self.ev,data)
+        self.assertEqual(O.state_path(self.ev).read_bytes(),old)
+        self.assertFalse(next_path.exists())
+
     def test_selected_exactly_once(self):
         self.call(["-shared","-o",self.out.name,"x.o"])
         state=O.load_state(self.ev,self.config)

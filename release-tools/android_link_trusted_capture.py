@@ -310,13 +310,13 @@ def run_after_sources(root, env, private, stage, failure=None):
     return finish(private, pin, C.digest(package / "android-runtime.zip"), reports, slots, stage)
 
 
-def sample_evidence(private):
+def sample_evidence(private,*,live=False):
     total = entries = 0
     for name in ("ledger", "strips", "generated", "strip-pins", "package", "scratch", "relays", "installed"):
         path = private / name
         if name in ("scratch", "relays", "package", "installed") and not path.exists():
             continue
-        stats = T.bounded_tree(path)
+        stats = T.bounded_tree(path, ledger_state_cap=O.MAX_STATE_BYTES if live and name=="ledger" else None)
         total += stats["bytes"]
         entries += stats["entries"]
     for path in private.iterdir():
@@ -410,15 +410,27 @@ def refusal_marker(private):
 @contextmanager
 def native_scope(private, log, failure):
     scope = None
+    primary = None
     try:
         with supervised() as scope:
-            yield scope
+            try:
+                yield scope
+                primary = scope.child.poll() if scope.child is not None else None
+                scope.observation_phase = "SCOPE_FINALIZE"
+            except Exception:
+                primary = scope.child.poll() if scope.child is not None else None
+                raise
     except Exception:
         if failure is not None and scope is not None:
             rc = scope.child.returncode if scope.child is not None else None
             category = ("UNKNOWN" if rc is None else "SIGNAL" if rc < 0 else
                         {0: "OK", 125: "REFUSED", 126: "EXEC", 127: "MISSING"}.get(rc, "NONZERO"))
-            failure.update(returnClass=category, peakProcesses=min(scope.peak, T.LIMITS["NPROC"]),
+            failure.update(observationPhase=getattr(scope, "observation_phase", "START"),
+                           returnClass=category,
+                           primaryBeforeCleanup=("PENDING_OR_NOT_STARTED" if primary is None else
+                               "SIGNAL" if primary < 0 else
+                               {0: "OK", 125: "REFUSED", 126: "EXEC", 127: "MISSING"}.get(primary, "NONZERO")),
+                           peakProcesses=min(scope.peak, T.LIMITS["NPROC"]),
                            cleanupVerified=scope.cleanup_verified)
             # Projection is diagnostic only. Invalid material cannot mask the
             # primary failure or supply arbitrary result fields.
@@ -433,6 +445,14 @@ def native_scope(private, log, failure):
 
 def native_command(argv, cwd, env, log, private, failure=None):
     peak = sample_evidence(private)
+    # startNs is immutable for the lifetime of this ledger. Read it only
+    # when no native child is running: the owner atomically replaces the
+    # state file while a live sample could otherwise mix two generations.
+    state_path = private / "ledger/owner-state.json"
+    start_state = O.bounded_json(state_path,O.MAX_STATE_BYTES)[0]
+    need(type(start_state["startNs"]) is int,"OWNER_STATE_REFUSED")
+    deadline_state = {"startNs":start_state["startNs"]}
+    O.remaining_seconds(deadline_state,time.monotonic_ns())
     journal = Path(log.name).with_suffix(".processes.jsonl")
     with journal.open("xb", buffering=0) as history, native_scope(private, log, failure) as scope:
         scope.journal = history
@@ -440,16 +460,24 @@ def native_command(argv, cwd, env, log, private, failure=None):
                                                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                                preexec_fn=T.child_limits)
         while child.poll() is None:
+            scope.observation_phase="PROCESS_SAMPLE"
             scope.sample()
-            O.remaining_seconds(O.bounded_json(private / "ledger/owner-state.json")[0], time.monotonic_ns())
-            peak = max(peak, sample_evidence(private))
+            scope.observation_phase="LEDGER_DEADLINE"
+            O.remaining_seconds(deadline_state, time.monotonic_ns())
+            scope.observation_phase="LIVE_EVIDENCE_SAMPLE"
+            peak = max(peak, sample_evidence(private,live=True))
             time.sleep(.1)
+        scope.observation_phase="CHILD_TERMINAL"
         refusal = private / "launcher-refusal.json"
         if refusal.exists():
             code = T.read_json(refusal)["reason"]
             raise ValueError(code if code in Result.REASONS and code != "OK" else "NATIVE")
         need(child.returncode == 0 and scope.peak > 0, "NATIVE")
+        scope.observation_phase="FINAL_EVIDENCE_SAMPLE"
         peak = max(peak, sample_evidence(private))
+    final_state = O.bounded_json(state_path,O.MAX_STATE_BYTES)[0]
+    need(type(final_state["startNs"]) is int and final_state["startNs"]==deadline_state["startNs"] and
+         final_state["configSha256"]==start_state["configSha256"],"OWNER_STATE_REFUSED")
     need(C.digest(journal)["sha256"] == scope.history.hexdigest(), "PROCESS_LOG_CHANGED")
     return dict(samples=scope.samples, peakProcesses=scope.peak, peakEvidenceBytes=peak,
                 processHistorySha256=scope.history.hexdigest(), ownedCleanupVerified=True)
