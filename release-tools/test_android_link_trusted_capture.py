@@ -497,6 +497,18 @@ class SupervisionTests(unittest.TestCase):
             with self.assertRaises((ValueError, T.Refused)):
                 A.version_banner(path)
 
+    def test_libass_help_only_fixed_capability_facts(self):
+        path=self.root/"help"
+        whole=b"  --no-whole-archive      Do not force load of all members in a static library (default)\n"
+        elf=b"/private/tool/path: supported targets: elf\n"
+        raw=b"raw private unrelated line\n"+whole+elf
+        path.write_bytes(raw)
+        self.assertEqual(A.libass_help(path),b"--no-whole-archive\nld.lld: supported targets: elf\n")
+        for data in (whole,elf,raw+whole,raw.replace(b"targets: elf",b"targets: other"),b"X"*65537):
+            path.write_bytes(data)
+            with self.assertRaises((ValueError,T.Refused)):
+                A.libass_help(path)
+
     def test_native_observed(self):
         r = self.native("import subprocess; subprocess.run(['/bin/sleep','0.35'], check=True)")
         self.assertGreaterEqual(r["peakProcesses"], 2)

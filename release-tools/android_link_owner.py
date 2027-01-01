@@ -44,6 +44,10 @@ MIN_DISK_RESERVE=1024**3
 DEP_GROUPS=("dav1d","ffmpeg","freetype2","libass","libplacebo","mpv","mbedtls",
             "fribidi","harfbuzz","unibreak","libxml2","fontconfig","lua","curl")
 SAFE_QUERY=("--version",)
+# libass 49f9be0b invokes LT_INIT, including two direct Libtool queries.
+LIBASS_QUERY_ARGS=("-v","--help")
+LIBASS_CONFIGURE_AC="1760e39ee51199b194c25154dbb4092ce0b7318db37b205a0f8ff2f95c43a12a"
+TRUSTED_MODE="gpl-trusted-public-observation-v1"
 FALSE=C.AUTHORITY
 def require(ok,reason):
     if not ok:raise ValueError(reason)
@@ -353,6 +357,35 @@ def public_shared(row):
     return dict(row)
 
 
+def libass_dir(work, arch):
+    return work / "mpv-android/buildscripts/deps/libass" / ("_build_" + arch)
+
+
+def libass_arch(cwd, work):
+    return next((a for a in C.ARCH if cwd == libass_dir(work,a)), None)
+
+
+class OutputRefused(ValueError):
+    def __init__(self, args, out, cwd, work, responses):
+        super().__init__("OWNER_OUTPUT_SCOPE")
+        self.detail = dict(scope="NO_OUTPUT" if out is None else "OUTSIDE_WORK",
+                           arch=libass_arch(cwd,work) or "OTHER",
+                           form="RESPONSE" if responses else "DIRECT", argCount=len(args),
+                           query={"-v":"VERSION_SHORT", "--help":"HELP", "--version":"VERSION_LONG"}.get(
+                               args[0], "OTHER") if len(args)==1 else "OTHER")
+
+
+def public_output(row):
+    require(type(row) is dict and set(row)=={"scope","arch","form","argCount","query"}
+            and row["scope"] in ("NO_OUTPUT","OUTSIDE_WORK")
+            and row["arch"] in (*C.ARCH,"OTHER")
+            and row["form"] in ("DIRECT","RESPONSE")
+            and type(row["argCount"]) is int and 0<=row["argCount"]<=C.MAX_EXPANDED_ARGS
+            and row["query"] in ("VERSION_SHORT","HELP","VERSION_LONG","OTHER"),
+            "OWNER_OUTPUT_SCOPE")
+    return dict(row)
+
+
 def classify(argv,cwd,work):
     """Selected output, owned nonshared output or the exact XML test module.
     Nonselected is never evidence of actual link closure."""
@@ -365,8 +398,15 @@ def classify(argv,cwd,work):
     if args==list(SAFE_QUERY):
         require(argv==list(SAFE_QUERY),"OWNER_QUERY_RESPONSE")
         return ("QUERY",None,binding)
+    if len(args)==1 and args[0] in LIBASS_QUERY_ARGS and argv==args and not responses:
+        arch=libass_arch(cwd,work)
+        if arch:
+            require(C.digest(cwd.parent/"configure.ac")["sha256"]==LIBASS_CONFIGURE_AC,
+                    "SOURCE_CHANGED")
+            return ("LIBASS_QUERY",None,sha((binding+LIBASS_CONFIGURE_AC).encode()))
     out=C.command_output(args,cwd)
-    require(out is not None and C.beneath(out,work),"OWNER_OUTPUT_SCOPE")
+    if out is None or not C.beneath(out,work):
+        raise OutputRefused(args,out,cwd,work,responses)
     require(C.canonical(out.parent)==out.parent,"OWNER_OUTPUT_PARENT")
     if out.exists() or out.is_symlink():C.ordinary(out)
     roles=C.exact_roles(work)
@@ -540,6 +580,10 @@ def run_one(d,config_sha,work,evidence,tool,argv,cwd,runner,clock=time.monotonic
         kind,role,binding=classify(argv,cwd,work)
         role_name=None if role is None else "-".join(role)
         extra = {}
+        if kind == "LIBASS_QUERY":
+            require(d.get("mode")==TRUSTED_MODE and d["toolSha256"]==GPL_LINKER_SHA
+                    and ndk_overlay(work,evidence), "OWNER_OUTPUT_SCOPE")
+            extra["libassQuery"] = dict(arch=libass_arch(cwd,work), query=argv[0], binding=binding)
         if kind == "XML_TEST_MODULE":
             require(d["toolSha256"] == GPL_LINKER_SHA and ndk_overlay(work,evidence)
                     and not (cwd/"testdso.so").exists(), "OWNER_UNKNOWN_SHARED")
@@ -576,6 +620,8 @@ def run_one(d,config_sha,work,evidence,tool,argv,cwd,runner,clock=time.monotonic
                          d["seedMetadataSha256"],argv,cwd,run)
         else:
             rc=run([str(tool),*argv],cwd,None)
+        if kind == "LIBASS_QUERY":
+            require(rc == 0, "OWNER_CAPTURE_NONPASS")
         if kind == "XML_TEST_MODULE":
             require(rc == 0, "OWNER_CAPTURE_NONPASS")
             extra["xmlTest"]["output"] = C.digest(cwd/"testdso.so")
@@ -620,6 +666,16 @@ def summarize(evidence,config_sha,d,now):
         require(actual_pin==pin["call"],"OWNER_SLOT_CHANGED")
         row,raw=bounded_json(slot/"call.json",16384)
         require("dav1d" in row or len(raw)<=4096, "OWNER_JSON_SIZE")
+        if row.get("kind") == "LIBASS_QUERY":
+            record=row.pop("libassQuery",None)
+            require(type(record) is dict and set(record)=={"arch","query","binding"}
+                    and record["arch"] in C.ARCH and record["query"] in LIBASS_QUERY_ARGS
+                    and row["exitCode"]==0 and d.get("mode")==TRUSTED_MODE
+                    and d["toolSha256"]==GPL_LINKER_SHA and "dav1d" not in row, "OWNER_CALL_SCHEMA")
+            work=Path(d["work"])
+            require(ndk_overlay(work,evidence) and
+                    classify([record["query"]],libass_dir(work,record["arch"]),work)
+                    ==("LIBASS_QUERY",None,record["binding"]), "OWNER_CALL_SCHEMA")
         if row.get("kind") == "XML_TEST_MODULE":
             record = row.pop("xmlTest", None)
             require(type(record) is dict and set(record) == {"arch","binding","output"}
@@ -650,7 +706,7 @@ def summarize(evidence,config_sha,d,now):
             require(pin["capture"] is not None and set(call_rows)=={"call.json","stderr.bin"},"OWNER_CALL_FILES")
             selected.add(r);capture_pins[r]=pin["capture"]
         else:
-            require(row["kind"] in ("QUERY","OWNED_NONSHARED","XML_TEST_MODULE") and row["role"] is None,"OWNER_CALL_ROLE")
+            require(row["kind"] in ("QUERY","OWNED_NONSHARED","XML_TEST_MODULE","LIBASS_QUERY") and row["role"] is None,"OWNER_CALL_ROLE")
             require(pin["capture"] is None and set(call_rows)=={"call.json","stdout.bin","stderr.bin"},"OWNER_CALL_FILES")
             other+=1
         count+=call_bytes

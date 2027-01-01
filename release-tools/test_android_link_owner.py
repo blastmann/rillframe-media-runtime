@@ -203,6 +203,72 @@ class OwnerTests(unittest.TestCase):
 
 
 
+class LibassQueryTests(unittest.TestCase):
+    def setUp(self):
+        o=self.o=OwnerTests()
+        o.setUp()
+        self.addCleanup(o.doCleanups)
+        o.d.update(work=str(o.work), mode=O.TRUSTED_MODE)
+        sdk=o.work/"mpv-android/buildscripts/sdk/android-ndk-r30"
+        sdk.parent.mkdir(parents=True)
+        (o.root/"ndk").mkdir()
+        sdk.symlink_to(o.root/"ndk")
+        for arch in C.ARCH:
+            O.libass_dir(o.work,arch).mkdir(parents=True)
+        self.source=O.libass_dir(o.work,"arm64").parent/"configure.ac"
+        self.source.write_bytes(b"LT_INIT")
+        self.enterContext(patch.object(O,"LIBASS_CONFIGURE_AC",C.digest(self.source)["sha256"]))
+        self.enterContext(patch.object(O,"GPL_LINKER_SHA",o.d["toolSha256"]))
+
+    def test_scoped_direct_queries_only(self):
+        o=self.o
+        for arch in C.ARCH:
+            cwd=O.libass_dir(o.work,arch)
+            for query in O.LIBASS_QUERY_ARGS:
+                self.assertEqual(O.classify([query],cwd,o.work)[:2],("LIBASS_QUERY",None))
+                (cwd/"args.rsp").write_text(query)
+                for args in (["@args.rsp"],[query,"-o"],[query,"input.o"],["-V"],["-plugin","probe"]):
+                    with self.assertRaises(ValueError):
+                        O.classify(args,cwd,o.work)
+                with self.assertRaises(O.OutputRefused):
+                    O.classify([query],o.out.parent,o.work)
+        self.source.write_bytes(b"altered")
+        with self.assertRaisesRegex(ValueError,"SOURCE_CHANGED"):
+            O.classify(["-v"],O.libass_dir(o.work,"arm64"),o.work)
+
+    def test_private_queries_revalidate_and_never_selected(self):
+        o=self.o
+        cwd=O.libass_dir(o.work,"arm64")
+        for query in O.LIBASS_QUERY_ARGS:
+            O.run_one(o.d,o.config,o.work,o.ev,o.tool,[query],cwd,o.fake,lambda:o.now)
+        self.assertEqual(O.load_state(o.ev,o.config)["completedRoles"],[])
+        self.assertEqual([x[0][1:] for x in o.calls],[["-v"],["--help"]])
+        self.assertTrue(all(x[1] is None for x in o.calls))
+        for path in C.exact_roles(o.work):
+            o.out=path;path.parent.mkdir(parents=True,exist_ok=True)
+            o.call(["-o",path.name])
+        summary=O.summarize(o.ev,o.config,o.d,o.now)
+        self.assertEqual((summary["nonselectedCalls"],summary["selectedCaptureSlots"]),(2,27))
+        self.source.write_bytes(b"altered")
+        with self.assertRaises(ValueError):
+            O.summarize(o.ev,o.config,o.d,o.now)
+
+    def test_dormant_mode_denies_and_no_raw_diagnostic(self):
+        o=self.o
+        cwd=O.libass_dir(o.work,"arm64")
+        o.d["mode"]=O.MODE
+        with self.assertRaisesRegex(ValueError,"OWNER_OUTPUT_SCOPE"):
+            O.run_one(o.d,o.config,o.work,o.ev,o.tool,["-v"],cwd,o.fake,lambda:o.now)
+        self.assertFalse(o.calls)
+        with self.assertRaises(O.OutputRefused) as failure:
+            O.classify(["-o",str(o.root/"private-name")],cwd,o.work)
+        row=O.public_output(failure.exception.detail)
+        self.assertEqual(row,dict(scope="OUTSIDE_WORK",arch="arm64",form="DIRECT",argCount=2,query="OTHER"))
+        self.assertNotIn("private-name",str(row))
+        with self.assertRaises(ValueError):
+            O.public_output(dict(row,scope="private-name"))
+
+
 class XmlModuleTests(unittest.TestCase):
     def setUp(self):
         o = self.o = OwnerTests()

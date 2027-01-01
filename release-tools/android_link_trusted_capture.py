@@ -402,6 +402,8 @@ def refusal_marker(private):
         result["option"] = O.public_option(record["option"])
     if code == "OWNER_UNKNOWN_SHARED" and "shared" in record:
         result["shared"] = O.public_shared(record["shared"])
+    if code == "OWNER_OUTPUT_SCOPE" and "output" in record:
+        result["output"] = O.public_output(record["output"])
     return result
 
 
@@ -566,6 +568,20 @@ def version_banner(path):
     return b"LLD " + match[1] + b" (compatible with GNU linkers)\n"
 
 
+def libass_help(path):
+    # Fixed capability projection only: Libtool 2.4.7's GNU linker tests
+    # grep no-whole-archive and supported targets:.* elf. Never relay
+    # the actual linker path, help text or arbitrary output line.
+    info=C.digest(path,64*1024)
+    with E.held(path.parent,path.name,info,64*1024) as stream:
+        lines=stream.read().splitlines()
+    require_whole=[l for l in lines if re.fullmatch(
+        rb"  --no-whole-archive[ ]+Do not force load of all members in a static library \(default\)",l)]
+    require_elf=[l for l in lines if re.fullmatch(rb"[^\x00-\x1f]{1,4096}: supported targets: elf",l)]
+    need(len(require_whole)==len(require_elf)==1,"VERSION")
+    return b"--no-whole-archive\nld.lld: supported targets: elf\n"
+
+
 def launch(private, config_sha, argv, action="link"):
     private = T.private_root(private)
     cfg, raw = O.bounded_json(private / "config.json")
@@ -591,12 +607,13 @@ def launch(private, config_sha, argv, action="link"):
                     R.hold_version(held, cwd.parent, Path(version).with_suffix(".v").as_posix(), template)
                     R.hold_version(held, cwd, version, generated)
             rc = execute(command, cfg["toolSha256"], cwd, private, slot, trace, seconds, cap)
-        if command[1:] == list(O.SAFE_QUERY) and rc == 0:
-            with (slot / "stdout.bin").open("rb") as stream:
-                line = stream.read(257)
-            need(re.fullmatch(rb"LLD [0-9.]+( \([0-9a-f]+\))? \(compatible with GNU linkers\)\n?", line),
-                 "VERSION")
-            sys.stdout.buffer.write(line)
+        if rc==0 and trace is None and command[1:] in (list(O.SAFE_QUERY),["-v"]):
+            # Existing direct version and the separately admitted Libtool -v
+            # use the same held numeric projection as the driver query.
+            sys.stdout.buffer.write(version_banner(slot/"stdout.bin"))
+        elif rc==0 and trace is None and command[1:]==["--help"]:
+            # Owner admits this exact direct query only in pinned libass.
+            sys.stdout.buffer.write(libass_help(slot/"stdout.bin"))
         elif rc == 0 and trace is None and driver_version(command[1:]):
             # Already classified and executed by the ordinary owner path.
             # No new permitted commands, no query bypass or selected credit.
@@ -868,6 +885,8 @@ if __name__ == "__main__":
                         record["option"] = error.detail
                     if isinstance(error, O.SharedRefused):
                         record["shared"] = error.detail
+                    if isinstance(error, O.OutputRefused):
+                        record["output"] = error.detail
                     T.write_json(root / "launcher-refusal.json", record)
             except (OSError, ValueError, T.Refused):
                 pass
