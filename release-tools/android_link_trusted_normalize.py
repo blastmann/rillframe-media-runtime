@@ -8,6 +8,7 @@ import shutil
 import tarfile
 
 import android_link_evidence as E
+import android_link_trusted_replay as R
 import android_link_trusted_custody as K
 import android_link_owner as O
 import android_link_capture_v2 as C
@@ -58,7 +59,7 @@ def attribution(unit, expected, subject, generated, arch, origin, catalog):
              {k: generated[arch][name][k] for k in ("bytes", "sha256")}, "UNIT_GENERATED")
 
 
-def members_for(row, review, subject, generated, arch, tar_path, catalog):
+def members_for(row, review, subject, generated, arch, tar_path, catalog, role):
     selected = {}
     for item in row["selected"]:
         key = item["input"]
@@ -87,6 +88,19 @@ def members_for(row, review, subject, generated, arch, tar_path, catalog):
                     E.origin_check(origin, subject)
                     units = evidence["units"]
                     chosen = selected.get(key, {})
+                    if kind == "linker-script":
+                        template, script = R.version_bytes(role)
+                        leaf = f"lib{role}/lib{role}.v"
+                        unit = units["generated"]
+                        E.exact(units, {"generated"})
+                        need(not chosen and key.endswith(f"/ffmpeg/_build_{arch}/lib{role}/lib{role}.ver") and
+                             info == dict(bytes=len(script), sha256=E.digest(script)) and
+                             origin["kind"] == "source" and origin["id"] == "ffmpeg" and
+                             unit["sourcePath"] == leaf and unit["sourceSha256"] == E.digest(template),
+                             "VERSION_SCRIPT")
+                        attribution(unit, info, subject, generated, arch, origin, catalog)
+                        result[entry.name] = dict(meta=info, origin=origin, kind=kind, archiveMembers=[])
+                        continue
                     E.exact(units, chosen)
                     if kind == "archive":
                         with tar.extractfile(entry) as data:
@@ -204,7 +218,7 @@ def normalize(private, dest, *, observation_pin, expected_subject, review_raw, r
             need(total <= E.TOTAL_CAP, "NORMALIZED_CAP")
             files[leaf] = copy_held(path, target / leaf, info, E.CAPS[leaf])
         members = members_for(row, review["links"][name], subject, obs["generated"], arch,
-                              target / "reproduce.tar", catalog)
+                              target / "reproduce.tar", catalog, filename[3:-3])
         links[name] = dict(files=files, reproduceMembers=members, relink=dict(
             linkerSha256=subject["tools"]["ld.lld"]["sha256"],
             originalResponseSha256=row["response"]["sha256"],

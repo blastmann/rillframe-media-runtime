@@ -15,7 +15,7 @@ import android_link_trusted_normalize as N
 
 C, O, T = A.C, A.O, A.T
 FOO = b".text\n.globl foo\nfoo:\n.byte 0\n"
-BAR = b".text\n.globl bar\nbar:\n.byte 1\n"
+BAR = b".globl avsubtitle_free\navsubtitle_free:\n.text\n.globl bar\nbar:\n.byte 1\n"
 
 
 class CaptureTests(unittest.TestCase):
@@ -71,6 +71,16 @@ class CaptureTests(unittest.TestCase):
                             noticeSha256=notice_sha, generated=generated)
                 origin = dict(kind=kind, id=group, evidenceSha256=T.sha(E.canonical(identity)))
                 entries[key] = dict(input=meta, origin=origin, units={index: unit})
+            for key, kind in row["kinds"].items():
+                if kind == "linker-script":
+                    role = name.split("/")[-1][3:-3]
+                    identity = subject["sourceGroups"]["ffmpeg"]
+                    origin = dict(kind="source", id="ffmpeg", evidenceSha256=T.sha(E.canonical(identity)))
+                    meta = row["inputs"][key]
+                    unit = dict(binary=meta, sourcePath=f"lib{role}/lib{role}.v",
+                                sourceSha256=T.sha(A.R.version_bytes(role)[0]),
+                                noticeSha256=identity["noticeEvidenceSha256"], generated={})
+                    entries[key] = dict(input=meta, origin=origin, units={"generated": unit})
         raw = E.canonical(review)
         kwargs = dict(observation_pin=pin, expected_subject=subject, review_raw=raw,
                       review_pin=T.sha(raw), sdk_sources={"libcxx": (sdk, notice)})
@@ -92,7 +102,7 @@ class CaptureTests(unittest.TestCase):
             N.normalize(private, private / "extra-replay", **kwargs)
         extra.unlink()
         first = next(iter(review["links"].values()))
-        item = next(v for v in first.values() if v["origin"]["kind"] == "source")
+        item = next(v for v in first.values() if v["origin"]["kind"] == "source" and "generated" not in v["units"])
         unit = next(iter(item["units"].values()))
         for field, reason in (("sourceSha256", "UNIT_SOURCE"), ("noticeSha256", "UNIT_NOTICE")):
             with patch.dict(unit, {field: "0"*64}), self.assertRaisesRegex(ValueError, reason):
@@ -128,7 +138,11 @@ class CaptureTests(unittest.TestCase):
             groups = {}
             for group in A.E.GROUPS:
                 path = private / ("inventory-" + group + ".json")
-                C.write_json(path, {"foo.s": dict(kind="file", sha256=T.sha(FOO))})
+                files = {"foo.s": dict(kind="file", sha256=T.sha(FOO))}
+                if group == "ffmpeg":
+                    for role in C.FF:
+                        files[f"lib{role}/lib{role}.v"] = dict(kind="file", sha256=T.sha(A.R.version_bytes(role)[0]))
+                C.write_json(path, files)
                 groups[group] = dict(archiveSha256=T.sha(group.encode()), inventorySha256=C.digest(path)["sha256"],
                                      noticeEvidenceSha256=T.sha(("notice-" + group).encode()))
             subject = dict(reviewRulesSha256=A.review_rules(), recipeTree="e"*40, freshSourceEvidenceSha256="f"*64, noticeInventorySha256="2"*64,
@@ -174,7 +188,19 @@ class CaptureTests(unittest.TestCase):
                                        input=BAR, check=True)
                         subprocess.run(["llvm-ar", "rcs", "libtest.a", "foo.o"], check=True)
                         Path("args.rsp").write_text("-shared -u foo libtest.a bar.o -o " + before.name)
-                        self.assertEqual(A.launch(private, pin, ["@args.rsp"]), 0)
+                        if role in C.FF:
+                            lib = "lib" + role
+                            template, script = A.R.version_bytes(role)
+                            src = before.parents[2] / lib
+                            src.mkdir(exist_ok=True)
+                            (src / (lib + ".v")).write_bytes(template)
+                            Path(lib + ".ver").write_bytes(script)
+                            Path("args.rsp").write_text(f"-shared -soname {lib}.so --version-script {lib}/{lib}.ver -u foo "
+                                                        f"{lib}/libtest.a {lib}/bar.o -o {lib}/{before.name}")
+                            with contextlib.chdir(before.parents[1]):
+                                self.assertEqual(A.launch(private, pin, [f"@{lib}/args.rsp"]), 0)
+                        else:
+                            self.assertEqual(A.launch(private, pin, ["@args.rsp"]), 0)
                         with before.open("rb") as f:
                             A.E.binary_shape(f, f"lib/{abi}/lib{role}.so")
                         slot = private / "ledger/captures" / f"{abi}-{role}"
@@ -206,6 +232,8 @@ class CaptureTests(unittest.TestCase):
                 self.assertEqual(T.sha(raw), receipt["sha256"])
                 self.assertEqual(set(observed["sdk"]["prebuilts"]), A.E.SDK)
                 self.assertEqual(set(observed["links"]), A.E.LINKS)
+                self.assertEqual(sum(list(r["kinds"].values()).count("linker-script")
+                                     for r in observed["links"].values()), 21)
                 self.assertTrue(all("stripReceiptSha256" in x["install"] for x in observed["links"].values()))
                 for row in observed["links"].values():
                     member = next(x["member"] for x in row["selected"] if "member" in x)
@@ -416,6 +444,56 @@ class ReplayGrammarTests(unittest.TestCase):
     def parse(self, tokens, files):
         return A.R.parse(["--chroot", ".", "-shared", "-o", "libfoo.so", *tokens,
                           "--Map", "link.map", "--why-extract=why.txt", "--trace"], files, "libfoo.so")
+
+    def test_locked_version_templates_and_alias_rejection(self):
+        # SHA-256 of the seven original d32b387f lib*/lib*.v blobs.
+        pins = {
+            "avcodec": "de48390969a1224018834c4706d4b8d78d4db1623c8840ec734fdc2baf4841ce",
+            "avdevice": "52661082a75af909fab059abfe4d12b2285a3ef9b34180bef15bf8c757419558",
+            "avutil": "16862d594be71d92cf4ee82f65ac7eb24bc863a4b4443129ff80595f3ac22b66",
+            "swresample": "76b1e601e308e174a8180af5d6ce5705ae8b12a48efab0f03eb749e4d86525dd",
+            "avformat": "cd90fc8ec2847dea738a98184bf2728fd89119b4b8c6894d176c771259046f5e",
+            "avfilter": "a3af43668f730a8080a6f91ed1ff98571d973bb33b3ead2d1b94b40faf9d3f12",
+            "swscale": "bc9f5ef4b093f6b7e1af4a11ea7ded4a756ffabd8bb2be26f314b583254605ed"}
+        self.assertEqual({k: T.sha(A.R.version_bytes(k)[0]) for k in C.FF}, pins)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source, ver = A.R.version_bytes("avutil")
+            path = root / "libavutil.ver"
+            for bad in (source, ver.replace(b"61", b"62"), ver + b"INPUT(foo.o)", b"X"*257):
+                path.write_bytes(bad)
+                with self.assertRaises(ValueError), contextlib.ExitStack() as stack:
+                    A.R.hold_version(stack, root, path.name, ver)
+            path.write_bytes(ver)
+            alias = root / "alias.ver"
+            alias.symlink_to(path)
+            with self.assertRaises(ValueError), contextlib.ExitStack() as stack:
+                A.R.hold_version(stack, root, alias.name, ver)
+            with self.assertRaises(ValueError), contextlib.ExitStack() as stack:
+                A.R.hold_version(stack, root, path.name, ver)
+                path.rename(root / "moved")
+                path.write_bytes(ver)
+
+    def test_version_script_only_for_exact_original_and_replay(self):
+        cwd = Path("/work/_build_arm64")
+        out = cwd / "libavutil/libavutil.so.61"
+        path = "libavutil/libavutil.ver"
+        args = ["--version-script", path]
+        self.assertEqual(A.R.version_input(args, cwd, out, "avutil"), path)
+        for tokens, role, output in ((args, "mpv", out), (args, "avcodec", out),
+                                     (args, "avutil", out.with_suffix(".60")), (args*2, "avutil", out),
+                                     (["--version-script=" + path], "avutil", out),
+                                     (["--version-script", "../" + path], "avutil", out)):
+            with self.assertRaisesRegex(ValueError, "VERSION_SCRIPT"):
+                A.R.version_input(tokens, cwd, output, role)
+        key = (cwd / path).as_posix().lstrip("/")
+        start = ["--chroot", ".", "-shared", "-o", out.name, "foo.o"]
+        end = ["--Map", "link.map", "--why-extract=why.txt", "--trace"]
+        option = ["--version-script", key]
+        for extras in ([], [key], option*2, option+[key], ["--version-script", "../"+key],
+                       ["--version-script", "foo.o"], ["--version-script="+key], ["-T", key]):
+            with self.assertRaises(ValueError):
+                A.R.parse(start + extras + end, {key: {}, "foo.o": {}}, out.name, key)
 
     def test_search_and_library(self):
         self.assertEqual(self.parse(["-Ldeps", "-lfoo"], ["deps/libfoo.a"])["paths"], ["deps/libfoo.a"])

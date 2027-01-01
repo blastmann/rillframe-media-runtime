@@ -5,6 +5,7 @@ import re
 import stat
 import time
 
+import android_link_capture_v2 as C
 import android_link_evidence as E
 import android_link_trusted_process as T
 
@@ -32,7 +33,38 @@ VALUES = {"-m": r"(?:aarch64linux|armelf_linux_eabi|elf_x86_64)",
           "--soname": r"lib[A-Za-z0-9_+.-]+\.so(?:\.\d+)*"}
 
 
-def parse(args, inputs, output):
+# FFmpeg d32b387f, lib*/lib*.v. Android uses sed MAJOR substitution and cat.
+EXPORTS = {"avcodec": "av_* avcodec_* avpriv_* avsubtitle_free", "avdevice": "avdevice_* av_*",
+           "avfilter": "avfilter_* av_*", "avformat": "av*", "avutil": "av*",
+           "swresample": "swr_* swresample_*", "swscale": "swscale_* sws_*"}
+SCRIPT_CAP = 256
+
+
+def version_bytes(role):
+    need(role in EXPORTS, "VERSION_SCRIPT")
+    symbols = "".join("        " + symbol + ";\n" for symbol in EXPORTS[role].split())
+    source = ("LIB" + role.upper() + "_MAJOR {\n    global:\n" + symbols + "    local:\n        *;\n};\n").encode()
+    return source, source.replace(b"MAJOR", str(C.FF[role]).encode())
+
+
+def hold_version(stack, root, name, expected):
+    info = dict(bytes=len(expected), sha256=E.digest(expected))
+    stack.enter_context(E.held(root, name, info, SCRIPT_CAP))
+    return info
+
+
+def version_input(args, cwd, output, role):
+    options = [i for i, token in enumerate(args) if token.lstrip("-").startswith("version-script")]
+    if not options:
+        return None
+    path = f"lib{role}/lib{role}.ver"
+    i = options[0]
+    need(role in C.FF and len(options) == 1 and args[i:i+2] == ["--version-script", path]
+         and output == cwd / f"lib{role}/lib{role}.so.{C.FF[role]}", "VERSION_SCRIPT")
+    return path
+
+
+def parse(args, inputs, output, script=None):
     """Accept only the observed replay envelope and closed, file-bound options."""
     need(args[:2] == ["--chroot", "."] and args[-4:] ==
          ["--Map", "link.map", "--why-extract=why.txt", "--trace"], "REPLAY_DIAGNOSTICS")
@@ -45,6 +77,7 @@ def parse(args, inputs, output):
         dirs.update("/".join(parts[:i]) for i in range(1, len(parts)))
     paths, searches, libraries = [], [], []
     outputs = 0
+    seen_script = False
 
     def operand():
         value = next(tokens, "")
@@ -58,6 +91,9 @@ def parse(args, inputs, output):
         if token == "-o":
             need(operand() == output and len(E.safe_name(output)) == 1, "REPLAY_OUTPUT")
             outputs += 1
+        elif token == "--version-script":
+            need(not seen_script and script in files and operand() == script, "VERSION_SCRIPT")
+            seen_script = True
         elif token in VALUES:
             need(re.fullmatch(VALUES[token], operand()), "REPLAY_VALUE")
         elif token.startswith("--soname="):
@@ -81,8 +117,14 @@ def parse(args, inputs, output):
         hits = {f"{directory}/lib{lib}.{suffix}" for directory in searches for suffix in ("a", "so")} & files
         need(len(hits) == 1, "REPLAY_LIBRARY_AMBIGUOUS")
         paths.extend(hits)
+    if script is not None:
+        need(seen_script and script not in paths, "VERSION_SCRIPT")
+        files.remove(script)
     need(outputs == 1 and paths and set(paths) == files, "REPLAY_INPUT_CENSUS")
-    return {"paths": paths, "search": searches}
+    result = {"paths": paths, "search": searches}
+    if script is not None:
+        result["versionScript"] = dict(path=script, **inputs[script])
+    return result
 
 
 def binary_inputs(root, inputs):
