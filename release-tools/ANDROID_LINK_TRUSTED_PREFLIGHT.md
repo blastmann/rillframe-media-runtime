@@ -87,10 +87,8 @@ the already reviewed validator, execute exact clean relink and compare raw
 outputs/strip/shipped identities. Keep actual source/rights/release gates
 separate; no release or consumer default merely from capability/source tests.
 
-Current source does not implement or activate that full adapter, actual
-NDK/bootstrap, native capture, actual clean relink or export. It prepares
-one bounded non-native capability route and a separate precise future
-subject binding, without claiming actual secure sandbox or any native proof.
+Only the bounded non-native capability route is active. The private
+implementation below has no workflow admission.
 
 ## Local capture adapter milestone (still unadmitted)
 
@@ -126,13 +124,13 @@ The fixture does not qualify the installed NDK, generated launcher script,
 full native driver, source checkout, or actual SDK components.
 
 The local receipt is private. It uses the existing TAR, archive and ELF
-checks and records trace-selected member offsets and hashes. It cannot be
-submitted as a normalized android_link_evidence.validate receipt. Missing
+checks and records trace-selected member offsets and hashes. Normalization
+requires the independently pinned inputs described below. Missing
 work includes real configure-probe and response grammar qualification,
 generated source and header dependencies per selected object, SDK component
 source revision and applicable notice review, trusted admission, private
-lifecycle, actual candidate packaging and independent candidate inspection. Installed JNI files alone do not establish shipped
-ZIP identity. No release, consumer change or rights decision follows.
+lifecycle, actual candidate packaging and independent candidate inspection.
+Installed JNI files alone do not establish shipped ZIP identity. No release, consumer change or rights decision follows.
 
 ### Local supervision and byte binding
 
@@ -143,8 +141,9 @@ and journals sampled identities under a 64 MiB limit. On failure it reaps
 adopted orphans, including detached sessions, using signals only on owned
 pidfds. Sampling cannot certify every transient child. It also checks the
 ledger, strip material, generated files, private receipts, logs and package
-against a shared sampled count and byte budget. This excludes the copied
-NDK, build tree, home and temporary directories and is not a quota. The
+against a shared sampled count and byte budget. The native phase excludes
+the copied NDK, build tree, home and temporary directories. The replay
+phase has a separate, broader budget below. The
 link callback's file limit is applied before the tool executes.
 
 Replays hold the LLD materials, original response copies, raw output and
@@ -163,3 +162,72 @@ unchanged, and exclude ordinary upload and promotion. Evidence normalization
 must separately bind a reviewed subject, selected source and notice mapping,
 SDK provenance and exact retained leaves under android_link_evidence.validate.
 Neither review follows from passing host tests.
+
+### Replay and private custody
+
+android_link_trusted_replay.py accepts the observed LLD response envelope,
+one exact output, a finite set of ELF flags and scalar values, and explicit
+TAR inputs. Search directories must exist in the materialized inventory.
+Library searches must resolve uniquely in that inventory. Every binary must
+be accounted for. Parent segments, unbound options, absolute paths, embedded
+or nested response references, implicit scripts, thin archives and missing
+or ambiguous operands fail closed. LLD's --chroot is only response syntax.
+Actual NDK configure probes, version scripts and additional search paths
+may require separate review. Do not relax the parser on the runner.
+
+During unpack and replay the owner samples the whole private tree including
+NDK, scratch, tmp and home. Only NDK-internal symlinks are tolerated. Current
+limits are 12 GiB and 200000 entries overall, 2 GiB and 32768 entries for
+scratch, and 300 seconds per replay with the existing 180-second tool cap.
+The owner prechecks TAR expansion, samples during extraction and execution
+and on both sides of the tool call, and retains peak counts. These are
+sampled limits. They do not bound every transient write. The existing
+pidfd owner permits a single replay process and checks cleanup.
+
+android_link_trusted_custody.py preserves in-memory checkpoints after each
+native phase. Each process history must agree with the report produced by
+that invocation. Every stream, call, capture, strip receipt, preimage and
+strip pin is inventoried. The last native checkpoint is sealed across
+packaging and replay. owner-census.json binds the maps, both checkpoint
+digests, retained replays and the process reports. These checks share one
+trusted runner. They give no independent custody guarantee against hostile
+same-user code.
+
+### Independently reviewed normalization
+
+android_link_trusted_normalize.normalize accepts the private owner directory,
+a fresh child destination, the independently held observation pin, expected
+validator subject, exact review JSON and its external digest, and separately
+reviewed SDK provenance and notice bytes. Do not generate these approvals
+from the observation. The review binds the subject, observation and inner
+runtime ZIP separately. The outer artifact identity belongs to the intake
+owner and cannot be inferred from the inner ZIP.
+
+Each non-metadata TAR input needs its full path, byte identity and source
+group or SDK component. Each selected unit is keyed by archive offset or
+direct. It binds the object digest, inventory source path and hash, notice
+digest and any reviewed generated leaves for that architecture. SDK sources
+require a pinned revision, full package metadata, inventory and component
+notice. The adapter checks the full archive inventory, writes the actual
+retained leaves into a fresh tree and calls android_link_evidence.validate.
+Missing strip commands or unavailable attribution hold normalization.
+Reviewers must still verify compile dependencies, patched or generated
+sources, the applicability of notices, selection semantics and rights.
+A structural pass does not supply these decisions. The host test exercises
+the adapter with fixture-only provenance, direct ELF inputs, selected
+archive members and a locally constructed ZIP.
+
+### One future observation, subject to separate admission
+
+Keep both current actual inputs rejected. Before a single real observation,
+review an external admission bound to the exact main head, run, attempt 1,
+new GPL candidate version and nonpublication in the existing Android job.
+Exclude ordinary upload and promotion, retain contents read and disabled
+checkout credentials, and arrange private lifecycle and a finite reviewed
+diagnostic result. Use the normal pinned public source producer through
+finalize, then only the trusted continuation with its own same-job probe.
+Never fall through to the ordinary build or retry the rootless route.
+Treat unsupported actual NDK grammar, missing SDK or source evidence and
+incomplete review as holds. The separate normalization step requires
+independent provenance and intake pins while the private bytes are still
+available. No raw evidence upload or public release follows.

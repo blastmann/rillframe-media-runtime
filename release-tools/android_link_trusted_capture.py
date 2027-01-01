@@ -17,6 +17,8 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from android_link_trusted_scope import supervised
+import android_link_trusted_replay as R
+import android_link_trusted_custody as K
 import android_link_trusted_owner as U
 import android_link_trusted_preflight as P
 import android_link_fresh_source as F
@@ -42,6 +44,14 @@ def admit(env):
     return subject
 
 
+def source_groups(receipt, notices):
+    return {group["group"]: dict(archiveSha256=group["archiveSha256"],
+                                  inventorySha256=group["tree"]["inventorySha256"],
+                                  noticeEvidenceSha256=T.sha(E.canonical({
+                                      k: v for k, v in notices.items() if k.startswith(group["group"] + "/")})))
+            for group in receipt["groups"]}
+
+
 def qualify(root, private, ndk, env):
     subject = admit(env)
     need(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root,
@@ -52,7 +62,7 @@ def qualify(root, private, ndk, env):
     capability = P.run_parent(probe)
     need(capability["qualified"] and capability["phase"] == "VERIFIED", "CAPABILITY")
     T.write_json(private / "capability.json", capability)
-    F._bind_sources(root, private, subject)
+    F._bind_sources(root, private, subject, retain_inventory=True)
     _, binding = O.bounded_json(private / "fresh-source-binding.json")
     _, raw = O.bounded_json(private / "capability.json")
     subject.update(freshSourceBindingSha256=T.sha(binding), capabilitySha256=T.sha(raw),
@@ -74,6 +84,9 @@ def qualify(root, private, ndk, env):
             notices[key] = dict(source=entry["sourcePath"], **info)
     C.write_json(private / "notices.json", notices)
     bound["noticeInventorySha256"] = C.digest(private / "notices.json")["sha256"]
+    bound["recipeTree"] = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=root,
+                                                   text=True).strip()
+    bound["sourceGroups"] = source_groups(receipt, notices)
     T.write_json(private / "subject.json", bound)
     return bound
 
@@ -91,7 +104,7 @@ os.execve(tool,sys.argv[3:],os.environ)
 """
 
 
-def execute(command, pin, cwd, private, streams, trace=None, seconds=180, cap=C.MAX_FILE):
+def execute(command, pin, cwd, private, streams, trace=None, seconds=180, cap=C.MAX_FILE, budget=None):
     need(type(cap) is int and 0 < cap <= C.MAX_FILE, "FILE_CAP")
     uid, _ = T.nonroot_runner()
     env = T.trusted_env(private / "home", private / "tmp")
@@ -115,12 +128,20 @@ def execute(command, pin, cwd, private, streams, trace=None, seconds=180, cap=C.
             need(row["sid"] == row["pgrp"] == child.pid and
                  T.owned_census(uid, child.pid) == known, "GROUP")
             T.verify_live_limits(child.pid, uid)
+            if budget:
+                budget.sample(force=True)
+                need(scope.sample() == 1, "REPLAY_PROCESS")
             os.write(write, b"1")
             while child.poll() is None:
                 need(time.monotonic() < deadline, "TIMEOUT")
                 need(scope.sample() <= 1, "DESCENDANT")
+                if budget:
+                    budget.sample()
                 need(shutil.disk_usage(private).free >= T.MIN_DISK_FREE, "DISK")
                 time.sleep(.025)
+            if budget:
+                budget.sample(force=True)
+                budget.peaks.update(processSamples=scope.samples, peakProcesses=scope.peak)
             need(not T.owned_census(uid, child.pid), "SURVIVOR")
             need(os.path.samestat(os.fstat(fd), tool.stat()) and C.digest(tool)["sha256"] == pin,
                  "TOOL_CHANGED")
@@ -130,10 +151,14 @@ def execute(command, pin, cwd, private, streams, trace=None, seconds=180, cap=C.
             os.close(write)
 
 
-def unpack(f, replay):
+def unpack(f, replay, budget):
     """Read actual LLD TAR, never follow or create archive links."""
     inputs = {}
     expected = E.tar_preflight(f)
+    need(len(expected) <= R.REPLAY_ENTRIES and sum(x[2] for x in expected) <= R.REPLAY_BYTES,
+         "REPLAY_UNPACK_BOUND")
+    directories = set()
+    budget.sample(force=True)
     with tarfile.open(fileobj=f, mode="r:") as archive:
         seen = []
         for member in archive:
@@ -142,14 +167,19 @@ def unpack(f, replay):
             need(parts[0] == "reproduce" and len(parts) > 1 and member.isfile()
                  and 0 < member.size <= C.MAX_FILE, "REPRO_MEMBER")
             path = replay.joinpath(*parts[1:])
+            directories.update("/".join(parts[1:i]) for i in range(2, len(parts)))
+            need(len(directories) + len(expected) + 1 <= R.REPLAY_ENTRIES, "REPLAY_DIRECTORY_BOUND")
             path.parent.mkdir(parents=True, exist_ok=True)
             with archive.extractfile(member) as src, path.open("xb") as dst:
-                shutil.copyfileobj(src, dst)
+                while block := src.read(E.MIB):
+                    dst.write(block)
+                    budget.sample()
             meta = C.digest(path)
             need(meta["bytes"] == member.size, "REPRO_SIZE")
             inputs["/".join(parts[1:])] = meta
         need(seen == expected, "REPRO_HEADERS")
     need({"response.txt", "version.txt"} < inputs.keys(), "REPRO_CONTENTS")
+    budget.sample(force=True)
     return inputs
 
 
@@ -215,31 +245,33 @@ def run_after_sources(root, env):
                         (str(build / "prefix" / a) for a in G.ARCHES)))
     commands.append(([str(copy / "ndk-build"), "-C", str(work / "mpv-android/app/src/main"),
                       "-j" + str(len(os.sched_getaffinity(0)))], prefixes))
+    reports, slots = {}, {}
     for i, (argv, extra) in enumerate(commands):
         with (private / f"native-{i}.log").open("xb") as log:
             report = native_command(argv, build, {**child_env, **extra}, log, private)
-            T.write_json(private / f"native-{i}.json", report)
+        K.record_stage(private, reports, f"native-{i}", report)
+        slots = K.checkpoint(private, pin, slots)
     package = private / "package"
     package.mkdir(mode=0o700)
     with (private / "package.log").open("xb") as log:
         report = native_command([sys.executable, "-IB", str(root / "android/package.py"),
                                  str(work / "mpv-android/app/src/main/libs"), str(package)], root,
                                 dict(child_env, PATH=str(copy / BIN) + ":/usr/bin:/bin"), log, private)
-        T.write_json(private / "package.json", report)
-    return finish(private, pin, C.digest(package / "android-runtime.zip"))
+    K.record_stage(private, reports, "package", report)
+    return finish(private, pin, C.digest(package / "android-runtime.zip"), reports, slots)
 
 
 def sample_evidence(private):
     total = entries = 0
-    for name in ("ledger", "strips", "generated", "strip-pins", "package"):
+    for name in ("ledger", "strips", "generated", "strip-pins", "package", "scratch", "relays", "installed"):
         path = private / name
-        if name == "package" and not path.exists():
+        if name in ("scratch", "relays", "package", "installed") and not path.exists():
             continue
         stats = T.bounded_tree(path)
         total += stats["bytes"]
         entries += stats["entries"]
     for path in private.iterdir():
-        if path.name not in ("ledger", "strips", "generated", "strip-pins", "package", "ndk", "tmp", "home"):
+        if path.name not in ("ledger", "strips", "generated", "strip-pins", "package", "scratch", "relays", "installed", "ndk", "tmp", "home"):
             total += C.ordinary(path)[1].st_size
             entries += 1
     need(total <= T.MAX_TREE_BYTES and entries <= T.MAX_TREE_ENTRIES, "PRIVATE_BUDGET")
@@ -271,7 +303,7 @@ def native_command(argv, cwd, env, log, private):
 def replay_one(slot, before, tool, pin, private):
     record, _ = O.bounded_json(slot / "terminal.json")
     need(record["toolSha256"] == pin and C.digest(before) == record["output"], "BEFORE_CHANGED")
-    with tempfile.TemporaryDirectory(dir=private) as tmp, ExitStack() as stack:
+    with tempfile.TemporaryDirectory(dir=T.private_root(private / "scratch")) as tmp, ExitStack() as stack:
         stack.enter_context(E.held(before.parent, before.name, record["output"], C.MAX_FILE))
         files = {}
         for name in ("reproduce.tar", "link.map", "why.txt", "trace.txt"):
@@ -287,7 +319,9 @@ def replay_one(slot, before, tool, pin, private):
             info = {k: response[k] for k in ("bytes", "sha256")}
             stack.enter_context(E.held(slot, f"input-rsp-{i}.bin", info, C.MAX_RESPONSE))
         replay = Path(tmp)
-        inputs = unpack(files["reproduce.tar"], replay)
+        budget = R.Budget(private, replay)
+        inputs = unpack(files["reproduce.tar"], replay, budget)
+        kinds = R.binary_inputs(replay, inputs)
         selected = selected_inputs(start, files["trace.txt"], replay, inputs)
         # Bound simultaneous descriptors. Keep command and captured TAR held
         # throughout, verify every materialized input before and after exec.
@@ -297,22 +331,33 @@ def replay_one(slot, before, tool, pin, private):
                 pass
         response = stack.enter_context(E.held(replay, "response.txt", inputs["response.txt"], C.MAX_RESPONSE))
         args = C.response_tokens(response.read())
-        need(args[:2] == ["--chroot", "."] and args[-4:] ==
-             ["--Map", "link.map", "--why-extract=why.txt", "--trace"], "REPLAY_DIAGNOSTICS")
-        O.deny_side_channels(args[2:-4])
-        need(all(".." not in a.split("/") for a in args), "REPLAY_PARENT")
+        operands = R.parse(args, inputs, before.name)
         output = C.command_output(args, replay)
         need(output == replay / before.name and not output.exists(), "REPLAY_OUTPUT")
         need(not any((replay / n).exists() for n in ("link.map", "why.txt", "stdout.bin", "stderr.bin")),
              "REPLAY_COLLISION")
         command = [str(tool), "@response.txt"]
-        rc = execute(command, pin, replay, private, replay)
+        rc = execute(command, pin, replay, private, replay, None, 180, C.MAX_FILE, budget)
         need(rc == 0 and C.digest(output) == record["output"], "REPLAY_MISMATCH")
         for key, info in inputs.items():
             need(E.ident(E.plain(replay / key)) == identities[key], "REPLAY_INPUT_CHANGED")
             with E.held(replay, key, info, C.MAX_FILE):
                 pass
-        return {"inputs": inputs, "selected": selected, "rawReplay": record["output"],
+        expected_files = set(inputs) | {"stdout.bin", "stderr.bin", "link.map", "why.txt", output.name}
+        need({p.relative_to(replay).as_posix() for p in replay.rglob("*") if not p.is_dir()}
+             == expected_files, "REPLAY_EXTRA")
+        retained = private / "relays" / slot.name
+        retained.mkdir(mode=0o700)
+        for path, name, expected in ((output, "relink.so", record["output"]),
+                                     (replay / "response.txt", "relink-response.txt", inputs["response.txt"])):
+            with E.held(replay, path.name, expected, C.MAX_FILE) as src, (retained / name).open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+            need(C.digest(retained / name) == expected, "RETAIN_CHANGED")
+        C.write_json(retained / "relocation.json", {"argv": command, "operands": operands,
+                     "originalCommand": start_info, "response": inputs["response.txt"]})
+        budget.sample(force=True)
+        return {"inputs": inputs, "kinds": kinds, "selected": selected, "rawReplay": record["output"],
+                "retained": O.slot_manifest(retained, O.FILE_CAP)[0], "budget": budget.peaks,
                 "materials": record["materials"], "originalCommand": start_info,
                 "replayArgv": command, "response": inputs["response.txt"],
                 "expandedArgvSha256": T.sha(E.canonical(args)),
@@ -352,7 +397,7 @@ def overlay(ndk, private, work, subject):
     T.private_root(work)
     O.disjoint(private, work, ndk)
     need("Pkg.Revision = 30.0.16248370" in (ndk / "source.properties").read_text().splitlines(), "NDK")
-    for name in ("ledger", "home", "tmp", "generated"):
+    for name in ("ledger", "home", "tmp", "generated", "scratch", "relays"):
         (private / name).mkdir(mode=0o700)
     copy = private / "ndk"
     shutil.copytree(ndk, copy, symlinks=True)
@@ -365,7 +410,7 @@ def overlay(ndk, private, work, subject):
     need(tools["ld.lld"]["sha256"] == subject["toolSha256"] == O.GPL_LINKER_SHA, "LINKER_PIN")
     cfg = dict(mode=T.MODE, work=str(work), subject=subject, tools=tools,
                toolSha256=O.GPL_LINKER_SHA, seedMetadataSha256=subject["freshSourceBindingSha256"])
-    T.write_json(private / "config.json", cfg)
+    C.write_json(private / "config.json", cfg)
     pin = C.digest(private / "config.json")["sha256"]
     O.initial_state(private / "ledger", pin, time.monotonic_ns())
     originals = copy / BIN.parent / "original"
@@ -514,7 +559,11 @@ def collect_sdk(private, cfg, libs):
     return {"metadata": notices, "prebuilts": sdk, "componentSourceVerified": False}
 
 
-def finish(private, pin, zip_pin):
+def finish(private, pin, zip_pin, reports, slots):
+    need(tuple(reports) == K.STAGES, "STAGE_CENSUS")
+    K.processes(private, reports)
+    K.checkpoint(private, pin, slots, sealed=True)
+    need(not any((private / "scratch").iterdir()) and not any((private / "relays").iterdir()), "REPLAY_FRESH")
     cfg, raw = O.bounded_json(private / "config.json")
     need(T.sha(raw) == pin, "CONFIG_CHANGED")
     work = Path(cfg["work"])
@@ -522,6 +571,7 @@ def finish(private, pin, zip_pin):
     ledger = private / "ledger"
     with O.owner_lock(ledger):
         census = O.summarize(ledger, pin, cfg, time.monotonic_ns())
+        state_pin = C.digest(ledger / "owner-state.json")
         generated = collect_generated(work, private)
         sdk = collect_sdk(private, cfg, libs)
         links = {}
@@ -549,9 +599,27 @@ def finish(private, pin, zip_pin):
         expected = {name: row["shipped"] for name, row in links.items()}
         expected.update({name: row["binary"] for name, row in sdk["prebuilts"].items()})
         archive = check_zip(private / "package/android-runtime.zip", zip_pin, expected)
-        process_logs = {p.name: C.digest(p) for p in private.glob("*.processes.jsonl")}
+        installed_root = private / "installed"
+        installed_root.mkdir(mode=0o700)
+        for name, info in expected.items():
+            dest = installed_root / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with E.held(libs, name[4:], info, C.MAX_FILE) as src, dest.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+            need(C.digest(dest) == info, "INSTALL_COPY")
+        K.processes(private, reports)
+        post = K.checkpoint(private, pin, slots, sealed=True)
+        relays = {p.name: O.slot_manifest(p, O.FILE_CAP)[0] for p in (private / "relays").iterdir()}
+        need(not any((private / "scratch").iterdir()) and relays == {
+            f"{abi}-{role}": links[f"lib/{abi}/lib{role}.so"]["retained"]
+            for abi, role in C.exact_roles(work).values()}, "REPLAY_CENSUS")
+        need(C.digest(ledger / "owner-state.json") == state_pin, "LEDGER_CHANGED")
+        C.write_json(private / "owner-census.json", {"rawSlots": slots, "relays": relays,
+                     "beforeSha256": T.sha(E.canonical(slots)), "afterSha256": T.sha(E.canonical(post)),
+                     "processStages": reports, "ledger": state_pin})
         C.write_json(private / "observations.json", {
-            "processLogs": process_logs,
+            "ownerCensus": C.digest(private / "owner-census.json"),
+            "toolchainReceiptSha256": T.sha(E.canonical(dict(tools=cfg["tools"], metadata=sdk["metadata"]))),
             "runtimeZip": archive, "installedInventorySha256": T.sha(E.canonical(expected)),
             "schema": "android-trusted-local-observation-v1", "subject": cfg["subject"],
             "tools": cfg["tools"], "census": census, "generated": generated, "sdk": sdk,

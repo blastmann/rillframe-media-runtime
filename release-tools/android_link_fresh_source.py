@@ -77,7 +77,7 @@ def bind_fresh(root,private,env):
     subject=request(env);require(subject is not None,"FRESH_OPT_IN")
     return _bind_sources(root,private,subject)
 
-def _bind_sources(root,private,subject):
+def _bind_sources(root,private,subject,*,retain_inventory=False):
     """Shared source verification after independent route-specific admission."""
     root=C.canonical(root);private=O.private_dir(private)
     require(not C.beneath(private,root),"FRESH_PRIVATE_SCOPE")
@@ -93,8 +93,11 @@ def _bind_sources(root,private,subject):
         meta={"bytes":g["archiveBytes"],"sha256":g["archiveSha256"]}
         require(C.digest(archive,M.MAX_ARCHIVE)==meta,"FRESH_ARCHIVE_PIN")
         deferred=M.S.deferred_jni_policy(n,p,u) is not None
-        require(M.S.inventory_summary(M.S.tar_inventory(archive,not u.endswith(".git"),deferred))==g["tree"],
-                "FRESH_ARCHIVE_TREE")
+        inventory=M.S.tar_inventory(archive,not u.endswith(".git"),deferred)
+        require(M.S.inventory_summary(inventory)==g["tree"],"FRESH_ARCHIVE_TREE")
+        if retain_inventory:
+            with (private/("inventory-"+n+".json")).open("xb") as f:
+                f.write(M.S.canonical(inventory))
         result.append({"group":n,"archive":g["archiveName"],**meta,"tree":g["tree"]})
     host=root/"work/mpv-android"
     for n,(_,after) in R.JNI.items():R.exact_bytes(host/n,after)

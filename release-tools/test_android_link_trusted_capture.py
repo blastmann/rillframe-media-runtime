@@ -11,7 +11,11 @@ from unittest.mock import patch
 
 import android_link_trusted_capture as A
 
+import android_link_trusted_normalize as N
+
 C, O, T = A.C, A.O, A.T
+FOO = b".text\n.globl foo\nfoo:\n.byte 0\n"
+BAR = b".text\n.globl bar\nbar:\n.byte 1\n"
 
 
 class CaptureTests(unittest.TestCase):
@@ -23,6 +27,79 @@ class CaptureTests(unittest.TestCase):
         self.assertIn('Actual trusted-public-source linked build is not admitted"; exit 125', workflow)
         self.assertIn('Actual linked-evidence build is not admitted"; exit 125', workflow)
         self.assertNotIn("android_link_trusted_capture", workflow)
+
+    def normalize_fixture(self, private, obs, pin):
+        # Unit-test reviewer only. Never derive real intake authority from a receipt.
+        E = A.E
+        source = obs["subject"]
+        binaries = {name: row["binary"] for name, row in obs["sdk"]["prebuilts"].items()}
+        installed = {name: row["shipped"] for name, row in obs["links"].items()}
+        sdk = E.canonical(dict(component="libcxx", metadata=obs["sdk"]["metadata"], revision="3"*40,
+                               files={"bar.s": dict(kind="file", sha256=T.sha(BAR))}, binaries=binaries))
+        notice = b"fixture sdk component notice"
+        subject = dict(profile="gpl", recipeHead=source["recipeRevision"], recipeTree=source["recipeTree"],
+                       candidateArtifactSha256="c"*64, sourceReceiptSha256=source["freshSourceEvidenceSha256"],
+                       noticeReceiptSha256=source["noticeInventorySha256"], sourceGroups=source["sourceGroups"],
+                       toolchainReceiptSha256=obs["toolchainReceiptSha256"], ndkVersion="30.0.16248370",
+                       mesonVersion="1.12.1", androidApi=23, tools={k: obs["tools"][k] for k in E.TOOLS},
+                       sdkComponents={"libcxx": dict(provenanceSha256=T.sha(sdk), noticeSha256=T.sha(notice))},
+                       runtimeLibraries={**installed, **binaries}, sdkPrebuilt=binaries)
+        review = dict(subjectSha256=T.sha(E.canonical(subject)), observationSha256=pin["sha256"],
+                      runtimeZipSha256=obs["runtimeZip"]["sha256"], links={})
+        for name, row in obs["links"].items():
+            entries = review["links"][name] = {}
+            arch = next(k for k, v in C.ARCH.items() if v == name.split("/")[1])
+            for selected in row["selected"]:
+                key = selected["input"]
+                meta = row["inputs"][key]
+                if "member" in selected:
+                    member = selected["member"]
+                    binary = {k: member[k] for k in ("bytes", "sha256")}
+                    kind, group, source_name, data = "source", "ffmpeg", "foo.s", FOO
+                    index = str(member["offset"])
+                    identity = subject["sourceGroups"][group]
+                    notice_sha = identity["noticeEvidenceSha256"]
+                    header = obs["generated"][arch]["config_components.h"]
+                    generated = {"config_components.h": {k: header[k] for k in ("bytes", "sha256")}}
+                else:
+                    binary = meta
+                    kind, group, source_name, data = "sdk", "libcxx", "bar.s", BAR
+                    index = "direct"
+                    identity = subject["sdkComponents"][group]
+                    notice_sha = identity["noticeSha256"]
+                    generated = {}
+                unit = dict(binary=binary, sourcePath=source_name, sourceSha256=T.sha(data),
+                            noticeSha256=notice_sha, generated=generated)
+                origin = dict(kind=kind, id=group, evidenceSha256=T.sha(E.canonical(identity)))
+                entries[key] = dict(input=meta, origin=origin, units={index: unit})
+        raw = E.canonical(review)
+        kwargs = dict(observation_pin=pin, expected_subject=subject, review_raw=raw,
+                      review_pin=T.sha(raw), sdk_sources={"libcxx": (sdk, notice)})
+        with self.assertRaisesRegex(ValueError, "SDK_PROVENANCE"):
+            N.normalize(private, private / "bad-sdk", **{**kwargs, "sdk_sources": {"libcxx": (sdk, b"changed")}})
+        with self.assertRaisesRegex(ValueError, "REVIEW_PIN"):
+            N.normalize(private, private / "bad-pin", **{**kwargs, "review_pin": "0"*64})
+        receipt, result = N.normalize(private, private / "normalized", **kwargs)
+        self.assertEqual(result["receiptSha256"], T.sha(receipt))
+        self.assertEqual((result["linkedRoles"], result["sdkPrebuiltRoles"]), (27, 3))
+        self.assertFalse(any(result[k] for k in E.NEGATIVE))
+        extra = next((private / "relays").iterdir()) / "extra.bin"
+        extra.touch()
+        with self.assertRaisesRegex(ValueError, "REPLAY_CHANGED"):
+            N.normalize(private, private / "extra-replay", **kwargs)
+        extra.unlink()
+        first = next(iter(review["links"].values()))
+        item = next(v for v in first.values() if v["origin"]["kind"] == "source")
+        unit = next(iter(item["units"].values()))
+        for field, reason in (("sourceSha256", "UNIT_SOURCE"), ("noticeSha256", "UNIT_NOTICE")):
+            with patch.dict(unit, {field: "0"*64}), self.assertRaisesRegex(ValueError, reason):
+                bad = E.canonical(review)
+                N.normalize(private, private / ("bad-" + field), **{**kwargs, "review_raw": bad,
+                                                                    "review_pin": T.sha(bad)})
+        with patch.dict(unit["generated"]["config_components.h"], {"sha256": "0"*64}), self.assertRaisesRegex(
+                ValueError, "UNIT_GENERATED"):
+            bad = E.canonical(review)
+            N.normalize(private, private / "bad-generated", **{**kwargs, "review_raw": bad, "review_pin": T.sha(bad)})
 
     def test_incomplete_census(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -45,7 +122,14 @@ class CaptureTests(unittest.TestCase):
             for name in A.E.TOOLS | {"llvm-ar", "llvm-ranlib", "clang++"}:
                 shutil.copy2(shutil.which(name) or shutil.which("llvm-mc"), ndk / A.BIN / name)
             sha = C.digest(ndk / A.BIN / "ld.lld")["sha256"]
-            subject = dict(toolSha256=sha, freshSourceBindingSha256="a"*64,
+            groups = {}
+            for group in A.E.GROUPS:
+                path = private / ("inventory-" + group + ".json")
+                C.write_json(path, {"foo.s": dict(kind="file", sha256=T.sha(FOO))})
+                groups[group] = dict(archiveSha256=T.sha(group.encode()), inventorySha256=C.digest(path)["sha256"],
+                                     noticeEvidenceSha256=T.sha(("notice-" + group).encode()))
+            subject = dict(recipeTree="e"*40, freshSourceEvidenceSha256="f"*64, noticeInventorySha256="2"*64,
+                           sourceGroups=groups, toolSha256=sha, freshSourceBindingSha256="a"*64,
                            runId=1, recipeRevision="b"*40, candidateVersion="0.2.1")
             with patch.object(O, "GPL_LINKER_SHA", sha), patch.object(A, "REVIEWED", {(1,"b"*40,"0.2.1")}):
                 copy, cfg, pin = A.overlay(ndk, private, work, subject)
@@ -75,9 +159,11 @@ class CaptureTests(unittest.TestCase):
                     before.parent.mkdir(parents=True, exist_ok=True)
                     with contextlib.chdir(before.parent):
                         subprocess.run(["llvm-mc", "-triple", A.TRIPLES[abi], "-filetype=obj", "-o", "foo.o"],
-                                       input=b".text\n.globl foo\nfoo:\n.byte 0\n", check=True)
+                                       input=FOO, check=True)
+                        subprocess.run(["llvm-mc", "-triple", A.TRIPLES[abi], "-filetype=obj", "-o", "bar.o"],
+                                       input=BAR, check=True)
                         subprocess.run(["llvm-ar", "rcs", "libtest.a", "foo.o"], check=True)
-                        Path("args.rsp").write_text("-shared -u foo libtest.a -o " + before.name)
+                        Path("args.rsp").write_text("-shared -u foo libtest.a bar.o -o " + before.name)
                         self.assertEqual(A.launch(private, pin, ["@args.rsp"]), 0)
                         with before.open("rb") as f:
                             A.E.binary_shape(f, f"lib/{abi}/lib{role}.so")
@@ -98,23 +184,52 @@ class CaptureTests(unittest.TestCase):
                     for name in sorted(A.G.NATIVES):
                         z.write(main / "libs" / name[4:], name)
                 zip_pin = C.digest(package)
-                receipt = A.finish(private, pin, zip_pin)
+                reports = {}
+                for stage in A.K.STAGES:
+                    with (private / (stage + ".log")).open("xb") as log:
+                        report = A.native_command(["/bin/sleep", "0.2"], work,
+                                                  T.trusted_env(private / "home", private / "tmp"), log, private)
+                    A.K.record_stage(private, reports, stage, report)
+                slots = A.K.checkpoint(private, pin, {})
+                receipt = A.finish(private, pin, zip_pin, reports, slots)
                 observed, raw = O.bounded_json(private / "observations.json")
                 self.assertEqual(T.sha(raw), receipt["sha256"])
                 self.assertEqual(set(observed["sdk"]["prebuilts"]), A.E.SDK)
                 self.assertEqual(set(observed["links"]), A.E.LINKS)
                 self.assertTrue(all("stripReceiptSha256" in x["install"] for x in observed["links"].values()))
                 for row in observed["links"].values():
-                    self.assertEqual(row["selected"][0]["member"]["name"], "foo.o")
-                    self.assertGreater(row["selected"][0]["member"]["bytes"], 0)
+                    member = next(x["member"] for x in row["selected"] if "member" in x)
+                    self.assertEqual(member["name"], "foo.o")
+                    self.assertGreater(member["bytes"], 0)
                 self.assertFalse(any(observed[k] for k in T.AUTH_FALSE))
                 with self.assertRaisesRegex(ValueError, "STRIP_CHAIN"):
                     A.compare_install(private, cfg, f"lib/{abi}/lib{role}.so", C.digest(before), {})
                 self.assertEqual(observed["runtimeZip"], zip_pin)
+                saved = T.json.loads((private / "owner-census.json").read_bytes())
+                self.assertEqual(saved["beforeSha256"], saved["afterSha256"])
+                self.assertEqual(saved["rawSlots"], slots)
+                for row in observed["links"].values():
+                    self.assertGreaterEqual(row["budget"]["samples"], 5)
+                    self.assertEqual(row["budget"]["peakProcesses"], 1)
+                self.normalize_fixture(private, observed, receipt)
+                extra = slot / "extra.bin"
+                extra.touch()
+                with self.assertRaisesRegex(ValueError, "CAPTURE_CHANGED"):
+                    A.K.checkpoint(private, pin, slots, sealed=True)
+                extra.unlink()
+                removed = slot / "trace.txt"
+                original = removed.read_bytes()
+                removed.unlink()
+                with self.assertRaisesRegex(ValueError, "CAPTURE_CHANGED"):
+                    A.K.checkpoint(private, pin, slots, sealed=True)
+                removed.write_bytes(original)
                 strip = private / "strips" / f"{abi}-lib{role}.so/strip.json"
                 strip.write_bytes(strip.read_bytes().replace(b"--strip-unneeded", b"--strip-xxxxxxxx"))
                 with self.assertRaisesRegex(ValueError, "evidence hash"):
                     A.compare_install(private, cfg, f"lib/{abi}/lib{role}.so", C.digest(before), C.digest(installed))
+                (private / "strip-pins" / strip.parent.name).write_bytes(T.canonical_json(C.digest(strip)))
+                with self.assertRaisesRegex(ValueError, "RAW_CHANGED"):
+                    A.K.checkpoint(private, pin, slots, sealed=True)
                 census = O.summarize(private / "ledger", pin, cfg, A.time.monotonic_ns())
                 self.assertEqual(census["selectedCaptureSlots"], 27)
                 self.assertFalse(census["releaseAuthorized"])
@@ -205,3 +320,71 @@ class SupervisionTests(unittest.TestCase):
             f.write(b"changed")
         with self.assertRaisesRegex(ValueError, "evidence size"):
             A.check_zip(path, pin, expected)
+
+    def test_replay_budget_all_roots_and_scratch(self):
+        scratch = self.root / "scratch/run"
+        scratch.mkdir(mode=0o700, parents=True)
+        (self.root / "ndk").mkdir()
+        for base in ("home", "tmp", "ndk", "scratch/run"):
+            with self.subTest(base=base), patch.object(T, "MAX_TREE_BYTES", 4096):
+                p = self.root / base / "growth"
+                p.write_bytes(bytes(5000))
+                with self.assertRaisesRegex(ValueError, "REPLAY_BUDGET"):
+                    A.R.Budget(self.root, scratch).sample()
+                p.unlink()
+        with patch.object(A.R, "REPLAY_ENTRIES", 1):
+            (scratch / "x").touch()
+            with self.assertRaisesRegex(ValueError, "REPLAY_BUDGET"):
+                A.R.Budget(self.root, scratch).sample()
+
+    def test_live_replay_overflow(self):
+        scratch = self.root / "scratch/run"
+        scratch.mkdir(mode=0o700, parents=True)
+        tool = Path(sys.executable).resolve()
+        command = [str(tool), "-IB", "-c", "import time;open('oversize','wb').write(bytes(8192));time.sleep(10)"]
+        with patch.object(A.R, "REPLAY_BYTES", 4096), self.assertRaisesRegex(ValueError, "REPLAY_BUDGET"):
+            A.execute(command, C.digest(tool)["sha256"], scratch, self.root, scratch,
+                      seconds=3, budget=A.R.Budget(self.root, scratch))
+
+    def test_history_and_extra_or_missing_log(self):
+        report = self.native("import time;time.sleep(.2)")
+        for suffix in (".processes.jsonl", ".log"):
+            (self.root / ("test" + suffix)).rename(self.root / ("native-0" + suffix))
+        reports = {}
+        A.K.record_stage(self.root, reports, "native-0", report)
+        extra = self.root / "other.log"
+        extra.touch()
+        with self.assertRaisesRegex(ValueError, "PROCESS_CENSUS"):
+            A.K.processes(self.root, reports)
+        extra.unlink()
+        path = self.root / "native-0.processes.jsonl"
+        path.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "PROCESS_CHANGED"):
+            A.K.processes(self.root, reports)
+        reports["native-0"][".processes.jsonl"] = C.digest(path)
+        with self.assertRaisesRegex(ValueError, "PROCESS_HISTORY"):
+            A.K.processes(self.root, reports)
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "PROCESS_CENSUS"):
+            A.K.processes(self.root, reports)
+
+
+class ReplayGrammarTests(unittest.TestCase):
+    def parse(self, tokens, files):
+        return A.R.parse(["--chroot", ".", "-shared", "-o", "libfoo.so", *tokens,
+                          "--Map", "link.map", "--why-extract=why.txt", "--trace"], files, "libfoo.so")
+
+    def test_search_and_library(self):
+        self.assertEqual(self.parse(["-Ldeps", "-lfoo"], ["deps/libfoo.a"])["paths"], ["deps/libfoo.a"])
+        self.assertEqual(self.parse(["-L", "deps", "-l", "foo"], ["deps/libfoo.a"])["search"], ["deps"])
+
+    def test_joined_nested_missing_unknown_ambiguous(self):
+        for arg in ("-L../escape", "-L/escape", "-Ldep/../deps", "-L=deps", "-L$SYSROOT/deps",
+                    "@../escape", "-l@nested", "-l:../escape", "--library-path=../escape", "--sysroot=/",
+                    "--version-script=../bad", "--chroot", "-oelse", "missing.o", "-Tbad", "--plugin=evil"):
+            with self.subTest(arg=arg), self.assertRaises(ValueError):
+                self.parse([arg, "foo.o"], ["foo.o"])
+        with self.assertRaisesRegex(ValueError, "AMBIGUOUS"):
+            self.parse(["-Ldeps", "-lfoo"], ["deps/libfoo.a", "deps/libfoo.so"])
+        with self.assertRaisesRegex(ValueError, "INPUT_CENSUS"):
+            self.parse(["foo.o"], ["foo.o", "orphan.o"])
