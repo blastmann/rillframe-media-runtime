@@ -395,3 +395,22 @@ retention deadline and verified deletion. Keep any transport credentials
 outside the build and its descendants. A separately reviewed delivery
 mechanism is needed before enabling such transfer. Never use a public
 Actions artifact, cache or public Git ref for the underlying evidence.
+
+
+### Live ledger atomic publication sampling
+
+The private owner publishes its bounded state through an exclusively created
+`owner-state.next` and atomic replace of `owner-state.json`. During an active
+native child only, the sampler reserves both fixed state slots at their full
+bounded capacity, verifies ordinary owned file metadata, and tolerates the
+exact temporary name disappearing during publication only while the committed
+state is present and ordinary. Other missing paths, aliases and cap violations
+remain failures. The final strict census still requires the committed file
+and no temporary slot. The native loop pins the immutable deadline start
+before launch and rechecks that start and config binding after natural
+completion; it does not combine the size and bytes of two state generations.
+Failure-only finite `observationPhase` and `primaryBeforeCleanup` distinguish
+where the sampled failure arose and the pre-cleanup child status from the
+post-cleanup `returnClass`. A cleanup-induced signal is not evidence of a
+native compiler crash. These are private sampling safeguards, not aggregate
+kernel quota, additional link admission, release or custody authority.

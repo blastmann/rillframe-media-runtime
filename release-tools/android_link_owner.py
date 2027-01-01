@@ -515,7 +515,9 @@ def load_state(evidence,config_sha):
 
 def save_state(evidence,d):
     tmp=evidence/"owner-state.next"
-    C.write_json(tmp,d)
+    raw=(json.dumps(d,sort_keys=True,separators=(",",":"))+"\n").encode("utf-8")
+    require(0<len(raw)<=MAX_STATE_BYTES,"OWNER_JSON_SIZE")
+    with tmp.open("xb") as stream:stream.write(raw)
     os.replace(tmp,state_path(evidence))
 
 def remaining_seconds(d,now):

@@ -45,6 +45,40 @@ class TrustedTests(unittest.TestCase):
             with self.assertRaises(T.Refused):T.bounded_tree(p)
             with patch.dict(os.environ,{"GH_TOKEN":"secret","LD_PRELOAD":"alien","ACTIONS_ID_TOKEN_REQUEST_TOKEN":"secret"}):
                 self.assertEqual(set(T.trusted_env(h,t)),{"PATH","HOME","TMPDIR","LANG","LC_ALL","LC_CTYPE","TZ"})
+    def test_live_ledger_atomic_publication(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=pathlib.Path(temp).resolve()/"ledger";root.mkdir(mode=0o700)
+            state=root/"owner-state.json";state.write_bytes(b"old")
+            pending=root/"owner-state.next";pending.write_bytes(b"new")
+            original=pathlib.Path.lstat
+            def publish(path,*args,**kwargs):
+                if path==pending and pending.exists():
+                    os.replace(pending,state)
+                return original(path,*args,**kwargs)
+            with patch.object(pathlib.Path,"lstat",publish):
+                # Actual atomic rename between directory enumeration and lstat.
+                self.assertEqual(T.bounded_tree(root,32,8,ledger_state_cap=8),
+                                 {"entries":2,"bytes":16})
+            self.assertEqual(state.read_bytes(),b"new")
+            self.assertFalse(pending.exists())
+            self.assertEqual(T.bounded_tree(root,32,8),{"entries":1,"bytes":3})
+            other=root/"other";other.write_bytes(b"x")
+            def disappear(path,*args,**kwargs):
+                if path==other and other.exists():other.unlink()
+                return original(path,*args,**kwargs)
+            with patch.object(pathlib.Path,"lstat",disappear),self.assertRaises(FileNotFoundError):
+                T.bounded_tree(root,32,8,ledger_state_cap=8)
+            with self.assertRaises(T.Refused):T.bounded_tree(root,15,8,ledger_state_cap=8)
+            with self.assertRaises(T.Refused):T.bounded_tree(root,32,1,ledger_state_cap=8)
+            pending.write_bytes(b"x"*9)
+            with self.assertRaises(T.Refused):T.bounded_tree(root,32,8,ledger_state_cap=8)
+            pending.unlink()
+            os.symlink(state,pending)
+            with self.assertRaises(T.Refused):T.bounded_tree(root,32,8,ledger_state_cap=8)
+            pending.unlink()
+            state.unlink()
+            with self.assertRaises(FileNotFoundError):T.bounded_tree(root,32,8,ledger_state_cap=8)
+
     def test_no_unrelated_group_kill(self):
         child=Mock();child.pid=123;child.poll.return_value=0
         unknown=record(124,99,123,11)

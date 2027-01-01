@@ -53,14 +53,41 @@ def private_root(path):
         need(s.st_uid==os.getuid() and stat.S_IMODE(s.st_mode)==0o700,"ROOT_PRIVATE")
     return p
 
-def bounded_tree(root,max_bytes=MAX_TREE_BYTES,max_entries=MAX_TREE_ENTRIES):
+def bounded_tree(root,max_bytes=MAX_TREE_BYTES,max_entries=MAX_TREE_ENTRIES,*,ledger_state_cap=None):
     """Read-only exact ordinary private evidence tree census, not disk quota."""
     root=private_root(root);count=0;total=0
+    # Only the active owner's ledger uses atomic state publication. Reserve
+    # both state slots even between directory samples; the publisher caps each.
+    state_keys={root/"owner-state.json",root/"owner-state.next"}
+    if ledger_state_cap is not None:
+        need(root.name=="ledger" and type(ledger_state_cap) is int and
+             0<ledger_state_cap<=512*1024,"TREE_STATE_SCOPE")
+        count,total=2,2*ledger_state_cap
+        need(count<=max_entries and total<=max_bytes,"TREE_STATE_CAP")
+        committed=root/"owner-state.json"
+        st=committed.lstat()
+        need(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and 0<st.st_size<=ledger_state_cap
+             and (sys.platform!="linux" or st.st_uid==os.getuid()),"TREE_STATE_FILE")
     stack=[root]
     while stack:
         parent=stack.pop()
         for p in parent.iterdir():
-            need(p.parent==parent and not p.is_symlink(),"TREE_ALIAS")
+            need(p.parent==parent,"TREE_ALIAS")
+            if ledger_state_cap is not None and p in state_keys:
+                try:s=p.lstat()
+                except FileNotFoundError:
+                    # Exact owned atomic temporary name may disappear only
+                    # on replacement. No other missing file is tolerated.
+                    if p!=root/"owner-state.next":raise
+                    s=committed.lstat()
+                    need(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and 0<s.st_size<=ledger_state_cap
+                         and (sys.platform!="linux" or s.st_uid==os.getuid()),"TREE_STATE_FILE")
+                    continue
+                need(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and 0<=s.st_size<=ledger_state_cap
+                     and (sys.platform!="linux" or s.st_uid==os.getuid()),"TREE_STATE_FILE")
+                if p==committed:need(s.st_size>0,"TREE_STATE_FILE")
+                continue
+            need(not p.is_symlink(),"TREE_ALIAS")
             s=p.lstat();count+=1;need(count<=max_entries,"TREE_COUNT")
             if sys.platform=="linux":need(s.st_uid==os.getuid(),"TREE_OWNER")
             if stat.S_ISDIR(s.st_mode):
