@@ -81,12 +81,54 @@ def approved_result(result, context, subject, mark):
     return phase, code, verified
 
 
-def sources(root, base, context):
+def source_marker(root):
+    # Last visible milestones only. Do not change build.sh (source cache key),
+    # run Git, read child output or report names, paths or refs.
+    work, build = root / "work", root / "out/build"
+    if not (build / "recipe.txt").is_file():
+        return ("PREPARE" if work.is_dir() else "START"), 0
+    rows = A.F.M.SC.source_lock(root / "android/sources.lock")
+    for ordinal, (name, _, url) in enumerate(rows, 1):
+        if (build / f"source-evidence-{name}.json").is_file():
+            if ordinal == 1 and not (build / "mpv-android-applied.patch").is_file():
+                return "PATCH", ordinal
+            continue
+        src = work / name if ordinal <= 2 else work / "mpv-android/buildscripts/deps" / name
+        if not src.is_dir():
+            return ("RECIPE" if ordinal == 1 else "NEXT"), ordinal
+        if not url.endswith(".git"):
+            return "ARCHIVE", ordinal
+        if (root / "out/sources" / (name + ".tar.gz")).is_file():
+            return "ARCHIVE", ordinal
+        git = src / ".git"
+        for leaf, phase in (("index", "CHECKOUT"), ("FETCH_HEAD", "FETCH"), ("HEAD", "INIT")):
+            if (git / leaf).is_file():
+                return phase, ordinal
+        return "DIRECTORY", ordinal
+    return ("RECEIPT" if (build / "source-evidence.json").is_file() else "FINALIZE"), len(rows)
+
+
+def sources(root, base, context, report):
+    try:
+        source_shell(root, base, context, report)
+    finally:
+        try:
+            report["marker"], report["ordinal"] = source_marker(root)
+        except (OSError, ValueError):
+            report.update(marker="UNKNOWN", ordinal=0)
+
+
+def source_shell(root, base, context, report):
     with tempfile.TemporaryDirectory(dir=base) as temp:
         tmp = Path(temp)
-        env = dict(T.trusted_env(tmp, tmp), **context, GIT_TERMINAL_PROMPT="0", RUNNER_TEMP=str(base))
+        # Short-lived checkouts need no background Git maintenance. Apply to
+        # nested Git invocations too. No changes to runner or repository config.
+        env = dict(T.trusted_env(tmp, tmp), **context, GIT_TERMINAL_PROMPT="0", RUNNER_TEMP=str(base),
+                   GIT_CONFIG_COUNT="3", GIT_CONFIG_KEY_0="maintenance.auto", GIT_CONFIG_VALUE_0="false",
+                   GIT_CONFIG_KEY_1="maintenance.autoDetach", GIT_CONFIG_VALUE_1="false",
+                   GIT_CONFIG_KEY_2="gc.autoDetach", GIT_CONFIG_VALUE_2="false")
         deadline = time.monotonic() + 3600
-        with A.supervised() as scope:
+        with A.supervised(source_report=report) as scope:
             scope.child = proc = subprocess.Popen(["/bin/bash", "android/build.sh", "--trusted-sources-only"],
                 cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=T.child_limits)
@@ -134,7 +176,12 @@ def main(args, env):
             private, repo = Path(raw), Path(copy)
             mark("SOURCES")
             checkout(root, repo, subject["recipeRevision"])
-            sources(repo, base, context)
+            report = {}
+            try:
+                sources(repo, base, context, report)
+            except Exception:
+                hashes["sourceDiagnostic"] = report
+                raise
             mark("ADMISSION")
             pin = A.run_after_sources(repo, dict(context, RUNNER_TEMP=str(base),
                                                  ANDROID_HOME=env["ANDROID_HOME"]), private, mark)
