@@ -1,0 +1,468 @@
+"""Dormant Linux Android linker owner. No active workflow invokes this file.
+
+A reviewed outer owner must create private isolated roots, qualify the NDK
+overlay and seed, and hold the source/tool material. This module never grants
+distribution, link closure, relink or release authority.
+"""
+from __future__ import annotations
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import contextlib
+import importlib.util
+# Isolated Python (-I) omits the script directory. Load only the fixed sibling.
+_capture_path=Path(__file__).resolve().with_name("android_link_capture_v2.py")
+_spec=importlib.util.spec_from_file_location("android_link_capture_v2",_capture_path)
+C=importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(C)
+
+MODE="gpl-private-evidence-v1"
+GPL_SEED={"seedRunId":53130002552,"seedArtifactId":18398801064,
+    "seedArtifactSha256":"8d8b37160c3c8d5ec339d0ae64110618d1b3efd73f20570e0e1f4de9e25fa637",
+    "seedRecipeRevision":"9a17c8d079796c540fb4224a1cddaad2798e9c82",
+    "seedCandidateVersion":"0.2.0",
+    "seedMetadataSha256":"d47645f22af415f203f638b2a83e6c0f3367d0e352dbee3f22e8613fdf45ac93"}
+MAX_CALLS=2048
+MAX_TOTAL=12*1024**3
+MAX_WALL_NS=90*60*10**9
+MAX_CHILD_SECONDS=180
+FILE_CAP=C.MAX_FILE
+MAX_PRIVATE_FILES=16
+MAX_STATE_BYTES=512*1024
+MIN_DISK_RESERVE=1024**3
+# Exact source lock's build groups, not a generic registry/work root.
+DEP_GROUPS=("dav1d","ffmpeg","freetype2","libass","libplacebo","mpv","mbedtls",
+            "fribidi","harfbuzz","unibreak","libxml2","fontconfig","lua","curl")
+SAFE_QUERY=("--version",)
+FALSE=C.AUTHORITY
+def require(ok,reason):
+    if not ok:raise ValueError(reason)
+def sha(b):return hashlib.sha256(b).hexdigest()
+def bounded_json(path,limit=1024*1024):
+    p,s=C.ordinary(path)
+    require(0<s.st_size<=limit,"OWNER_JSON_SIZE")
+    with p.open("rb") as f:b=f.read(s.st_size+1)
+    require(len(b)==s.st_size,"OWNER_JSON_CHANGED")
+    def unique(pairs):
+        d={}
+        for k,v in pairs:
+            require(k not in d,"OWNER_JSON_DUPLICATE")
+            d[k]=v
+        return d
+    return json.loads(b,object_pairs_hook=unique),b
+
+def private_dir(path):
+    p=C.canonical(path)
+    s=p.stat()
+    require(stat.S_ISDIR(s.st_mode),"OWNER_DIRECTORY")
+    if sys.platform=="linux":
+        require(s.st_uid==os.getuid() and not(s.st_mode&0o077),"OWNER_DIRECTORY_PRIVATE")
+    return p
+
+def disjoint(*paths):
+    require(all(not C.beneath(a,b) and not C.beneath(b,a)
+                for i,a in enumerate(paths) for b in paths[i+1:]),"OWNER_ROOT_OVERLAP")
+
+def config_view(raw,expected_sha):
+    require(type(raw) is bytes and len(raw)<=32768 and sha(raw)==expected_sha,"OWNER_CONFIG_PIN")
+    d=json.loads(raw)
+    required={"schema","mode","profile","publish","candidateVersion","work","evidence",
+              "overlay","realTool","toolSha256","seedMetadataSha256","python",
+              "pythonSha256","ownerSha256","captureSha256","recipeRevision","runId","runAttempt","sourceDateEpoch",*GPL_SEED}
+    require(set(d)==required and d["schema"]=="android-private-link-owner-v1" and
+            d["mode"]==MODE and d["profile"]=="gpl" and d["publish"] is False and
+            all(type(d[k]) is type(v) and d[k]==v for k,v in GPL_SEED.items()) and
+            d["candidateVersion"]!=GPL_SEED["seedCandidateVersion"] and
+            type(d["runId"]) is int and d["runId"]>0 and type(d["runAttempt"]) is int and d["runAttempt"]==1 and
+            bool(re.fullmatch(r"[0-9a-f]{40}",d["recipeRevision"])) and
+            type(d["sourceDateEpoch"]) is int and 0<d["sourceDateEpoch"]<=4_000_000_000 and
+            bool(re.fullmatch(r"(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})",d["candidateVersion"])),
+            "OWNER_CONFIG_SCOPE")
+    require(all(type(d[k]) is str and bool(C.HEX.fullmatch(d[k])) for k in
+                ("toolSha256","seedMetadataSha256","pythonSha256","ownerSha256","captureSha256")),"OWNER_CONFIG_HASH")
+    return d
+
+def request_scope(env,d):
+    expected={"RILLFRAME_ANDROID_LINK_EVIDENCE":MODE,"RILLFRAME_ANDROID_PROFILE":"gpl",
+              "RILLFRAME_ANDROID_EVIDENCE_PUBLISH":"false",
+              "RILLFRAME_CANDIDATE_VERSION":d["candidateVersion"],
+              "GITHUB_REPOSITORY":"blastmann/rillframe-media-runtime",
+              "GITHUB_EVENT_NAME":"workflow_dispatch","GITHUB_REF":"refs/heads/main",
+              "GITHUB_WORKFLOW_REF":"blastmann/rillframe-media-runtime/.github/workflows/android.yml@refs/heads/main",
+              "GITHUB_SHA":d["recipeRevision"],"GITHUB_RUN_ID":str(d["runId"]),"GITHUB_RUN_ATTEMPT":"1"}
+    require(all(env.get(k)==v for k,v in expected.items()),"OWNER_OPT_IN")
+
+# Conservative excluded families, including LLVM ELF linker aliases documented
+# in llvmorg-21.1.0 lld/ELF/Options.td. This is not a full actual NDK option
+# allowlist or a substitute for read-only mounts/cgroup/output containment.
+SIDE_CHANNEL_FAMILIES=("reproduce","map","print-map","why-extract","trace",
+    "print-archive-stats","print-symbol-order","print-memory-usage","stats",
+    "dependency-file","out-implib","in-implib","cmse-implib","save-temps",
+    "plugin","load-pass-plugin","mllvm","thinlto","lto","opt-remarks",
+    "time-trace","error-handling-script","chroot","remap-inputs",
+    "script","default-script","rsp-quoting","response-file")
+
+def deny_side_channels(args):
+    for arg in args:
+        if not arg.startswith("-"):continue
+        # Disallow explicit end-of-options, compiler-forwarding forms, and
+        # short aliases with joined operands: -Tscript, -ysymbol, -dT file.
+        require(arg!="--" and not arg.startswith(("-T","-dT","-y","-Wl,")) and
+                arg not in ("-M","-t"),"OWNER_UNKNOWN_OPTION")
+        name=arg.lstrip("-").split("=",1)[0].casefold()
+        require(not any(name==family or name.startswith(family+"-") for family in SIDE_CHANNEL_FAMILIES),
+                "OWNER_UNKNOWN_OPTION")
+
+def classify(argv,cwd,work):
+    """Strict concrete output or reviewed owned nonshared build output only.
+    Nonselected is never evidence of actual link closure."""
+    cwd=C.canonical(cwd);work=C.canonical(work)
+    require(C.beneath(cwd,work),"OWNER_CWD")
+    args,responses=C.expand(argv,cwd,work)
+    binding=sha(json.dumps({"args":args,"responses":[[str(p),m] for p,m,_ in responses]},
+                          sort_keys=True,separators=(",",":")).encode())
+    deny_side_channels(args)
+    if args==list(SAFE_QUERY):
+        require(argv==list(SAFE_QUERY),"OWNER_QUERY_RESPONSE")
+        return ("QUERY",None,binding)
+    out=C.command_output(args,cwd)
+    require(out is not None and C.beneath(out,work),"OWNER_OUTPUT_SCOPE")
+    require(C.canonical(out.parent)==out.parent,"OWNER_OUTPUT_PARENT")
+    if out.exists() or out.is_symlink():C.ordinary(out)
+    roles=C.exact_roles(work)
+    if out in roles:return ("SELECTED",roles[out],binding)
+    require(not re.search(r"\.so(?:\.|$)",out.name),"OWNER_UNKNOWN_SHARED")
+    # Only finite exact lock-group and test-mktmp roots. A shared object or
+    # output elsewhere is intentionally refused until actual evidence review.
+    roots=[work/"mpv-android/buildscripts/deps"/g for g in DEP_GROUPS]
+    roots += [work/".link-tmp",work/"mpv-android/app/src/main/obj"]
+    require(any(C.beneath(out,root) for root in roots),"OWNER_UNKNOWN_OUTPUT")
+
+    return ("OWNED_NONSHARED",None,binding)
+
+def launcher_bytes(config,sha_pin,python,owner):
+    # Exact paths and digest baked into a fresh script. No ambient PATH for Python
+    # or linker; no caller-selected config path accepted by installed launcher.
+    for p in (config,python,owner):
+        require(Path(p).is_absolute() and "\x00" not in str(p) and "\n" not in str(p),"OWNER_LAUNCH_PATH")
+    require(bool(C.HEX.fullmatch(sha_pin)),"OWNER_CONFIG_PIN")
+    tokens=[str(python),"-I","-B",str(owner),"invoke",str(config),sha_pin]
+    return ("#!/bin/sh\nexec "+" ".join(map(shlex.quote,tokens))+' -- "$@"\n').encode()
+
+def validate_layout(d,config_path,config_sha,owner_path,capture_path):
+    work=private_dir(d["work"]); evidence=private_dir(d["evidence"]); overlay=private_dir(d["overlay"])
+    disjoint(work,evidence,overlay)
+    tool=C.canonical(d["realTool"])
+    launcher=overlay/"toolchains/llvm/prebuilt/linux-x86_64/bin/ld.lld"
+    # Original is a separate private sibling role within the overlay; basename
+    # preserved so capture and executable identity remain unambiguous.
+    require(tool==overlay/"rillframe-real/ld.lld" and C.digest(tool)["sha256"]==d["toolSha256"],"OWNER_REAL_TOOL")
+    require(C.digest(owner_path)["sha256"]==d["ownerSha256"] and
+            C.digest(capture_path)["sha256"]==d["captureSha256"],"OWNER_CODE_PIN")
+    python=C.canonical(d["python"])
+    require(C.digest(python)["sha256"]==d["pythonSha256"],"OWNER_PYTHON_PIN")
+    expected=launcher_bytes(config_path,config_sha,python,owner_path)
+    require(C.digest(launcher)["sha256"]==sha(expected),"OWNER_LAUNCHER_PIN")
+    _,a=C.ordinary(tool);_,b=C.ordinary(launcher)
+    require((a.st_dev,a.st_ino)!=(b.st_dev,b.st_ino),"OWNER_RECURSION")
+    return work,evidence,tool
+
+def prepare_launcher(config,expected_sha,owner_path,capture_path):
+    """Explicit future installer for an already-created private overlay.
+    No overwrite/copy of NDK binaries; caller must create exact realTool first."""
+    require(sys.platform=="linux","OWNER_LINUX_ONLY")
+    config=C.canonical(config);_,raw=bounded_json(config,32768);d=config_view(raw,expected_sha)
+    request_scope(os.environ,d)
+    work=private_dir(d["work"]); evidence=private_dir(d["evidence"]); overlay=private_dir(d["overlay"])
+    disjoint(work,evidence,overlay)
+    tool=C.canonical(d["realTool"]);python=C.canonical(d["python"])
+    require(tool==overlay/"rillframe-real/ld.lld" and C.digest(tool)["sha256"]==d["toolSha256"],"OWNER_REAL_TOOL")
+    require(C.digest(python)["sha256"]==d["pythonSha256"] and C.digest(owner_path)["sha256"]==d["ownerSha256"]
+            and C.digest(capture_path)["sha256"]==d["captureSha256"],"OWNER_CODE_PIN")
+    launcher=overlay/"toolchains/llvm/prebuilt/linux-x86_64/bin/ld.lld"
+    require(C.canonical(launcher.parent)==launcher.parent and not launcher.exists() and not launcher.is_symlink(),"OWNER_LAUNCHER_EXISTS")
+    raw=launcher_bytes(config,expected_sha,python,owner_path)
+    fd=os.open(launcher,os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_WRONLY,0o700)
+    with os.fdopen(fd,"wb") as f:f.write(raw)
+    validate_layout(d,config,expected_sha,owner_path,capture_path)
+    return {"launcherSha256":sha(raw),"realToolSha256":d["toolSha256"],**FALSE}
+
+def link_environment(d,work):
+    """No inherited secrets/PATH/LD_PRELOAD/config variables reach the linker."""
+    tmp=private_dir(work/".link-tmp")
+    binpath=C.canonical(Path(d["overlay"])/"toolchains/llvm/prebuilt/linux-x86_64/bin")
+    return {"PATH":str(binpath)+":/usr/bin:/bin","TMPDIR":str(tmp),
+            "LANG":"C","LC_ALL":"C","TZ":"UTC","SOURCE_DATE_EPOCH":str(d["sourceDateEpoch"])}
+
+def state_path(evidence):return evidence/"owner-state.json"
+def initial_state(evidence,config_sha,now):
+    evidence=private_dir(evidence)
+    require(not any(evidence.iterdir()),"OWNER_STATE_NOT_FRESH")
+    (evidence/"calls").mkdir(mode=0o700)
+    (evidence/"captures").mkdir(mode=0o700)
+    (evidence/"owner.lock").touch(mode=0o600,exist_ok=False)
+    d={"schema":"android-private-link-state-v1","configSha256":config_sha,
+       "startNs":now,"calls":0,"bytes":0,"completedRoles":[],"slotPins":{},"pending":None,
+       "failed":False,**FALSE}
+    C.write_json(state_path(evidence),d)
+    return d
+
+def load_state(evidence,config_sha):
+    d,_=bounded_json(state_path(evidence),MAX_STATE_BYTES)
+    require(d["schema"]=="android-private-link-state-v1" and d["configSha256"]==config_sha and
+            all(d[k] is False for k in FALSE) and type(d["calls"]) is int and
+            0<=d["calls"]<=MAX_CALLS and type(d["bytes"]) is int and 0<=d["bytes"]<=MAX_TOTAL and
+            type(d["startNs"]) is int and
+            len(d["completedRoles"])==len(set(d["completedRoles"]))<=27 and
+            set(d["completedRoles"])<={a+"-"+r for a,r in C.exact_roles(Path("/")).values()} and
+            type(d["slotPins"]) is dict and
+            set(d["slotPins"])=={f"{n:04d}" for n in range(1,d["calls"]+1)} and
+            all(type(v) is dict and set(v)=={"call","capture"} and
+                bool(C.HEX.fullmatch(v["call"])) and
+                (v["capture"] is None or bool(C.HEX.fullmatch(v["capture"]))) for v in d["slotPins"].values()) and
+            d["pending"] is None and d["failed"] is False,"OWNER_STATE_REFUSED")
+    return d
+
+def save_state(evidence,d):
+    tmp=evidence/"owner-state.next"
+    C.write_json(tmp,d)
+    os.replace(tmp,state_path(evidence))
+
+def remaining_seconds(d,now):
+    elapsed=now-d["startNs"]
+    require(0<=elapsed<MAX_WALL_NS,"OWNER_DEADLINE")
+    return min(MAX_CHILD_SECONDS,(MAX_WALL_NS-elapsed)/10**9)
+
+def slot_file(path,cap):
+    """Bounded exact ordinary file digest, including zero-byte streams."""
+    p,before=C.ordinary(path);require(0<=before.st_size<=cap,"OWNER_SLOT_FILE_CAP")
+    def identity(st):
+        common=(st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns)
+        # Linux actual owner additionally verifies change time. Windows pure
+        # fixture stat/fstat creation-time representations may differ.
+        return common+(st.st_ctime_ns,) if sys.platform=="linux" else common
+    h=hashlib.sha256();total=0
+    with p.open("rb") as f:
+        require(identity(os.fstat(f.fileno()))==identity(before),"OWNER_SLOT_IDENTITY")
+        while True:
+            b=f.read(min(1024*1024,before.st_size-total+1))
+            if not b:break
+            total+=len(b)
+            require(total<=before.st_size and total<=cap,"OWNER_SLOT_FILE_CAP")
+            h.update(b)
+        require(total==before.st_size and identity(os.fstat(f.fileno()))==identity(before),
+                "OWNER_SLOT_IDENTITY")
+    require(identity(C.ordinary(p)[1])==identity(before),"OWNER_SLOT_IDENTITY")
+    return {"bytes":total,"sha256":h.hexdigest()}
+
+def slot_manifest(root,cap):
+    """Exact flat private slot census; canonical name/size/hash digest."""
+    root=private_dir(root);rows={};total=0
+    for p in root.iterdir():
+        require(p.parent==root and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",p.name))
+                and p.name not in rows,"OWNER_SLOT_SCOPE")
+        require(len(rows)<MAX_PRIVATE_FILES,"OWNER_SLOT_QUOTA")
+        rows[p.name]=slot_file(p,cap);total+=rows[p.name]["bytes"]
+        require(total<=MAX_TOTAL,"OWNER_SLOT_QUOTA")
+    return rows,total,sha(json.dumps(rows,sort_keys=True,separators=(",",":")).encode())
+
+def account_tree(root,cap):
+    return slot_manifest(root,cap)[1]
+
+def capture_names(slot):
+    start,_=bounded_json(slot/"start.json",1024*1024)
+    require(start["schema"]=="android-private-lld-capture-start-v1" and
+            type(start["responses"]) is list and len(start["responses"])<=8,"OWNER_CAPTURE_START")
+    return {"start.json","terminal.json","reproduce.tar","link.map","why.txt","trace.txt",
+            *(f"input-rsp-{i}.bin" for i in range(len(start["responses"])))}
+def run_one(d,config_sha,work,evidence,tool,argv,cwd,runner,clock=time.monotonic_ns):
+    """Requires exclusive outer flock (Linux entrypoint below). Fake runner tests
+    exercise real ledger transitions without executing any tool."""
+    state=load_state(evidence,config_sha)
+    try:
+        remaining_seconds(state,clock())
+        require(state["calls"]<MAX_CALLS,"OWNER_CALL_LIMIT")
+        kind,role,binding=classify(argv,cwd,work)
+        role_name=None if role is None else "-".join(role)
+        require(role_name not in state["completedRoles"],"OWNER_ROLE_DUPLICATE")
+        # Strict reserved file cardinality and real disk free-space leave room
+        # for the private evidence slot. Whole-build quota is a separate gate.
+        available=min(MAX_TOTAL-state["bytes"],shutil.disk_usage(evidence).free-MIN_DISK_RESERVE)
+        cap=min(FILE_CAP,available//(MAX_PRIVATE_FILES+2))
+        require(cap>=C.MAX_RESPONSE,"OWNER_BYTE_BUDGET")
+        num=state["calls"]+1
+        state["calls"]=num;state["pending"]={"ordinal":num,"kind":kind,"role":role_name}
+        save_state(evidence,state)
+        private_dir(evidence/"calls");private_dir(evidence/"captures")
+        call_slot=evidence/"calls"/f"{num:04d}"
+        call_slot.mkdir(mode=0o700,exist_ok=False)
+        capture_slot=None if role_name is None else evidence/"captures"/role_name
+        # Runner must verify the real tool and keep streams private; selected
+        # capture receives unchanged raw argv/response. Unknown never executes.
+        def run(command,where,trace):
+            require(command[0]==str(tool),"OWNER_EXEC_TOOL")
+            require(classify(argv,cwd,work)==(kind,role,binding),"OWNER_RSP_BINDING_CHANGED")
+            rc=runner(command,where,trace,call_slot,cap,remaining_seconds(state,clock()))
+            require(classify(argv,cwd,work)==(kind,role,binding),"OWNER_RSP_BINDING_CHANGED")
+            return rc
+        if kind=="SELECTED":
+            rc=C.observe(tool,d["toolSha256"],work,evidence/"captures",
+                         d["seedMetadataSha256"],argv,cwd,run)
+        else:
+            rc=run([str(tool),*argv],cwd,None)
+        C.write_json(call_slot/"call.json",{"schema":"android-private-link-call-v1",
+            "ordinal":num,"kind":kind,"role":role_name,"exitCode":rc,**FALSE})
+        call_rows,count,call_pin=slot_manifest(call_slot,cap)
+        require(set(call_rows)==({"call.json","stderr.bin"} if kind=="SELECTED" else
+                                 {"call.json","stdout.bin","stderr.bin"}),"OWNER_CALL_FILES")
+        capture_pin=None
+        if capture_slot is not None:
+            cap_rows,cap_bytes,capture_pin=slot_manifest(capture_slot,cap)
+            require(set(cap_rows)==capture_names(capture_slot) and rc==0,"OWNER_CAPTURE_NONPASS")
+            count+=cap_bytes
+        require(state["bytes"]+count<=MAX_TOTAL,"OWNER_BYTE_BUDGET")
+        remaining_seconds(state,clock())
+        state["bytes"]+=count
+        state["slotPins"][f"{num:04d}"]={"call":call_pin,"capture":capture_pin}
+        state["pending"]=None
+        if kind=="SELECTED":state["completedRoles"].append(role_name)
+        save_state(evidence,state)
+        # Nonselected configure test exit codes are genuine; these calls are
+        # never counted as selected coverage.
+        return rc
+    except Exception:
+        state["failed"]=True
+        save_state(evidence,state)
+        raise
+
+def summarize(evidence,config_sha,d,now):
+    """Read-only final census. Covers retained capture slots, not link closure."""
+    state=load_state(evidence,config_sha)
+    remaining_seconds(state,now)
+    expected={a+"-"+r for a,r in C.exact_roles(Path("/")).values()}
+    require(set(state["completedRoles"])==expected,"OWNER_INCOMPLETE_ROLES")
+    calls=private_dir(evidence/"calls");captures=private_dir(evidence/"captures")
+    require({x.name for x in calls.iterdir()}=={f"{n:04d}" for n in range(1,state["calls"]+1)}
+            and {x.name for x in captures.iterdir()}==expected,"OWNER_SLOT_CENSUS")
+    count=0;selected=set();other=0;capture_pins={}
+    for n in range(1,state["calls"]+1):
+        key=f"{n:04d}";slot=private_dir(calls/key);pin=state["slotPins"][key]
+        call_rows,call_bytes,actual_pin=slot_manifest(slot,FILE_CAP)
+        require(actual_pin==pin["call"],"OWNER_SLOT_CHANGED")
+        row,_=bounded_json(slot/"call.json",4096)
+        require(set(row)=={"schema","ordinal","kind","role","exitCode",*FALSE} and
+                row["schema"]=="android-private-link-call-v1" and row["ordinal"]==n and
+                type(row["exitCode"]) is int and all(row[k] is False for k in FALSE),"OWNER_CALL_SCHEMA")
+        if row["kind"]=="SELECTED":
+            r=row["role"]
+            require(r in expected and r not in selected and row["exitCode"]==0,"OWNER_CALL_ROLE")
+            require(pin["capture"] is not None and set(call_rows)=={"call.json","stderr.bin"},"OWNER_CALL_FILES")
+            selected.add(r);capture_pins[r]=pin["capture"]
+        else:
+            require(row["kind"] in ("QUERY","OWNED_NONSHARED") and row["role"] is None,"OWNER_CALL_ROLE")
+            require(pin["capture"] is None and set(call_rows)=={"call.json","stdout.bin","stderr.bin"},"OWNER_CALL_FILES")
+            other+=1
+        count+=call_bytes
+    require(selected==expected,"OWNER_INCOMPLETE_ROLES")
+    for role in expected:
+        slot=private_dir(captures/role);rows,slot_bytes,actual_pin=slot_manifest(slot,FILE_CAP)
+        require(actual_pin==capture_pins[role] and set(rows)==capture_names(slot),"OWNER_SLOT_CHANGED")
+        r,_=bounded_json(slot/"terminal.json",4096)
+        require(r["schema"]=="android-private-lld-capture-terminal-v1" and
+                r["abi"]+"-"+r["role"]==role and r["exitCode"]==0 and
+                r["seedSha256"]==d["seedMetadataSha256"] and r["toolSha256"]==d["toolSha256"] and
+                all(r[k] is False for k in FALSE),"OWNER_TERMINAL_BINDING")
+        require(set(r["materials"])=={"reproduce.tar","link.map","why.txt","trace.txt"},"OWNER_MATERIALS")
+        for name,meta in r["materials"].items():require(C.digest(slot/name)==meta,"OWNER_MATERIAL_CHANGED")
+        count+=slot_bytes
+        require(count<=MAX_TOTAL,"OWNER_BYTE_BUDGET")
+    require(count==state["bytes"],"OWNER_BYTE_CENSUS")
+    return {"schema":"android-private-link-owner-census-v1","configSha256":config_sha,
+            "selectedCaptureSlots":len(selected),"nonselectedCalls":other,
+            "observedPrivateBytes":count,"elapsedNs":now-state["startNs"],
+            "allExpectedCaptureSlotsObserved":True,"actualLinkClosureVerified":False,
+            "relinkVerified":False,"completeCorrespondingSourceVerified":False,
+            "distributionRightsVerified":False,"releaseAuthorized":False}
+
+@contextlib.contextmanager
+def owner_lock(evidence):
+    require(sys.platform=="linux","OWNER_LINUX_ONLY")
+    import fcntl
+    p,_=C.ordinary(evidence/"owner.lock")
+    with p.open("r+b") as f:
+        # Bounded acquisition; caller also checks the persistent global clock.
+        deadline=time.monotonic()+MAX_CHILD_SECONDS
+        while True:
+            try:fcntl.flock(f.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB);break
+            except BlockingIOError:
+                require(time.monotonic()<deadline,"OWNER_LOCK_TIMEOUT")
+                time.sleep(.05)
+        try:yield
+        finally:fcntl.flock(f.fileno(),fcntl.LOCK_UN)
+
+def linux_runner(command,cwd,trace,slot,cap,seconds,tool_sha,env):
+    """Exact original regular ELF fd, bounded private streams and owned pgid."""
+    require(sys.platform=="linux","OWNER_LINUX_ONLY")
+    import resource,signal
+    original=Path(command[0]);_,pre=C.ordinary(original)
+    fd=os.open(original,os.O_RDONLY|os.O_NOFOLLOW)
+    def held_digest():
+        st=os.fstat(fd);require((st.st_dev,st.st_ino,st.st_size)==(pre.st_dev,pre.st_ino,pre.st_size),"OWNER_HELD_TOOL")
+        h=hashlib.sha256();offset=0
+        while offset<st.st_size:
+            b=os.pread(fd,min(1024*1024,st.st_size-offset),offset)
+            require(bool(b),"OWNER_HELD_TOOL");h.update(b);offset+=len(b)
+        require(h.hexdigest()==tool_sha,"OWNER_HELD_TOOL")
+    try:
+        held_digest()
+        def limit():resource.setrlimit(resource.RLIMIT_FSIZE,(cap,cap))
+        with (trace or slot/"stdout.bin").open("xb") as stdout,(slot/"stderr.bin").open("xb") as stderr:
+            child=subprocess.Popen(command,executable=f"/proc/self/fd/{fd}",pass_fds=(fd,),cwd=cwd,stdout=stdout,stderr=stderr,
+                start_new_session=True,preexec_fn=limit,env=env)
+            try:rc=child.wait(timeout=seconds)
+            except subprocess.TimeoutExpired:
+                if child.poll() is None:os.killpg(child.pid,signal.SIGKILL)
+                child.wait(timeout=10)
+                raise ValueError("OWNER_CHILD_TIMEOUT")
+        try:os.killpg(child.pid,0)
+        except ProcessLookupError:pass
+        else:raise ValueError("OWNER_DESCENDANT_UNVERIFIED")
+        held_digest()
+        require(C.digest(original)["sha256"]==tool_sha,"OWNER_NAMED_TOOL")
+        # Only exact public version query may emit a single constrained line.
+        if command[1:]==list(SAFE_QUERY) and rc==0:
+            with (slot/"stdout.bin").open("rb") as f:line=f.read(257)
+            require(len(line)<=256 and bool(re.fullmatch(rb"LLD [0-9]+(?:\.[0-9]+){1,3}(?: \([0-9a-f]{7,64}\))? \(compatible with GNU linkers\)\n?",line)),
+                    "OWNER_QUERY_OUTPUT")
+            # Future actual query shape must be independently matched; no raw path.
+            sys.stdout.buffer.write(line)
+        return rc
+    finally:os.close(fd)
+
+def invoke(config,expected_sha,argv):
+    require(sys.platform=="linux","OWNER_LINUX_ONLY")
+    config=C.canonical(config);d,raw=bounded_json(config,32768);d=config_view(raw,expected_sha)
+    request_scope(os.environ,d)
+    owner=C.canonical(Path(__file__).resolve());capture=C.canonical(Path(C.__file__).resolve())
+    work,evidence,tool=validate_layout(d,config,expected_sha,owner,capture)
+    env=link_environment(d,work)
+    with owner_lock(evidence):
+        return run_one(d,expected_sha,work,evidence,tool,argv,Path.cwd(),
+            lambda a,c,t,s,cap,sec:linux_runner(a,c,t,s,cap,sec,d["toolSha256"],env))
+
+if __name__=="__main__":
+    # This entrypoint is not referenced by any current producer/workflow. It
+    # cannot initialize an owner or install an overlay from ambient inputs.
+    try:
+        require(len(sys.argv)>=5 and sys.argv[1]=="invoke" and sys.argv[4]=="--","OWNER_CLI")
+        sys.exit(invoke(Path(sys.argv[2]),sys.argv[3],sys.argv[5:]))
+    except Exception:
+        print("ANDROID_PRIVATE_LINK_OWNER_NONPASS",file=sys.stderr);sys.exit(125)
