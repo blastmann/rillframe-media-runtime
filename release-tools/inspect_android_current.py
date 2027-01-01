@@ -1,4 +1,5 @@
 """Current main GPL candidate observations only; never distribution admission."""
+import hashlib
 import re
 import struct
 from zipfile import ZipFile
@@ -17,6 +18,40 @@ def flags(value,yes,no):
 def sha(value):
     return type(value) is str and re.fullmatch(r"[0-9a-f]{64}",value) is not None
 
+def source_path(value):
+    need(type(value) is str and 0<len(value)<=4096 and not value.startswith("/") and "\\" not in value and not any(ord(c)<32 or ord(c)==127 for c in value),"current unsafe source path")
+    value.encode("utf-8","strict")
+    parts=value.split("/")
+    need(len(parts)<=128 and all(p not in ("",".","..") and p.casefold()!=".git" for p in parts),"current unsafe source component")
+    return value
+
+def deferred_policy(name,pin,url):
+    if (name,pin,url)==("mpv-android","fdf74f6830c47dbaa8a22ac79726e8303f1db5af","https://github.com/mpv-android/mpv-android.git"):
+        return {"path":"app/src/main/jniLibs","target":"libs/","gitBlob":"2f36f26d381a244aea335c0a8fa6f6d3c6ea5c38","generatedPath":"app/src/main/libs"}
+    return None
+
+def group_inventory(g,pin,url):
+    exact(g,{"group","declaredPin","archiveName","archiveSha256","archiveBytes","tree","gitRepositories","noticeCandidates","originalSourceObserved","deferredGeneratedJniLink"})
+    tree=g["tree"];exact(tree,{"entries","files","payloadBytes","inventorySha256"})
+    need(all(type(tree[k]) is int for k in ("entries","files","payloadBytes")) and 0<tree["files"]<=tree["entries"]<=100000 and 0<=tree["payloadBytes"]<=768*1024*1024 and sha(tree["inventorySha256"]),"current source inventory summary")
+    rows=g["gitRepositories"]
+    need(type(rows) is list and len(rows)<=128,"current Git repository observation bound")
+    if url.endswith(".git"):
+        need(bool(rows),"current Git root observation missing")
+        seen=set();links=0
+        for i,r in enumerate(rows):
+            exact(r,{"path","commit","tree","commitBodySha256","treeListingSha256","gitlinks"})
+            path=r["path"]
+            if i==0:need(path=="." and r["commit"]==pin,"current Git root pin")
+            else:source_path(path)
+            need(path not in seen and all(type(r[k]) is str and re.fullmatch(r"[0-9a-f]{40}",r[k]) for k in ("commit","tree")) and all(sha(r[k]) for k in ("commitBodySha256","treeListingSha256")) and type(r["gitlinks"]) is int and 0<=r["gitlinks"]<=127,"current Git observation shape")
+            seen.add(path);links+=r["gitlinks"]
+        need(links==len(rows)-1,"current Git recursive observation count")
+    else:need(not rows,"unexpected Git observations for release archive")
+    policy=deferred_policy(g["group"],pin,url)
+    need(g["deferredGeneratedJniLink"]==policy and (g["group"]!="mpv-android" or policy is not None),"current deferred JNI policy")
+    return tree["payloadBytes"]
+
 def elf(raw,abi,player):
     cls=1 if abi=="armeabi-v7a" else 2
     need(len(raw)>=(64 if cls==2 else 52) and raw[:7]==b"\x7fELF"+bytes([cls,1,1]),"current ELF header")
@@ -30,7 +65,7 @@ def elf(raw,abi,player):
         if cls==2:t,f,off,va,pa,filesz,memsz,align=p
         else:t,off,va,pa,filesz,memsz,f,align=p
         if t==1:
-            need(align>=alignment and align&(align-1)==0 and (off-va)%alignment==0 and filesz<=memsz and off+filesz<=len(raw),"current ELF LOAD alignment")
+            need(align>=alignment and align&(align-1)==0 and (off-va)%align==0 and filesz<=memsz and off+filesz<=len(raw),"current ELF LOAD alignment")
             loads+=1
     need(loads>0,"current ELF missing LOAD")
     if not player:return
@@ -59,21 +94,32 @@ def inspect_observations(z,files,m,strict_json,match_bytes):
     need(source["schema"]=="android-source-observation-v1","current source schema");flags(source,yes,no)
     lock={}
     for line in small(z,"build/sources.lock").decode("ascii").splitlines():
-        name,pin,url=line.split(" ");lock[name]=(name+".tar.gz" if url.endswith(".git") else url.rsplit("/",1)[1],pin)
+        name,pin,url=line.split(" ");lock[name]=(name+".tar.gz" if url.endswith(".git") else url.rsplit("/",1)[1],pin,url)
     groups=source["groups"];need(type(groups) is list and len(groups)==len(lock)==16,"current source groups")
-    seen=set();notices=set()
+    seen=set();notices=set();payload=0
     for g in groups:
         name=g["group"];need(name in lock and name not in seen,"current source group");seen.add(name)
-        archive,pin=lock[name];r=m["sources"][archive]
+        archive,pin,url=lock[name];r=m["sources"][archive]
+        payload+=group_inventory(g,pin,url)
         need(g["archiveName"]==archive and g["declaredPin"]==pin and g["originalSourceObserved"] is True and type(g["archiveBytes"]) is int and g["archiveBytes"]==r["bytes"] and g["archiveSha256"]==r["sha256"],"current source archive identity")
         need(g==strict_json(small(z,"build/source-evidence-"+name+".json")),"current per-group receipt mismatch")
         ns=g["noticeCandidates"];need(type(ns) is list and 0<len(ns)<=256,"current notice count")
+        group_notice_bytes=0;source_paths=set();leaf_names=set()
         for n in ns:
             exact(n,{"sourcePath","outputName","bytes","sha256","kind"})
-            leaf=n["outputName"];need(type(leaf) is str and re.fullmatch(r"[A-Za-z0-9_.+-]+",leaf) and leaf not in (".",".."),"current notice leaf")
+            path=source_path(n["sourcePath"]);leaf=source_path(n["outputName"])
+            need("/" not in leaf and type(n["bytes"]) is int and 0<n["bytes"]<=4*1024*1024 and sha(n["sha256"]),"current notice leaf")
+            embedded={"lua":"doc/readme.html","gas-preprocessor":"gas-preprocessor.pl"}
+            expected_kind="embedded_candidate" if embedded.get(name)==path else "named_notice_candidate"
+            expected_leaf=("embedded-" if expected_kind=="embedded_candidate" else "nested-")+hashlib.sha256(path.encode()).hexdigest()[:24] if expected_kind=="embedded_candidate" or "/" in path else path
+            need(leaf==expected_leaf and n["kind"]==expected_kind and (expected_kind=="embedded_candidate" or re.match(r"(?i)^(licen[cs]e|copying|copyright|notice)",path.rsplit("/",1)[-1])),"current notice source projection")
+            need(path not in source_paths and leaf.casefold() not in leaf_names,"current notice alias")
+            source_paths.add(path);leaf_names.add(leaf.casefold());group_notice_bytes+=n["bytes"]
             key=name+"/"+leaf;need(key not in notices and key in m["observed_notices"] and n["kind"] in ("embedded_candidate","named_notice_candidate"),"current notice identity")
+            need(m["observed_notices"][key]=={k:n[k] for k in ("bytes","sha256")},"current notice manifest mismatch")
             notices.add(key);match_bytes(z,files,"licenses/"+key,{k:n[k] for k in ("bytes","sha256")})
-    need(seen==set(lock) and notices==set(m["observed_notices"]),"current source notice coverage")
+        need(group_notice_bytes<=32*1024*1024,"current notice aggregate")
+    need(seen==set(lock) and notices==set(m["observed_notices"]) and len(notices)<=256 and payload<=2*1024*1024*1024,"current source notice coverage")
     for name,k in (("mpv-android-applied.patch","appliedPatchSha256"),("end-file-reason.patch","declaredPatchSha256")):
         need(sha(source[k]) and entry_digest(z,"build/"+name)==source[k],"current patch observation")
     generated=set()

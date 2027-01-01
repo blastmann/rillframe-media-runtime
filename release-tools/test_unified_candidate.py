@@ -286,12 +286,21 @@ class CurrentAndroidReview(unittest.TestCase):
         elf(raw,"arm64-v8a",True)
         bad=bytearray(raw);struct.pack_into("<Q",bad,112,4096)
         with self.assertRaises(ValueError):elf(bad,"arm64-v8a",True)
+        bad=bytearray(raw);struct.pack_into("<Q",bad,112,32768);struct.pack_into("<Q",bad,88,16384)
+        with self.assertRaises(ValueError):elf(bad,"arm64-v8a",True)
         bad=bytearray(raw);bad[off+24+4]=0
         with self.assertRaises(ValueError):elf(bad,"arm64-v8a",True)
 
     def test_complete_current_observation_and_tamper(self):
-        from inspect_android_current import JNI
+        from inspect_android_current import JNI,deferred_policy
         f,manifest=android_fixture()
+        old=b"git0 "+b"b"*40+b" https://example.invalid/git0.git"
+        actual=b"mpv-android fdf74f6830c47dbaa8a22ac79726e8303f1db5af https://github.com/mpv-android/mpv-android.git"
+        f["build/sources.lock"]=f["build/sources.lock"].replace(old,actual)
+        manifest["source_lock"]=row(f["build/sources.lock"])
+        f["sources/mpv-android.tar.gz"]=f.pop("sources/git0.tar.gz")
+        manifest["sources"]["mpv-android.tar.gz"]=manifest["sources"].pop("git0.tar.gz")
+        manifest["sources"]["mpv-android.tar.gz"]["declared_pin"]="fdf74f6830c47dbaa8a22ac79726e8303f1db5af"
         groups=[];notices={}
         for line in f["build/sources.lock"].decode().splitlines():
             name,pin,url=line.split(" ");archive=name+".tar.gz"
@@ -299,6 +308,7 @@ class CurrentAndroidReview(unittest.TestCase):
             notice=b"notice "+name.encode();key=name+"/LICENSE";f["licenses/"+key]=notice
             notices[key]=row(notice)
             g={"group":name,"archiveName":archive,"declaredPin":pin,"originalSourceObserved":True,"archiveBytes":r["bytes"],"archiveSha256":r["sha256"],"noticeCandidates":[{"sourcePath":"LICENSE","outputName":"LICENSE","kind":"named_notice_candidate",**row(notice)}]}
+            g.update(tree={"entries":2,"files":1,"payloadBytes":len(notice),"inventorySha256":"a"*64},gitRepositories=[{"path":".","commit":pin,"tree":"c"*40,"commitBodySha256":"a"*64,"treeListingSha256":"b"*64,"gitlinks":0}] if url.endswith(".git") else [],deferredGeneratedJniLink=deferred_policy(name,pin,url))
             f["build/source-evidence-"+name+".json"]=encode(g);groups.append(g)
         del f["licenses/fixture/LICENSE"];manifest["observed_notices"]=notices
         f["build/mpv-android-applied.patch"]=b"applied";f["build/end-file-reason.patch"]=b"declared"
@@ -337,3 +347,32 @@ class CurrentAndroidReview(unittest.TestCase):
         for path,changed in (("build/source-evidence.json",{**source,"releaseAuthorized":True}),("build/native-link-observation.json",{**rec,"actualStaticLinkInputsVerified":True}),("build/source-evidence.json",{**source,"groups":groups[:-1]}),("build/native-link-observation.json",{**rec,"libraries":rec["libraries"][:-1]})):
             bad=dict(f);bad[path]=encode(changed)
             with self.assertRaises(ValueError):inspect(bad)
+
+        # The aggregate and per-group copies agree, but omitted or fabricated
+        # observations must still fail the current schema.
+        for key in ("tree","gitRepositories","deferredGeneratedJniLink"):
+            badgroups=copy.deepcopy(groups);del badgroups[0][key]
+            bad=dict(f);bad["build/source-evidence.json"]=encode({**source,"groups":badgroups});bad["build/source-evidence-"+badgroups[0]["group"]+".json"]=encode(badgroups[0])
+            with self.assertRaises(ValueError):inspect(bad)
+        for change in (lambda g:g["tree"].update(entries=True),lambda g:g["gitRepositories"][0].update(commit="a"*40),lambda g:g.update(deferredGeneratedJniLink=None),lambda g:g["noticeCandidates"][0].update(sourcePath="../LICENSE")):
+            badgroups=copy.deepcopy(groups);g=next(g for g in badgroups if g["group"]=="mpv-android");change(g)
+            bad=dict(f);bad["build/source-evidence.json"]=encode({**source,"groups":badgroups});bad["build/source-evidence-mpv-android.json"]=encode(g)
+            with self.assertRaises(ValueError):inspect(bad)
+
+    def test_current_official_recipe_exact_head_and_bytes(self):
+        import base64
+        recipe={"android/"+n:n for n in ("build.sh","package.py","sources.lock","end-file-reason.patch","test_track_snapshot_wire.cpp","test_track_snapshot_wire.py","source_cache.py","candidate_manifest.py","source_evidence.py","licence_profile.py")}
+        recipe.update({".github/workflows/android.yml":"android.yml","LICENSE":"LICENSE","docs/experiments/workflows/build-runtime-candidate.yml":"build-runtime-candidate.yml"})
+        f={"build/"+n:p.encode() for p,n in recipe.items()}
+        def official(endpoint):
+            prefix=f"repos/{m.REPO}/contents/";suffix="?ref="+HEAD
+            self.assertTrue(endpoint.startswith(prefix) and endpoint.endswith(suffix))
+            path=endpoint[len(prefix):-len(suffix)];raw=path.encode()
+            return {"type":"file","path":path,"encoding":"base64","size":len(raw),"content":base64.b64encode(raw).decode()}
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"candidate.zip";p.write_bytes(zip_bytes(f))
+            with patch.object(m,"api",side_effect=official) as api:
+                m.verify_current_recipe(p,HEAD);self.assertEqual(api.call_count,len(recipe))
+            for change in ({"path":"other"},{"encoding":"utf-8"},{"content":"YmFk","size":3}):
+                with patch.object(m,"api",side_effect=lambda endpoint:{**official(endpoint),**change}):
+                    with self.assertRaises(ValueError):m.verify_current_recipe(p,HEAD)
