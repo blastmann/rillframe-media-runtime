@@ -286,7 +286,7 @@ class CurrentAndroidReview(unittest.TestCase):
         elf(raw,"arm64-v8a",True)
         bad=bytearray(raw);struct.pack_into("<Q",bad,112,4096)
         with self.assertRaises(ValueError):elf(bad,"arm64-v8a",True)
-        bad=bytearray(raw);struct.pack_into("<Q",bad,112,32768);struct.pack_into("<Q",bad,88,16384)
+        bad=bytearray(raw);struct.pack_into("<Q",bad,112,32768);struct.pack_into("<Q",bad,80,16384)
         with self.assertRaises(ValueError):elf(bad,"arm64-v8a",True)
         bad=bytearray(raw);bad[off+24+4]=0
         with self.assertRaises(ValueError):elf(bad,"arm64-v8a",True)
