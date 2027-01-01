@@ -296,6 +296,20 @@ launcher still fails closed.
 GCC_VERSION_SHAPE describes a matching argument pattern only. Neither
 the path nor its hash is exported.
 
+Pinned libass 49f9be0b configure.ac uses LT_INIT. Libtool 2.4.7
+_LT_PATH_LD_GNU calls the linker with -v and its GNU-interface
+capability tests call --help. Trusted observations admit these two
+direct singleton queries only in the exact libass ABI build directory,
+with the pinned configure.ac and same private NDK overlay. They run
+the held linker and record a private nonselected query receipt, rechecked
+in census. The numeric version and two verified help facts (no-whole-
+archive, supported targets: elf) are reconstructed without raw tool
+paths/help. Other directories, response or extra operands, and the
+dormant mode cannot use the new query role. The preexisting direct
+--version uses the same numeric-only projection. No selected output or
+relink credit; all side channels remain refused. Output-scope failures
+project only finite scope, ABI role, token count and query class.
+
 For OWNER_UNKNOWN_OPTION, the launcher retains the first blocked family,
 1-based expanded token ordinal, role, inline or token form, fixed operand
 class and recognized combination. Only a known public constant receives
