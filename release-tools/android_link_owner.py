@@ -46,6 +46,7 @@ DEP_GROUPS=("dav1d","ffmpeg","freetype2","libass","libplacebo","mpv","mbedtls",
 SAFE_QUERY=("--version",)
 # libass 49f9be0b invokes LT_INIT, including two direct Libtool queries.
 LIBASS_QUERY_ARGS=("-v","--help")
+METADATA_QUERY_CAP=64*1024
 LIBASS_CONFIGURE_AC="1760e39ee51199b194c25154dbb4092ce0b7318db37b205a0f8ff2f95c43a12a"
 TRUSTED_MODE="gpl-trusted-public-observation-v1"
 FALSE=C.AUTHORITY
@@ -365,6 +366,42 @@ def libass_arch(cwd, work):
     return next((a for a in C.ARCH if cwd == libass_dir(work,a)), None)
 
 
+def metadata_binding(query, relative):
+    # Record only a bounded lexical work-relative cwd in the private ledger.
+    # This is not a replay input: exact direct metadata has no operands.
+    require(type(query) is str and query in LIBASS_QUERY_ARGS and
+            type(relative) is str and 0<len(relative)<=512 and
+            (relative=="." or all(re.fullmatch(r"[A-Za-z0-9_.+-]{1,128}",part)
+                                  and part not in (".","..") for part in relative.split("/"))),
+            "OWNER_METADATA_SCOPE")
+    return sha(json.dumps({"argv":[query],"cwd":relative},sort_keys=True,separators=(",",":")).encode())
+
+
+@contextlib.contextmanager
+def held_metadata_cwd(cwd, work):
+    # The trusted runner is not an adversarial sandbox. Hold and recheck
+    # the ordinary directory identity over the exact no-input child.
+    cwd=C.canonical(cwd);work=C.canonical(work)
+    require(C.beneath(cwd,work),"OWNER_METADATA_SCOPE")
+    before=cwd.stat()
+    require(stat.S_ISDIR(before.st_mode),"OWNER_METADATA_SCOPE")
+    fd=None
+    try:
+        if sys.platform=="linux":
+            require(before.st_uid==os.getuid() and not before.st_mode&0o022,
+                    "OWNER_METADATA_SCOPE")
+            fd=os.open(cwd,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            require(os.path.samestat(before,os.fstat(fd)),"OWNER_METADATA_SCOPE")
+        yield
+        after=C.canonical(cwd).stat()
+        require(stat.S_ISDIR(after.st_mode) and os.path.samestat(before,after) and
+                (fd is None or (os.path.samestat(after,os.fstat(fd)) and
+                               after.st_uid==os.getuid() and not after.st_mode&0o022)),
+                "OWNER_METADATA_SCOPE")
+    finally:
+        if fd is not None:os.close(fd)
+
+
 class OutputRefused(ValueError):
     def __init__(self, args, out, cwd, work, responses):
         super().__init__("OWNER_OUTPUT_SCOPE")
@@ -386,7 +423,7 @@ def public_output(row):
     return dict(row)
 
 
-def classify(argv,cwd,work):
+def classify(argv,cwd,work,*,trusted_metadata=False):
     """Selected output, owned nonshared output or the exact XML test module.
     Nonselected is never evidence of actual link closure."""
     cwd=C.canonical(cwd);work=C.canonical(work)
@@ -404,6 +441,9 @@ def classify(argv,cwd,work):
             require(C.digest(cwd.parent/"configure.ac")["sha256"]==LIBASS_CONFIGURE_AC,
                     "SOURCE_CHANGED")
             return ("LIBASS_QUERY",None,sha((binding+LIBASS_CONFIGURE_AC).encode()))
+        if trusted_metadata:
+            require(cwd.is_dir(),"OWNER_METADATA_SCOPE")
+            return ("METADATA_QUERY",None,metadata_binding(args[0],cwd.relative_to(work).as_posix()))
     out=C.command_output(args,cwd)
     if out is None or not C.beneath(out,work):
         raise OutputRefused(args,out,cwd,work,responses)
@@ -579,13 +619,19 @@ def run_one(d,config_sha,work,evidence,tool,argv,cwd,runner,clock=time.monotonic
     try:
         remaining_seconds(state,clock())
         require(state["calls"]<MAX_CALLS,"OWNER_CALL_LIMIT")
-        kind,role,binding=classify(argv,cwd,work)
+        trusted_metadata = d.get("mode")==TRUSTED_MODE
+        kind,role,binding=classify(argv,cwd,work,trusted_metadata=trusted_metadata)
         role_name=None if role is None else "-".join(role)
         extra = {}
         if kind == "LIBASS_QUERY":
             require(d.get("mode")==TRUSTED_MODE and d["toolSha256"]==GPL_LINKER_SHA
                     and ndk_overlay(work,evidence), "OWNER_OUTPUT_SCOPE")
             extra["libassQuery"] = dict(arch=libass_arch(cwd,work), query=argv[0], binding=binding)
+        if kind == "METADATA_QUERY":
+            require(trusted_metadata and d["toolSha256"]==GPL_LINKER_SHA
+                    and C.digest(tool)["sha256"]==GPL_LINKER_SHA and ndk_overlay(work,evidence),
+                    "OWNER_METADATA_SCOPE")
+            extra["metadataQuery"] = dict(query=argv[0],cwd=cwd.relative_to(work).as_posix(),binding=binding)
         if kind == "XML_TEST_MODULE":
             require(d["toolSha256"] == GPL_LINKER_SHA and ndk_overlay(work,evidence)
                     and not (cwd/"testdso.so").exists(), "OWNER_UNKNOWN_SHARED")
@@ -602,6 +648,7 @@ def run_one(d,config_sha,work,evidence,tool,argv,cwd,runner,clock=time.monotonic
         available=min(MAX_TOTAL-state["bytes"],shutil.disk_usage(evidence).free-MIN_DISK_RESERVE)
         cap=min(FILE_CAP,available//(MAX_PRIVATE_FILES+2))
         require(cap>=C.MAX_RESPONSE,"OWNER_BYTE_BUDGET")
+        if kind=="METADATA_QUERY":cap=min(cap,METADATA_QUERY_CAP)
         num=state["calls"]+1
         state["calls"]=num;state["pending"]={"ordinal":num,"kind":kind,"role":role_name}
         save_state(evidence,state)
@@ -613,16 +660,21 @@ def run_one(d,config_sha,work,evidence,tool,argv,cwd,runner,clock=time.monotonic
         # capture receives unchanged raw argv/response. Unknown never executes.
         def run(command,where,trace):
             require(command[0]==str(tool),"OWNER_EXEC_TOOL")
-            require(classify(argv,cwd,work)==(kind,role,binding),"OWNER_RSP_BINDING_CHANGED")
-            rc=runner(command,where,trace,call_slot,cap,remaining_seconds(state,clock()))
-            require(classify(argv,cwd,work)==(kind,role,binding),"OWNER_RSP_BINDING_CHANGED")
+            require(classify(argv,cwd,work,trusted_metadata=trusted_metadata)==(kind,role,binding),"OWNER_RSP_BINDING_CHANGED")
+            if kind=="METADATA_QUERY":
+                require(where==cwd and trace is None,"OWNER_METADATA_SCOPE")
+                with held_metadata_cwd(cwd,work):
+                    rc=runner(command,where,trace,call_slot,cap,remaining_seconds(state,clock()))
+            else:
+                rc=runner(command,where,trace,call_slot,cap,remaining_seconds(state,clock()))
+            require(classify(argv,cwd,work,trusted_metadata=trusted_metadata)==(kind,role,binding),"OWNER_RSP_BINDING_CHANGED")
             return rc
         if kind=="SELECTED":
             rc=C.observe(tool,d["toolSha256"],work,evidence/"captures",
                          d["seedMetadataSha256"],argv,cwd,run)
         else:
             rc=run([str(tool),*argv],cwd,None)
-        if kind == "LIBASS_QUERY":
+        if kind in ("LIBASS_QUERY","METADATA_QUERY"):
             require(rc == 0, "OWNER_CAPTURE_NONPASS")
         if kind == "XML_TEST_MODULE":
             require(rc == 0, "OWNER_CAPTURE_NONPASS")
@@ -632,6 +684,9 @@ def run_one(d,config_sha,work,evidence,tool,argv,cwd,runner,clock=time.monotonic
         call_rows,count,call_pin=slot_manifest(call_slot,cap)
         require(set(call_rows)==({"call.json","stderr.bin"} if kind=="SELECTED" else
                                  {"call.json","stdout.bin","stderr.bin"}),"OWNER_CALL_FILES")
+        if kind=="METADATA_QUERY":
+            require(0<call_rows["stdout.bin"]["bytes"]<=METADATA_QUERY_CAP and
+                    call_rows["stderr.bin"]["bytes"]==0,"OWNER_METADATA_SCOPE")
         capture_pin=None
         if capture_slot is not None:
             cap_rows,cap_bytes,capture_pin=slot_manifest(capture_slot,cap)
@@ -678,6 +733,21 @@ def summarize(evidence,config_sha,d,now):
             require(ndk_overlay(work,evidence) and
                     classify([record["query"]],libass_dir(work,record["arch"]),work)
                     ==("LIBASS_QUERY",None,record["binding"]), "OWNER_CALL_SCHEMA")
+        if row.get("kind") == "METADATA_QUERY":
+            record=row.pop("metadataQuery",None)
+            require(type(record) is dict and set(record)=={"query","cwd","binding"} and
+                    row["exitCode"]==0 and d.get("mode")==TRUSTED_MODE and
+                    d["toolSha256"]==GPL_LINKER_SHA and "dav1d" not in row and
+                    set(call_rows)=={"call.json","stdout.bin","stderr.bin"} and
+                    0<call_rows["stdout.bin"]["bytes"]<=METADATA_QUERY_CAP and
+                    call_rows["stderr.bin"]["bytes"]==0,"OWNER_CALL_SCHEMA")
+            work=Path(d["work"])
+            require(ndk_overlay(work,evidence) and
+                    metadata_binding(record["query"],record["cwd"])==record["binding"] and
+                    not libass_arch(work/record["cwd"],work),"OWNER_CALL_SCHEMA")
+            # Cwd was canonical, owned and reclassified before/after execution.
+            # A private metadata query can run from a temporary work directory;
+            # no downstream input, replay or selected role depends on it.
         if row.get("kind") == "XML_TEST_MODULE":
             record = row.pop("xmlTest", None)
             require(type(record) is dict and set(record) == {"arch","binding","output"}
@@ -708,7 +778,7 @@ def summarize(evidence,config_sha,d,now):
             require(pin["capture"] is not None and set(call_rows)=={"call.json","stderr.bin"},"OWNER_CALL_FILES")
             selected.add(r);capture_pins[r]=pin["capture"]
         else:
-            require(row["kind"] in ("QUERY","OWNED_NONSHARED","XML_TEST_MODULE","LIBASS_QUERY") and row["role"] is None,"OWNER_CALL_ROLE")
+            require(row["kind"] in ("QUERY","OWNED_NONSHARED","XML_TEST_MODULE","LIBASS_QUERY","METADATA_QUERY") and row["role"] is None,"OWNER_CALL_ROLE")
             require(pin["capture"] is None and set(call_rows)=={"call.json","stdout.bin","stderr.bin"},"OWNER_CALL_FILES")
             other+=1
         count+=call_bytes
