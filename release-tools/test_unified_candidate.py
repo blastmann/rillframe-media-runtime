@@ -240,3 +240,100 @@ class CandidateReview(unittest.TestCase):
 
 
 if __name__=="__main__":unittest.main()
+
+
+class CurrentAndroidReview(unittest.TestCase):
+    def test_current_job_explicit_and_exclusive(self):
+        run,jobs=run_fixture("android","success")
+        run.update(path=m.CURRENT_ANDROID_WORKFLOW,workflow_id=m.CURRENT_ANDROID_WORKFLOW_ID)
+        job=jobs["jobs"][1];job["name"]="build"
+        job["steps"]=[{"name":n,"status":"completed","conclusion":"success"} for n in m.CURRENT_ANDROID_STEPS|{m.UPLOAD}]
+        jobs={"total_count":1,"jobs":[job]}
+        self.assertEqual(m.validate_run(run,jobs,RUN,HEAD,"android",current_android=True),2)
+        for rchange,jchange in (({"head_branch":"other"},{}),({"run_attempt":2},{}),({"conclusion":"failure"},{}),({"workflow_id":m.WORKFLOW_ID},{}),({"head_sha":"b"*40},{}),({},{"name":"android / build"}),({},{"conclusion":"failure"})):
+            r,j=copy.deepcopy(run),copy.deepcopy(jobs);r.update(rchange);j["jobs"][0].update(jchange)
+            with self.assertRaises(ValueError):m.validate_run(r,j,RUN,HEAD,"android",current_android=True)
+        for name in m.CURRENT_ANDROID_STEPS|{m.UPLOAD}:
+            j=copy.deepcopy(jobs)
+            next(x for x in j["jobs"][0]["steps"] if x["name"]==name)["conclusion"]="skipped"
+            with self.assertRaises(ValueError):m.validate_run(run,j,RUN,HEAD,"android",current_android=True)
+        with self.assertRaises(ValueError):m.validate_run(run,jobs,RUN,HEAD,"android")
+        with self.assertRaises(ValueError):m.validate_run(run,jobs,RUN,HEAD,"android",current_android=True,android_lgpl=True)
+
+    def test_current_artifact_observation_required(self):
+        f,manifest=android_fixture()
+        f["build/fresh-candidate.json"]=encode(manifest);f["SHA256SUMS"]=sums(f)
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"candidate.zip";p.write_bytes(zip_bytes(f))
+            self.assertTrue(m.inspect(p,None,"android",VERSION,HEAD,RUN,candidate_name("android")))
+            with self.assertRaises(KeyError):m.inspect(p,None,"android",VERSION,HEAD,RUN,candidate_name("android"),current_android=True)
+
+    def test_current_elf_load_alignment_and_exports(self):
+        from inspect_android_current import elf,JNI
+        # Minimal structurally valid ELF64 fixture; one LOAD, dynsym + strings.
+        strings=b"\0";syms=bytearray(24)
+        for name in sorted(JNI):
+            off=len(strings);strings+=("Java_is_xyz_mpv_MPVLib_"+name).encode()+b"\0"
+            syms+=struct.pack("<IBBHQQ",off,0x12,0,1,0,0)
+        raw=bytearray(120+3*64+len(syms)+len(strings))
+        raw[:7]=b"\x7fELF\x02\x01\x01"
+        struct.pack_into("<HHIQQQIHHHHHH",raw,16,3,183,1,0,64,120,0,64,56,1,64,3,0)
+        struct.pack_into("<IIQQQQQQ",raw,64,1,0,0,0,0,len(raw),len(raw),16384)
+        off=120+3*64
+        struct.pack_into("<IIQQQQIIQQ",raw,184,0,11,0,0,off,len(syms),2,0,8,24)
+        struct.pack_into("<IIQQQQIIQQ",raw,248,0,3,0,0,off+len(syms),len(strings),0,0,1,0)
+        raw[off:off+len(syms)]=syms;raw[off+len(syms):]=strings
+        elf(raw,"arm64-v8a",True)
+        bad=bytearray(raw);struct.pack_into("<Q",bad,112,4096)
+        with self.assertRaises(ValueError):elf(bad,"arm64-v8a",True)
+        bad=bytearray(raw);bad[off+24+4]=0
+        with self.assertRaises(ValueError):elf(bad,"arm64-v8a",True)
+
+    def test_complete_current_observation_and_tamper(self):
+        from inspect_android_current import JNI
+        f,manifest=android_fixture()
+        groups=[];notices={}
+        for line in f["build/sources.lock"].decode().splitlines():
+            name,pin,url=line.split(" ");archive=name+".tar.gz"
+            r=manifest["sources"][archive]
+            notice=b"notice "+name.encode();key=name+"/LICENSE";f["licenses/"+key]=notice
+            notices[key]=row(notice)
+            g={"group":name,"archiveName":archive,"declaredPin":pin,"originalSourceObserved":True,"archiveBytes":r["bytes"],"archiveSha256":r["sha256"],"noticeCandidates":[{"sourcePath":"LICENSE","outputName":"LICENSE","kind":"named_notice_candidate",**row(notice)}]}
+            f["build/source-evidence-"+name+".json"]=encode(g);groups.append(g)
+        del f["licenses/fixture/LICENSE"];manifest["observed_notices"]=notices
+        f["build/mpv-android-applied.patch"]=b"applied";f["build/end-file-reason.patch"]=b"declared"
+        source={"schema":"android-source-observation-v1","groups":groups,"appliedPatchSha256":sha(b"applied"),"declaredPatchSha256":sha(b"declared"),"allDeclaredSourceArchivesObserved":True,"allDeclaredGroupsHaveNoticeCandidates":True,**{k:False for k in ("fullCorrespondingSourceVerified","noticeCompletenessVerified","distributionRightsReviewed","actualLinkClosureVerified","relinkVerified","releaseAuthorized")}}
+        f["build/source-evidence.json"]=encode(source)
+        for arch in ("arm64","armv7l","x86_64"):
+            files={}
+            for n in ("crossfile.txt","ffmpeg-config.mak","mpv-meson-dependencies.json","mpv-meson-targets.json","mpv-meson-buildoptions.json","mpv-configured-ninja-commands.txt"):
+                name="generated-"+arch+"-"+n;f["build/"+name]=name.encode();files[name]=row(name.encode())
+            f["build/generated-"+arch+".json"]=encode({"schema":"android-generated-build-observation-v1","architecture":arch,"files":files,"configuredNinjaGraphObserved":True,"actualLinkCommandVerified":False,"actualLinkClosureVerified":False})
+        native={}
+        for n in m.NATIVES:
+            abi=n.split("/")[1];small32=abi=="armeabi-v7a";eh=52 if small32 else 64;ph=32 if small32 else 56;sh=40 if small32 else 64;so=eh+ph;off=so+3*sh
+            strings=b"\0";syms=bytearray(16 if small32 else 24)
+            for name in sorted(JNI):
+                pos=len(strings);strings+=("Java_is_xyz_mpv_MPVLib_"+name).encode()+b"\0"
+                syms+=struct.pack("<IIIBBH",pos,0,0,0x12,0,1) if small32 else struct.pack("<IBBHQQ",pos,0x12,0,1,0,0)
+            raw=bytearray(off+len(syms)+len(strings));raw[:7]=b"\x7fELF"+bytes([1 if small32 else 2,1,1])
+            struct.pack_into("<HHIIIIIHHHHHH" if small32 else "<HHIQQQIHHHHHH",raw,16,3,m.ABIS[abi],1,0,eh,so,0,eh,ph,1,sh,3,0)
+            if small32:struct.pack_into("<IIIIIIII",raw,eh,1,0,0,0,len(raw),len(raw),0,4096)
+            else:struct.pack_into("<IIQQQQQQ",raw,eh,1,0,0,0,0,len(raw),len(raw),16384)
+            fmt="<IIIIIIIIII" if small32 else "<IIQQQQIIQQ"
+            struct.pack_into(fmt,raw,so+sh,0,11,0,0,off,len(syms),2,0,4,16 if small32 else 24)
+            struct.pack_into(fmt,raw,so+2*sh,0,3,0,0,off+len(syms),len(strings),0,0,1,0)
+            raw[off:off+len(syms)]=syms;raw[off+len(syms):]=strings;native[n]=bytes(raw)
+        f["android-runtime.zip"]=zip_bytes(native);f["libraries.sha256"]=sums(native)
+        manifest["runtime_zip"]=row(f["android-runtime.zip"]);manifest["native_libraries_sha256"]={n:sha(b) for n,b in native.items()}
+        rec={"schema":"android-native-dynamic-observation-v1","libraries":[{"library":n,**row(b),"needed":[],"dynamicReportSha256":"a"*64} for n,b in native.items()],"actualDynamicDependenciesObserved":True,"deferredGeneratedJniLinkResolved":True,**{k:False for k in ("actualStaticLinkInputsVerified","actualLinkClosureVerified","relinkVerified","releaseAuthorized")}}
+        f["build/native-link-observation.json"]=encode(rec);f["build/fresh-candidate.json"]=encode(manifest)
+        def inspect(candidate):
+            files=dict(candidate);files["SHA256SUMS"]=sums(files)
+            with tempfile.TemporaryDirectory() as d:
+                p=Path(d)/"c.zip";p.write_bytes(zip_bytes(files))
+                return m.inspect(p,None,"android",VERSION,HEAD,RUN,candidate_name("android"),current_android=True)
+        result=inspect(f);self.assertTrue(result["androidPlayerJniExportsVerified"]);self.assertEqual(result["androidDeclaredSourceGroupsObserved"],16)
+        for path,changed in (("build/source-evidence.json",{**source,"releaseAuthorized":True}),("build/native-link-observation.json",{**rec,"actualStaticLinkInputsVerified":True}),("build/source-evidence.json",{**source,"groups":groups[:-1]}),("build/native-link-observation.json",{**rec,"libraries":rec["libraries"][:-1]})):
+            bad=dict(f);bad[path]=encode(changed)
+            with self.assertRaises(ValueError):inspect(bad)
