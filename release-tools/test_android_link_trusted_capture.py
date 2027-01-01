@@ -515,6 +515,91 @@ class SupervisionTests(unittest.TestCase):
         for code in ("PROC_BOUND","PROC_STAT","PROC_PID","PROC_OWNER","PROC_LIMIT_ROWS"):
             self.assertEqual(A.Result.reason(T.Refused(code)),code)
 
+    def test_held_pidfd_only_exact_detached_terminal_stat(self):
+        from android_link_trusted_scope import exited_terminal_row, PROC_STAT_STATES
+        import select
+        child = subprocess.Popen(["/bin/sleep", "5"], start_new_session=True)
+        fd = os.pidfd_open(child.pid)
+        try:
+            prior = T.proc_record(child.pid, os.getuid())
+            raw = T.proc_read(Path(f"/proc/{child.pid}/stat"))
+            left, _, tail = raw.rpartition(")")
+            fields = tail.split()
+            self.assertEqual(len(fields), 50)
+            def shaped(state="X", ppid="0", group="-1", sid="-1", start=None):
+                values = [state, ppid, group, sid] + fields[4:]
+                if start is not None: values[19] = str(start)
+                return left+") "+" ".join(values)+"\n"
+            self.assertEqual(PROC_STAT_STATES,frozenset("RSDTtXZPI"))
+            for state in sorted(PROC_STAT_STATES):
+                self.assertFalse(exited_terminal_row(shaped(state), prior, fd))
+                self.assertRaisesRegex(T.Refused,"PROC_STAT", T.parse_proc_stat, shaped(state))
+            child.terminate(); child.wait(timeout=3)
+            for state in sorted(PROC_STAT_STATES):
+                candidate = shaped(state)
+                self.assertTrue(exited_terminal_row(candidate, prior, fd))
+                self.assertRaisesRegex(T.Refused,"PROC_STAT", T.parse_proc_stat,candidate)
+            for candidate in ("", shaped("Q"), shaped("x"), shaped("RR"), shaped(ppid="1"), shaped(group="0"),
+                              shaped(sid="1"), shaped(start=prior["start"]+1),
+                              shaped()+" 1", shaped().rsplit(None,1)[0], shaped().replace(" -1", " secret",1),
+                              shaped().replace(left,left.replace(str(child.pid),str(child.pid+1),1),1)):
+                self.assertFalse(exited_terminal_row(candidate, prior, fd))
+            self.assertFalse(exited_terminal_row(shaped(),dict(prior,start=prior["start"]+1),fd))
+            self.assertFalse(exited_terminal_row(shaped(),dict(prior,pid=child.pid+1),fd))
+            # A hangup/error/invalid or mismatched descriptor is not the
+            # exact readable pidfd. State chars alone grant nothing.
+            for poll_rows in ([],[(fd,select.POLLHUP)],[(fd,select.POLLIN|select.POLLERR)],
+                              [(fd,select.POLLNVAL)],[(fd+1,select.POLLIN)],
+                              [(fd,select.POLLIN),(fd+1,select.POLLIN)]):
+                with patch.object(select,"poll") as poll:
+                    poll.return_value.poll.return_value=poll_rows
+                    self.assertFalse(exited_terminal_row(shaped("R"),prior,fd))
+        finally:
+            if child.poll() is None: child.kill(); child.wait(timeout=3)
+            os.close(fd)
+
+    def test_native_proc_record_pinned_terminal_boundary(self):
+        import android_link_trusted_scope as S
+        # Perform actual proc directory, pidfd and proc stat file binding.
+        # Inject only the terminal stat bytes at the held-read boundary,
+        # separately reproduced against the real kernel in a churn probe.
+        for state, variant, allowed in (("X", "exact", True), ("Z", "exact", True),
+                                      ("R", "exact", True), ("R", "wrong_start", False),
+                                      ("X", "partial", False), ("R", "still_live", False),
+                                      ("Q", "exact", False)):
+            with self.subTest(state=state,variant=variant):
+                child=subprocess.Popen(["/bin/sleep","5"],start_new_session=True)
+                held=os.pidfd_open(child.pid)
+                try:
+                    prior=T.proc_record(child.pid,os.getuid())
+                    self.assertEqual(S.native_proc_record(child.pid,os.getuid(),prior,held),prior)
+                    self.assertEqual(S.native_proc_record(child.pid,os.getuid(),prior),prior)
+                    raw=T.proc_read(Path(f"/proc/{child.pid}/stat"))
+                    left,_,tail=raw.rpartition(")"); fields=tail.split()
+                    fields[:4]=[state,"0","-1","-1"]
+                    if variant=="wrong_start": fields[19]=str(prior["start"]+1)
+                    if variant=="partial": fields=fields[:-1]
+                    terminal=(left+") "+" ".join(fields)+"\n").encode("ascii")
+                    real_fdopen=os.fdopen
+                    class Stream:
+                        def __init__(self, fd, mode): self.real=real_fdopen(fd,mode)
+                        def __enter__(self): return self
+                        def __exit__(self,*exc): self.real.close()
+                        def read(self, cap):
+                            self.assert_bound()
+                            if variant!="still_live":child.terminate(); child.wait(timeout=3)
+                            return terminal
+                        def assert_bound(self):
+                            self_path=os.readlink(f"/proc/self/fd/{self.real.fileno()}")
+                            if self_path!=f"/proc/{child.pid}/stat":raise AssertionError(self_path)
+                    with patch.object(os,"fdopen",Stream):
+                        if allowed:self.assertIsNone(S.native_proc_record(child.pid,os.getuid(),prior,held))
+                        else:self.assertRaisesRegex(T.Refused,"PROC_STAT",S.native_proc_record,
+                                                    child.pid,os.getuid(),prior,held)
+                finally:
+                    if child.poll() is None:child.kill();child.wait(timeout=3)
+                    os.close(held)
+
     def test_sampling_failure_distinguishes_cleanup_signal(self):
         failure = {}
         real=A.sample_evidence
@@ -593,7 +678,13 @@ class SupervisionTests(unittest.TestCase):
                 A.libass_help(path)
 
     def test_native_observed(self):
-        r = self.native("import subprocess; subprocess.run(['/bin/sleep','0.35'], check=True)")
+        import android_link_trusted_scope as S
+        with patch.object(S,"native_proc_record",wraps=S.native_proc_record) as native_rows:
+            r = self.native("import subprocess; subprocess.run(['/bin/sleep','0.35'], check=True)")
+        self.assertGreater(native_rows.call_count,0)
+        self.assertTrue(all(args[2]["ppid"]!=os.getpid() for args, _ in native_rows.call_args_list))
+        self.assertIs(type(r["exitedTerminalStatSamples"]),int)
+        self.assertGreaterEqual(r["exitedTerminalStatSamples"],0)
         self.assertGreaterEqual(r["peakProcesses"], 2)
         self.assertGreater(r["peakEvidenceBytes"], 0)
         self.assertTrue(r["ownedCleanupVerified"])

@@ -427,8 +427,26 @@ a live task, partial data, invalid poll or other route cannot use this exception
 The process stays in the existing census/pidfd lifecycle, and a private count
 records these empty exited samples (not verified live limit rows). Failure-only
 `processSamplePhase` identifies the finite sampler boundary before cleanup;
-known fixed proc parsing errors have finite reasons. No process IDs, paths,
-raw proc text, arbitrary exception data or new link authority are exported.
+known fixed proc parsing errors have finite reasons.
+
+The same native-only descendant sampler handles an independently reproduced
+Linux reap race: a held `/proc/<pid>/stat` file can report parent 0, process
+group -1 and session -1 even though the original PID and start-time remain
+visible. Linux v6.18 [`do_task_stat`](https://github.com/torvalds/linux/blob/v6.18/fs/proc/array.c)
+snapshots state before acquiring the sighand lock that fills those three
+fields; on concurrent reap the earlier state may be stale (real R, X and Z
+rows independently reproduced with exact held pidfd readiness). Only the
+finite kernel state enum `RSDTtXZPI` is syntactically allowed; the state is
+not used as proof of exit. Only this precise full numeric row shape, matching
+an earlier valid owned census PID/start and a held exited pidfd, can be retired
+without treating it as a live group/privilege/limit sample. The proc directory
+identity is pinned through both opens. The exception does not apply to direct
+children (primary or adopted orphan), strict census, source/replay or cleanup,
+other malformed rows, or live tasks. Existing pidfd retirement and final
+survivor checks remain. The private count `exitedTerminalStatSamples` and the
+bounded failure diagnostic record such terminal rows, not successful live
+process validation. No process IDs, paths, raw proc text, arbitrary exception
+data or new link authority are exported.
 
 
 ### Typed output-free pinned linker metadata

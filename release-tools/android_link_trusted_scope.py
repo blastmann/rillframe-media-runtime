@@ -1,8 +1,9 @@
 """Linux child supervision for a single-purpose trusted owner, not containment."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import ctypes
 import hashlib
 import os
+import re
 from pathlib import Path
 import signal
 import select
@@ -25,14 +26,14 @@ def census():
         try:
             if entry.stat().st_uid == uid:
                 row = T.proc_record(int(entry.name), uid)
-                table.setdefault(row["ppid"], set()).add(row["pid"])
+                table.setdefault(row["ppid"], {})[row["pid"]] = row
         except (FileNotFoundError, ProcessLookupError):
             continue
     return table
 
 
 def children(pid):
-    return census().get(pid, set())
+    return set(census().get(pid, {}))
 
 
 def exited_pidfd(fd):
@@ -43,6 +44,67 @@ def exited_pidfd(fd):
     return (len(rows) == 1 and rows[0][0] == fd and
             bool(rows[0][1] & select.POLLIN) and
             not bool(rows[0][1] & ~(select.POLLIN | select.POLLHUP)))
+
+
+# Linux v6.18 fs/proc/array.c task_state_array (finite TASK_REPORT states).
+PROC_STAT_STATES = frozenset("RSDTtXZPI")
+
+
+def exited_terminal_row(raw, expected, fd):
+    """Only a real detached terminal row matching the earlier owned identity.
+
+    Linux do_task_stat samples task state before lock_task_sighand: if
+    reap removes the task's sighand, parent/group/session remain default
+    0/-1/-1 even if the earlier state was R. A recognized state supplies
+    syntax only, never liveness evidence. Exact PID/start and held readable
+    pidfd independently establish which owned task exited.
+    """
+    left, sep, right = raw.rpartition(")")
+    if not sep or "(" not in left:
+        return False
+    pid_text, _ = left.split("(", 1)
+    fields = right.split()
+    return (pid_text.strip() == str(expected["pid"]) and len(fields) == 50 and
+            fields[0] in PROC_STAT_STATES and fields[1:4] == ["0", "-1", "-1"] and
+            all(re.fullmatch(r"-?[0-9]+", value) for value in fields[1:]) and
+            fields[19] == str(expected["start"]) and expected["start"] > 0 and
+            exited_pidfd(fd))
+
+
+def native_proc_record(pid, uid, expected, held_fd=None):
+    """Read through a held proc directory; do not widen the normal parser.
+
+    The census provides the previously valid exact PID/start. A temporary
+    pidfd is bound before reading the pinned proc file where not already held.
+    Return None only for the observed detached terminal shape. A missing task
+    follows the existing FileNotFoundError/ProcessLookupError route instead.
+    """
+    T.need(expected["pid"] == pid and pid > 0, "PROC_PID")
+    root = Path("/proc") / str(pid)
+    with ExitStack() as stack:
+        procfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        stack.callback(os.close, procfd)
+        pinned = os.fstat(procfd)
+        T.need(pinned.st_uid == uid, "PROC_OWNER")
+        if held_fd is None:
+            held_fd = os.pidfd_open(pid)
+            stack.callback(os.close, held_fd)
+        visible = root.stat()
+        T.need(visible.st_uid == uid, "PROC_OWNER")
+        T.need((visible.st_dev, visible.st_ino) == (pinned.st_dev, pinned.st_ino), "PROC_PID")
+        statfd = os.open("stat", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=procfd)
+        with os.fdopen(statfd, "rb") as stream:
+            raw = stream.read(16385)
+        T.need(len(raw) <= 16384, "PROC_BOUND")
+        raw = raw.decode("ascii")
+        try:
+            row = T.parse_proc_stat(raw)
+        except T.Refused as error:
+            if str(error) == "PROC_STAT" and exited_terminal_row(raw, expected, held_fd):
+                return None
+            raise
+        T.need(row["pid"] == pid, "PROC_PID")
+        return row
 
 
 def sampled_limits(raw, fd, *, allow_exited_empty=False):
@@ -61,7 +123,8 @@ def sampled_limits(raw, fd, *, allow_exited_empty=False):
 
 
 class Scope:
-    def __init__(self, source_report=None, *, allow_exited_empty_limits=False):
+    def __init__(self, source_report=None, *, allow_exited_empty_limits=False,
+                 allow_exited_terminal_rows=False):
         self.uid, _ = T.nonroot_runner()
         self.root = os.getpid()
         self.live = {}
@@ -73,6 +136,9 @@ class Scope:
         self.sample_phase = "NOT_RUN"
         self.exited_empty_limits = 0
         self.allow_exited_empty_limits = allow_exited_empty_limits
+        self.exited_terminal_rows = 0
+        T.need(not allow_exited_terminal_rows or source_report is None, "PROC_STAT")
+        self.allow_exited_terminal_rows = allow_exited_terminal_rows
         self.source_report = source_report
         if source_report is not None:
             source_report.update(adoptedOrdinal=0, reaped=0, cleanupVerified=False)
@@ -116,12 +182,23 @@ class Scope:
         table = census()
         while stack:
             parent = stack.pop()
-            pids = table.get(parent, set())
+            pids = table.get(parent, {})
             for pid in sorted(pids):
                 fd = None
                 try:
                     if check: self.sample_phase = "PROC_ROW"
-                    row = T.proc_record(pid, self.uid)
+                    # Native observation only, and never a direct child (primary
+                    # or adopted orphan). Replays/source and cleanup stay strict.
+                    native_terminal = check and self.allow_exited_terminal_rows and parent != self.root
+                    if native_terminal:
+                        prior = pids[pid]
+                        prior_fd, _ = self.live.get((pid, prior["start"]), (None, None))
+                        row = native_proc_record(pid, self.uid, prior, prior_fd)
+                        if row is None:
+                            self.exited_terminal_rows += 1
+                            continue
+                    else:
+                        row = T.proc_record(pid, self.uid)
                     if row["ppid"] != parent:
                         continue
                     key = (pid, row["start"])
@@ -131,7 +208,11 @@ class Scope:
                     if not tracked:
                         if check: self.sample_phase = "PIDFD_BIND"
                         fd = os.pidfd_open(pid)
-                        if T.proc_record(pid, self.uid) != row:
+                        bound = (native_proc_record(pid, self.uid, row, fd) if native_terminal
+                                 else T.proc_record(pid, self.uid))
+                        if native_terminal and bound is None:
+                            self.exited_terminal_rows += 1
+                        if bound != row:
                             continue
                         self.live[key] = (fd, row)
                         fd = None
@@ -210,10 +291,12 @@ class Scope:
 
 
 @contextmanager
-def supervised(*, source_report=None, allow_exited_empty_limits=False):
+def supervised(*, source_report=None, allow_exited_empty_limits=False,
+               allow_exited_terminal_rows=False):
     # PR_GET_CHILD_SUBREAPER / PR_SET_CHILD_SUBREAPER. Do not take over
     # supervision in a shared interpreter with other children or threads.
-    scope = Scope(source_report, allow_exited_empty_limits=allow_exited_empty_limits)
+    scope = Scope(source_report, allow_exited_empty_limits=allow_exited_empty_limits,
+                  allow_exited_terminal_rows=allow_exited_terminal_rows)
     T.need(len(list(Path("/proc/self/task").iterdir())) == 1 and not children(scope.root),
            "DEDICATED_OWNER")
     libc, old = ctypes.CDLL(None, use_errno=True), ctypes.c_int()
