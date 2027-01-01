@@ -39,6 +39,41 @@ class CandidateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cache.validate()
 
+    def test_fresh_stable_digest_retry_once_and_never_cache_wrong_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp).resolve();blob=b"exact archive fixture";pin=sha(blob)
+            url="https://example.invalid/source.tar.gz";dest=p/"source.tar.gz"
+            cache=SourceCache(p/"cache",[("fixture",pin,url)])
+            calls=[]
+            def fetch(actual_url,target):
+                self.assertEqual(actual_url,url)
+                self.assertNotEqual(target,dest)
+                self.assertFalse(dest.exists())
+                self.assertFalse((cache.root/(pin+".archive")).exists())
+                calls.append(target)
+                target.write_bytes(b"bad first response" if len(calls)==1 else blob)
+            cache.materialize(pin,dest,url,fetch)
+            self.assertEqual(len(calls),2);self.assertNotEqual(calls[0],calls[1])
+            self.assertEqual(dest.read_bytes(),blob);cache.validate(complete=True)
+            self.assertTrue(all(not item.exists() for item in calls))
+
+    def test_fresh_retry_never_identity_size_or_corrupt_cache(self):
+        for kind in ("repeated_digest","hardlink","size","cache"):
+            with self.subTest(kind=kind),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp).resolve();blob=b"exact archive fixture";pin=sha(blob)
+                url="https://example.invalid/source.tar.gz";dest=p/"source.tar.gz"
+                cache=SourceCache(p/"cache",[("fixture",pin,url)]);calls=[]
+                outside=p/"existing";outside.write_bytes(blob)
+                if kind=="cache":(cache.root/(pin+".archive")).write_bytes(b"bad cache")
+                def fetch(actual_url,target):
+                    calls.append(target)
+                    if kind=="hardlink":os.link(outside,target)
+                    else:target.write_bytes(b"" if kind=="size" else b"bad")
+                with self.assertRaises(ValueError):cache.materialize(pin,dest,url,fetch)
+                self.assertEqual(len(calls),2 if kind=="repeated_digest" else (0 if kind=="cache" else 1))
+                self.assertFalse(dest.exists());self.assertEqual(outside.read_bytes(),blob)
+                if kind!="cache":self.assertFalse((cache.root/(pin+".archive")).exists())
+
     def test_identity_fresh_main_only(self):
         env = {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "blastmann/rillframe-media-runtime",
                "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ID": "123",
