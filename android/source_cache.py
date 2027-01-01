@@ -6,6 +6,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 
 CAP = 64 * 1024 * 1024
 TOTAL_CAP = 256 * 1024 * 1024
@@ -30,6 +31,10 @@ def source_lock(path):
     return rows
 
 
+class StableDigestMismatch(ValueError):
+    pass
+
+
 def checked_bytes(path, expected):
     need(SHA.fullmatch(expected), "archive digest shape")
     before = path.lstat()
@@ -43,8 +48,9 @@ def checked_bytes(path, expected):
         after = os.fstat(f.fileno())
     named = path.lstat()
     identity = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_mode, s.st_nlink)
-    need(identity(before) == identity(after) == identity(named) and len(data) == before.st_size
-         and hashlib.sha256(data).hexdigest() == expected, "archive digest or identity mismatch")
+    need(identity(before) == identity(after) == identity(named) and len(data) == before.st_size, "archive identity changed")
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise StableDigestMismatch("archive stable digest mismatch")
     return data
 
 
@@ -52,6 +58,8 @@ class SourceCache:
     def __init__(self, root, rows):
         self.root = root
         self.expected = {pin: url for _, pin, url in rows if not url.endswith(".git")}
+        self.roles = {pin: name for name, pin, url in rows if not url.endswith(".git")}
+        need(all(re.fullmatch(r"[a-z0-9-]+", name) for name in self.roles.values()), "archive role shape")
         need(root.is_absolute() and root.parent.resolve(strict=True) == root.parent, "cache root parent")
         root.mkdir(mode=0o700, exist_ok=True)
         need(root.resolve(strict=True) == root and stat.S_ISDIR(root.lstat().st_mode), "cache root alias")
@@ -79,8 +87,24 @@ class SourceCache:
             with dest.open("xb") as output:
                 output.write(data)
         else:
-            fetch(url, dest)
-            data = checked_bytes(dest, pin)
+            # Only newly fetched, physically stable wrong bytes may get one
+            # second retrieval of the exact same locked URL. Never retry a
+            # cache hit, file alias/identity/size error or a transport error.
+            for attempt in (1, 2):
+                with tempfile.TemporaryDirectory(prefix=".source-fetch-", dir=dest.parent) as tmp:
+                    staged = Path(tmp) / dest.name
+                    fetch(url, staged)
+                    try:
+                        data = checked_bytes(staged, pin)
+                    except StableDigestMismatch:
+                        print(f"source_cache_fetch_digest_mismatch group={self.roles[pin]} attempt={attempt}", flush=True)
+                        if attempt == 2:
+                            raise
+                        continue
+                    break
+            with dest.open("xb") as output:
+                output.write(data)
+            checked_bytes(dest, pin)
             with target.open("xb") as output:
                 output.write(data)
         checked_bytes(dest, pin)
