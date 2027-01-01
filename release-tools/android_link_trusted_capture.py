@@ -5,6 +5,8 @@ are not containment. Keep all streams, tools, link inputs and output local.
 """
 from pathlib import Path
 import os
+import zipfile
+from contextlib import ExitStack
 import re
 import shutil
 import subprocess
@@ -14,6 +16,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from android_link_trusted_scope import supervised
 import android_link_trusted_owner as U
 import android_link_trusted_preflight as P
 import android_link_fresh_source as F
@@ -81,25 +84,29 @@ GATE = """import os,sys
 gate,tool=map(int,sys.argv[1:3])
 if os.read(gate,1)!=b'1':sys.exit(125)
 os.close(gate)
+import resource
+cap=int(sys.argv.pop(3))
+resource.setrlimit(resource.RLIMIT_FSIZE,(cap,cap))
 os.execve(tool,sys.argv[3:],os.environ)
 """
 
 
-def execute(command, pin, cwd, private, streams, trace=None, seconds=180):
+def execute(command, pin, cwd, private, streams, trace=None, seconds=180, cap=C.MAX_FILE):
+    need(type(cap) is int and 0 < cap <= C.MAX_FILE, "FILE_CAP")
     uid, _ = T.nonroot_runner()
     env = T.trusted_env(private / "home", private / "tmp")
     tool = Path(command[0])
     need(C.digest(tool)["sha256"] == pin, "TOOL_PIN")
     need(shutil.disk_usage(private).free >= T.MIN_DISK_FREE, "DISK")
     deadline = time.monotonic() + min(seconds, O.MAX_CHILD_SECONDS)
-    with tool.open("rb") as held, (trace or streams / "stdout.bin").open("xb") as out, (
+    with supervised() as scope, E.held(tool.parent, tool.name, {"bytes": tool.stat().st_size, "sha256": pin}, C.MAX_FILE) as held, (trace or streams / "stdout.bin").open("xb") as out, (
             streams / "stderr.bin").open("xb") as err:
         fd = held.fileno()
         need(os.path.samestat(os.fstat(fd), tool.stat()), "TOOL_IDENTITY")
         read, write = os.pipe()
         child, known = None, []
         try:
-            child = subprocess.Popen([sys.executable, "-I", "-B", "-c", GATE, str(read), str(fd), *command],
+            scope.child = child = subprocess.Popen([sys.executable, "-I", "-B", "-c", GATE, str(read), str(fd), str(cap), *command],
                                      stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env,
                                      cwd=cwd, pass_fds=(read, fd), start_new_session=True,
                                      preexec_fn=T.child_limits)
@@ -111,73 +118,65 @@ def execute(command, pin, cwd, private, streams, trace=None, seconds=180):
             os.write(write, b"1")
             while child.poll() is None:
                 need(time.monotonic() < deadline, "TIMEOUT")
-                need(all(r == row for r in T.owned_census(uid, child.pid)), "DESCENDANT")
+                need(scope.sample() <= 1, "DESCENDANT")
                 need(shutil.disk_usage(private).free >= T.MIN_DISK_FREE, "DISK")
                 time.sleep(.025)
             need(not T.owned_census(uid, child.pid), "SURVIVOR")
             need(os.path.samestat(os.fstat(fd), tool.stat()) and C.digest(tool)["sha256"] == pin,
                  "TOOL_CHANGED")
             return child.returncode
-        except BaseException:
-            if child is not None:
-                need(T.cleanup_owned_group(child, uid, known), "CLEANUP")
-            raise
         finally:
             os.close(read)
             os.close(write)
 
 
-def unpack(slot, replay):
+def unpack(f, replay):
     """Read actual LLD TAR, never follow or create archive links."""
     inputs = {}
-    with (slot / "reproduce.tar").open("rb") as f:
-        expected = E.tar_preflight(f)
-        with tarfile.open(fileobj=f, mode="r:") as archive:
-            seen = []
-            for member in archive:
-                seen.append((member.name, member.type, member.size))
-                parts = E.safe_name(member.name)
-                need(parts[0] == "reproduce" and len(parts) > 1 and member.isfile()
-                     and 0 < member.size <= C.MAX_FILE, "REPRO_MEMBER")
-                path = replay.joinpath(*parts[1:])
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with archive.extractfile(member) as src, path.open("xb") as dst:
-                    shutil.copyfileobj(src, dst)
-                meta = C.digest(path)
-                need(meta["bytes"] == member.size, "REPRO_SIZE")
-                inputs["/".join(parts[1:])] = meta
-            need(seen == expected, "REPRO_HEADERS")
+    expected = E.tar_preflight(f)
+    with tarfile.open(fileobj=f, mode="r:") as archive:
+        seen = []
+        for member in archive:
+            seen.append((member.name, member.type, member.size))
+            parts = E.safe_name(member.name)
+            need(parts[0] == "reproduce" and len(parts) > 1 and member.isfile()
+                 and 0 < member.size <= C.MAX_FILE, "REPRO_MEMBER")
+            path = replay.joinpath(*parts[1:])
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with archive.extractfile(member) as src, path.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+            meta = C.digest(path)
+            need(meta["bytes"] == member.size, "REPRO_SIZE")
+            inputs["/".join(parts[1:])] = meta
+        need(seen == expected, "REPRO_HEADERS")
     need({"response.txt", "version.txt"} < inputs.keys(), "REPRO_CONTENTS")
     return inputs
 
 
-def selected_inputs(slot, replay, inputs):
+def selected_inputs(start, trace, replay, inputs):
     """Resolve trace rows against actual reproduced bytes, never by basename."""
-    start, _ = O.bounded_json(slot / "start.json")
     cwd = Path(start["cwd"])
     archives, selected = {}, []
-    C.digest(slot / "trace.txt", E.CAPS["trace.txt"])
-    with (slot / "trace.txt").open(encoding="utf-8") as trace:
-        for line in trace:
-            need(len(line) <= 8192 and len(selected) < 30000, "TRACE_BOUND")
-            token = line.rstrip("\n")
-            match = re.fullmatch(r"(.+)\(([^()]+)\)", token)
-            path = match[1] if match else token
-            key = os.path.abspath(cwd / path).lstrip("/")
-            need(key in inputs and key not in ("response.txt", "version.txt"), "TRACE_INPUT")
-            row = {"input": key}
-            if match:
-                if key not in archives:
-                    with (replay / key).open("rb") as stream:
-                        members = E.ar_inventory(stream, inputs[key]["bytes"])
-                    by_name = {}
-                    for offset, member in members.items():
-                        by_name.setdefault(member["name"], []).append(dict(offset=offset, **member))
-                    archives[key] = by_name
-                hits = archives[key].get(match[2], [])
-                need(len(hits) == 1, "TRACE_AMBIGUOUS_MEMBER")
-                row["member"] = hits[0]
-            selected.append(row)
+    for line in trace:
+        need(len(line) <= 8192 and len(selected) < 30000, "TRACE_BOUND")
+        token = line.decode("utf-8", "strict").rstrip("\n")
+        match = re.fullmatch(r"(.+)\(([^()]+)\)", token)
+        path = match[1] if match else token
+        key = os.path.abspath(cwd / path).lstrip("/")
+        need(key in inputs and key not in ("response.txt", "version.txt"), "TRACE_INPUT")
+        row = {"input": key}
+        if match:
+            if key not in archives:
+                with E.held(replay, key, inputs[key], C.MAX_FILE) as stream:
+                    members = E.ar_inventory(stream, inputs[key]["bytes"])
+                by_name = {}
+                for offset, member in members.items():
+                    by_name.setdefault(member["name"], []).append(dict(offset=offset, **member))
+                archives[key] = by_name
+            hits = archives[key].get(match[2], [])
+            need(len(hits) == 1, "TRACE_AMBIGUOUS_MEMBER")
+            row["member"] = hits[0]
+        selected.append(row)
     need(selected, "TRACE_EMPTY")
     return selected
 
@@ -218,34 +217,86 @@ def run_after_sources(root, env):
                       "-j" + str(len(os.sched_getaffinity(0)))], prefixes))
     for i, (argv, extra) in enumerate(commands):
         with (private / f"native-{i}.log").open("xb") as log:
-            child = subprocess.Popen(argv, cwd=build, env={**child_env, **extra}, start_new_session=True,
-                                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                     preexec_fn=T.child_limits)
-            try:
-                while child.poll() is None:
-                    O.remaining_seconds(O.bounded_json(private / "ledger/owner-state.json")[0],
-                                        time.monotonic_ns())
-                    need(shutil.disk_usage(private).free >= T.MIN_DISK_FREE, "DISK")
-                    time.sleep(1)
-                need(child.returncode == 0 and not T.owned_census(os.getuid(), child.pid), "NATIVE")
-            except BaseException:
-                need(T.cleanup_owned_group(child, os.getuid(), []), "NATIVE_CLEANUP")
-                raise
-    return finish(private, pin)
+            report = native_command(argv, build, {**child_env, **extra}, log, private)
+            T.write_json(private / f"native-{i}.json", report)
+    package = private / "package"
+    package.mkdir(mode=0o700)
+    with (private / "package.log").open("xb") as log:
+        report = native_command([sys.executable, "-IB", str(root / "android/package.py"),
+                                 str(work / "mpv-android/app/src/main/libs"), str(package)], root,
+                                dict(child_env, PATH=str(copy / BIN) + ":/usr/bin:/bin"), log, private)
+        T.write_json(private / "package.json", report)
+    return finish(private, pin, C.digest(package / "android-runtime.zip"))
+
+
+def sample_evidence(private):
+    total = entries = 0
+    for name in ("ledger", "strips", "generated", "strip-pins", "package"):
+        path = private / name
+        if name == "package" and not path.exists():
+            continue
+        stats = T.bounded_tree(path)
+        total += stats["bytes"]
+        entries += stats["entries"]
+    for path in private.iterdir():
+        if path.name not in ("ledger", "strips", "generated", "strip-pins", "package", "ndk", "tmp", "home"):
+            total += C.ordinary(path)[1].st_size
+            entries += 1
+    need(total <= T.MAX_TREE_BYTES and entries <= T.MAX_TREE_ENTRIES, "PRIVATE_BUDGET")
+    need(shutil.disk_usage(private).free >= T.MIN_DISK_FREE, "DISK")
+    return total
+
+
+def native_command(argv, cwd, env, log, private):
+    peak = sample_evidence(private)
+    journal = Path(log.name).with_suffix(".processes.jsonl")
+    with journal.open("xb", buffering=0) as history, supervised() as scope:
+        scope.journal = history
+        scope.child = child = subprocess.Popen(argv, cwd=cwd, env=env, start_new_session=True,
+                                               stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                               preexec_fn=T.child_limits)
+        while child.poll() is None:
+            scope.sample()
+            O.remaining_seconds(O.bounded_json(private / "ledger/owner-state.json")[0], time.monotonic_ns())
+            peak = max(peak, sample_evidence(private))
+            time.sleep(.1)
+        need(child.returncode == 0 and scope.peak > 0, "NATIVE")
+        peak = max(peak, sample_evidence(private))
+    need(C.digest(journal)["sha256"] == scope.history.hexdigest(), "PROCESS_LOG_CHANGED")
+    return dict(samples=scope.samples, peakProcesses=scope.peak, peakEvidenceBytes=peak,
+                processHistorySha256=scope.history.hexdigest(), ownedCleanupVerified=True)
+
 
 
 def replay_one(slot, before, tool, pin, private):
     record, _ = O.bounded_json(slot / "terminal.json")
     need(record["toolSha256"] == pin and C.digest(before) == record["output"], "BEFORE_CHANGED")
-    for name in ("reproduce.tar", "link.map", "why.txt", "trace.txt"):
-        need(C.digest(slot / name) == record["materials"][name], "MATERIAL_CHANGED")
-    with tempfile.TemporaryDirectory(dir=private) as tmp:
+    with tempfile.TemporaryDirectory(dir=private) as tmp, ExitStack() as stack:
+        stack.enter_context(E.held(before.parent, before.name, record["output"], C.MAX_FILE))
+        files = {}
+        for name in ("reproduce.tar", "link.map", "why.txt", "trace.txt"):
+            info = record["materials"][name]
+            need(C.digest(slot / name) == info, "MATERIAL_CHANGED")
+            files[name] = stack.enter_context(E.held(slot, name, info, C.MAX_FILE))
+        start_info = C.digest(slot / "start.json", E.CAPS["argv.json"])
+        start = E.strict_json(stack.enter_context(E.held(slot, "start.json", start_info,
+                                                       E.CAPS["argv.json"])).read())
+        need(start["output"] == str(before) and start["toolSha256"] == pin and
+             all(start[k] == record[k] for k in ("abi", "role", "seedSha256")), "COMMAND_BINDING")
+        for i, response in enumerate(start["responses"]):
+            info = {k: response[k] for k in ("bytes", "sha256")}
+            stack.enter_context(E.held(slot, f"input-rsp-{i}.bin", info, C.MAX_RESPONSE))
         replay = Path(tmp)
-        inputs = unpack(slot, replay)
-        selected = selected_inputs(slot, replay, inputs)
-        rsp = replay / "response.txt"
-        need(inputs["response.txt"]["bytes"] <= C.MAX_RESPONSE, "REPLAY_RSP")
-        args = C.response_tokens(rsp.read_bytes())
+        inputs = unpack(files["reproduce.tar"], replay)
+        selected = selected_inputs(start, files["trace.txt"], replay, inputs)
+        # Bound simultaneous descriptors. Keep command and captured TAR held
+        # throughout, verify every materialized input before and after exec.
+        identities = {k: E.ident(E.plain(replay / k)) for k in inputs}
+        for key, info in inputs.items():
+            with E.held(replay, key, info, C.MAX_FILE):
+                pass
+        response = stack.enter_context(E.held(replay, "response.txt", inputs["response.txt"], C.MAX_RESPONSE))
+        args = C.response_tokens(response.read())
         need(args[:2] == ["--chroot", "."] and args[-4:] ==
              ["--Map", "link.map", "--why-extract=why.txt", "--trace"], "REPLAY_DIAGNOSTICS")
         O.deny_side_channels(args[2:-4])
@@ -254,10 +305,18 @@ def replay_one(slot, before, tool, pin, private):
         need(output == replay / before.name and not output.exists(), "REPLAY_OUTPUT")
         need(not any((replay / n).exists() for n in ("link.map", "why.txt", "stdout.bin", "stderr.bin")),
              "REPLAY_COLLISION")
-        rc = execute([str(tool), "@response.txt"], pin, replay, private, replay)
+        command = [str(tool), "@response.txt"]
+        rc = execute(command, pin, replay, private, replay)
         need(rc == 0 and C.digest(output) == record["output"], "REPLAY_MISMATCH")
-        need(all(C.digest(replay / name) == meta for name, meta in inputs.items()), "REPLAY_INPUT_CHANGED")
-        return {"inputs": inputs, "selected": selected, "rawReplay": C.digest(output), "materials": record["materials"]}
+        for key, info in inputs.items():
+            need(E.ident(E.plain(replay / key)) == identities[key], "REPLAY_INPUT_CHANGED")
+            with E.held(replay, key, info, C.MAX_FILE):
+                pass
+        return {"inputs": inputs, "selected": selected, "rawReplay": record["output"],
+                "materials": record["materials"], "originalCommand": start_info,
+                "replayArgv": command, "response": inputs["response.txt"],
+                "expandedArgvSha256": T.sha(E.canonical(args)),
+                "selectedSha256": T.sha(E.canonical(selected))}
 
 
 def launch(private, config_sha, argv, action="link"):
@@ -274,7 +333,7 @@ def launch(private, config_sha, argv, action="link"):
     tool = private / "ndk" / BIN.parent / "original/ld.lld"
 
     def run(command, cwd, trace, slot, cap, seconds):
-        rc = execute(command, cfg["toolSha256"], cwd, private, slot, trace, seconds)
+        rc = execute(command, cfg["toolSha256"], cwd, private, slot, trace, seconds, cap)
         if command[1:] == list(O.SAFE_QUERY) and rc == 0:
             with (slot / "stdout.bin").open("rb") as stream:
                 line = stream.read(257)
@@ -323,10 +382,11 @@ def overlay(ndk, private, work, subject):
                             f"{action!r},{str(private)!r},{pin!r},*sys.argv[1:]])\n")
         launcher.chmod(0o700)
     (private / "strips").mkdir(mode=0o700)
+    (private / "strip-pins").mkdir(mode=0o700)
     return copy, cfg, pin
 
 
-def strip_call(private, cfg, argv):
+def strip_paths(cfg, argv, cwd):
     """Only final JNI install targets. Keep command and both physical identities."""
     work = Path(cfg["work"])
     main = work / "mpv-android/app/src/main"
@@ -341,22 +401,33 @@ def strip_call(private, cfg, argv):
         need(len(args) == 1, "STRIP_GRAMMAR")
         src = dest = args[0]
     need(not src.startswith(("-", "@")) and not dest.startswith(("-", "@")), "STRIP_OPERAND")
-    source, output = (C.absolute_operand(a, Path.cwd()) for a in (src, dest))
+    source, output = (C.absolute_operand(a, cwd) for a in (src, dest))
     name = "lib/" + output.relative_to(main / "libs").as_posix()
     need(name in G.NATIVES and C.canonical(output.parent) == output.parent, "STRIP_TARGET")
     need(source == output or source == main / "obj/local" / output.parent.name / output.name,
          "STRIP_SOURCE")
     if output.exists() or output.is_symlink():
         C.ordinary(output)
+    return name, source, output
+
+
+def strip_call(private, cfg, argv):
+    name, source, output = strip_paths(cfg, argv, Path.cwd())
     slot = private / "strips" / (output.parent.name + "-" + output.name)
     slot.mkdir(mode=0o700)
     before = C.digest(source)
     tool = private / "ndk" / BIN.parent / "original/llvm-strip"
     pin = cfg["tools"]["llvm-strip"]["sha256"]
+    # Preserve a byte-for-byte preimage even for in-place llvm-strip.
+    with E.held(source.parent, source.name, before, C.MAX_FILE) as held:
+        with (slot / "before.so").open("xb") as saved:
+            shutil.copyfileobj(held, saved)
+    need(C.digest(slot / "before.so") == before == C.digest(source), "STRIP_PREIMAGE")
     rc = execute([str(tool), *argv], pin, Path.cwd(), private, slot)
     need(rc == 0, "STRIP_FAILED")
     C.write_json(slot / "strip.json", dict(input=before, output=C.digest(output), toolSha256=pin,
                                            argv=argv, cwd=str(Path.cwd()), library=name))
+    T.write_json(private / "strip-pins" / slot.name, C.digest(slot / "strip.json"))
     return rc
 
 
@@ -366,10 +437,32 @@ def compare_install(private, cfg, name, before, shipped):
     if not slot.exists():
         need(shipped == before, "UNOBSERVED_TRANSFORMATION")
         return {"unchanged": True}
-    record, raw = O.bounded_json(slot / "strip.json")
-    need(record["library"] == name and record["input"] == before and record["output"] == shipped and
-         record["toolSha256"] == cfg["tools"]["llvm-strip"]["sha256"], "STRIP_CHAIN")
-    return {"stripReceiptSha256": T.sha(raw)}
+    receipt = T.read_json(private / "strip-pins" / slot.name)
+    with E.held(slot, "strip.json", receipt, E.MIB) as stream:
+        record = E.strict_json(stream.read())
+        need(record["library"] == name and record["input"] == before and record["output"] == shipped and
+             record["toolSha256"] == cfg["tools"]["llvm-strip"]["sha256"], "STRIP_CHAIN")
+        actual, _, _ = strip_paths(cfg, record["argv"], C.canonical(record["cwd"]))
+        need(actual == name, "STRIP_ROLE")
+        with E.held(slot, "before.so", before, C.MAX_FILE):
+            return {"stripReceiptSha256": receipt["sha256"], "stripInput": before,
+                    "stripArgvSha256": T.sha(E.canonical(record["argv"]))}
+
+
+def check_zip(path, pin, expected):
+    need(set(expected) == G.NATIVES, "ZIP_ROLES")
+    with E.held(path.parent, path.name, pin, C.MAX_FILE) as f, zipfile.ZipFile(f) as archive:
+        need(len(archive.infolist()) == len(expected) and set(archive.namelist()) == set(expected),
+             "ZIP_CENSUS")
+        for row in archive.infolist():
+            info = expected[row.filename]
+            E.meta(info, C.MAX_FILE)
+            need(row.file_size == info["bytes"] and not row.flag_bits & 1 and
+                 row.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) and
+                 (row.external_attr >> 16) & 0o170000 in (0, 0o100000), "ZIP_ENTRY")
+            with archive.open(row) as data:
+                need(E.read_hash(data, row.file_size) == info["sha256"] and not data.read(), "ZIP_BYTES")
+    return pin
 
 
 def collect_generated(work, private):
@@ -413,7 +506,7 @@ def collect_sdk(private, cfg, libs):
         name = f"lib/{abi}/libc++_shared.so"
         shipped = C.digest(libs / abi / "libc++_shared.so")
         need(binary == shipped, "SDK_BINARY_CHANGED")
-        with (ndk / source).open("rb") as stream:
+        with E.held(ndk, source.as_posix(), binary, C.MAX_FILE) as stream:
             E.binary_shape(stream, name)
         sdk[name] = dict(path=source.as_posix(), binary=binary,
                          install=compare_install(private, cfg, name, binary, shipped))
@@ -421,7 +514,7 @@ def collect_sdk(private, cfg, libs):
     return {"metadata": notices, "prebuilts": sdk, "componentSourceVerified": False}
 
 
-def finish(private, pin):
+def finish(private, pin, zip_pin):
     cfg, raw = O.bounded_json(private / "config.json")
     need(T.sha(raw) == pin, "CONFIG_CHANGED")
     work = Path(cfg["work"])
@@ -437,9 +530,9 @@ def finish(private, pin):
             name = f"lib/{abi}/lib{role}.so"
             slot = ledger / "captures" / f"{abi}-{role}"
             installed = libs / abi / f"lib{role}.so"
-            with installed.open("rb") as f:
-                E.binary_shape(f, name)
             shipped = C.digest(installed)
+            with E.held(libs, f"{abi}/lib{role}.so", shipped, C.MAX_FILE) as f:
+                E.binary_shape(f, name)
             row = replay_one(slot, before, tool, cfg["toolSha256"], private)
             install = compare_install(private, cfg, name, row["rawReplay"], shipped)
             links[name] = dict(**row, install=install, shipped=shipped)
@@ -453,10 +546,17 @@ def finish(private, pin):
             if name in ("ld.lld", "llvm-strip"):
                 path = private / "ndk" / BIN.parent / "original" / name
             need(C.digest(path.resolve(strict=True)) == info, "FINAL_TOOL_CHANGED")
+        expected = {name: row["shipped"] for name, row in links.items()}
+        expected.update({name: row["binary"] for name, row in sdk["prebuilts"].items()})
+        archive = check_zip(private / "package/android-runtime.zip", zip_pin, expected)
+        process_logs = {p.name: C.digest(p) for p in private.glob("*.processes.jsonl")}
         C.write_json(private / "observations.json", {
+            "processLogs": process_logs,
+            "runtimeZip": archive, "installedInventorySha256": T.sha(E.canonical(expected)),
             "schema": "android-trusted-local-observation-v1", "subject": cfg["subject"],
             "tools": cfg["tools"], "census": census, "generated": generated, "sdk": sdk,
             "links": links, **T.AUTH_FALSE, **E.NEGATIVE})
+        sample_evidence(private)
         return C.digest(private / "observations.json", 32 * E.MIB)
 
 
