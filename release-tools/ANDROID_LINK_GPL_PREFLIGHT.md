@@ -20,9 +20,9 @@ artifact; a preflight-only success cannot meet those gates.
 
 The actual bounded Linux probe is android_link_owner_preflight.py. It first
 checks actual private delegated cgroup-v2 parent ability without changing parent
-controllers, creates exactly one new cgroup child, writes/readbacks finite
+controllers, creates exactly one new cgroup child only after verifying actual ordinary nonzero parent UID/GID and zero effective capabilities, writes/readbacks finite
 1 GiB memory, 32 pids and one CPU quota, and joins an owned subprocess before
-releasing its pipe barrier. It uses fixed system setpriv no-new-privileges,
+releasing its two-byte pipe barrier. The child accepts only an anonymous sealed inherited plan with held parent namespace, live parent proc status, kernel peer credentials, private directory and exact cgroup file descriptors, plus a consumed one-use mount permit. It independently requires actual one-entry rootless UID/GID maps 0 to the nonzero parent, exact finite control/membership readback and private path shape before its first mount. Direct dictionary/path subcommands cannot invoke mount. It uses fixed system setpriv no-new-privileges,
 then unshare user/mount/PID/network (no sudo or host capability). It verifies
 distinct actual namespace IDs before any mount operations; all mount mutation
 is inside that private namespace. It tests private ordinary owned temporary
