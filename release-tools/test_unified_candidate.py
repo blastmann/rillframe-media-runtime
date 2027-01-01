@@ -243,6 +243,80 @@ if __name__=="__main__":unittest.main()
 
 
 class CurrentAndroidReview(unittest.TestCase):
+    def test_actual_current_endpoint_completion_representation(self):
+        import sys
+        # Exact public producer 53133513178, both GET projections observed
+        # after completion; failed inspector 53135112008 pre-download.
+        head="5d6e73bdd5034622761c6f72b825dd6533aca865"
+        rid=53133513178;aid=18398743992
+        checksum="131f8f6a95120a483a6d0be216427c6b7008b17e81311428525d33a63c80b0be"
+        name=f"rillframe-media-android-candidate-lgpl-0.2.0-{head}"
+        latest={"id":rid,"path":m.CURRENT_ANDROID_WORKFLOW,"workflow_id":m.CURRENT_ANDROID_WORKFLOW_ID,
+                "head_branch":"main","head_sha":head,"event":"workflow_dispatch","run_attempt":1,
+                "status":"completed","conclusion":"success","head_repository":{"full_name":m.REPO},
+                "repository":{"full_name":m.REPO},"created_at":"2027-01-01T11:42:11Z",
+                "run_started_at":"2027-01-01T11:42:11Z","updated_at":"2027-01-01T11:55:41Z"}
+        attempt={**latest,"updated_at":"2027-01-01T11:55:42Z"}
+        job={"id":164535112024,"name":"build","run_id":rid,"head_sha":head,"run_attempt":1,"status":"completed","conclusion":"success",
+             "started_at":"2027-01-01T11:42:14Z","completed_at":"2027-01-01T11:55:41Z",
+             "steps":[{"name":s,"status":"completed","conclusion":"success"} for s in m.CURRENT_ANDROID_STEPS|{m.UPLOAD}]}
+        jobs={"total_count":1,"jobs":[job]}
+        artifact={"id":aid,"name":name,"digest":"sha256:"+checksum,"expired":False,"size_in_bytes":126424369,
+                  "created_at":"2027-01-01T11:55:38Z","updated_at":"2027-01-01T11:55:38Z","expires_at":"2027-01-15T11:55:33Z"}
+        direct={**artifact,"workflow_run":{"id":rid,"head_sha":head,"head_branch":"main"}}
+        run_path=f"repos/{m.REPO}/actions/runs/{rid}"
+        attempt_path=run_path+"/attempts/1"
+        def api(endpoint):
+            return copy.deepcopy({run_path:latest,attempt_path:attempt,attempt_path+"/jobs?per_page=100":jobs,
+                                  run_path+"/artifacts?per_page=100":{"total_count":1,"artifacts":[artifact]},
+                                  f"repos/{m.REPO}/actions/artifacts/{aid}":direct}[endpoint])
+        argv=["inspect","--platform","android","--version","0.2.0","--run-id",str(rid),"--head",head,
+              "--artifact-id",str(aid),"--artifact-sha256",checksum,"--current-android-candidate","--android-profile","lgpl"]
+        def fake_download(repo,run,n,target):
+            self.assertEqual((repo,run["id"],n),(m.REPO,rid,name))
+            # Never fetch actual artifact in this source test. Mock digest only.
+            return artifact
+        with patch.object(sys,"argv",argv),patch.object(m,"api",side_effect=api) as mock_api,             patch.object(m,"original_artifact",side_effect=fake_download) as transfer,patch.object(m,"digest",return_value=checksum),             patch.object(m,"verify_current_recipe"),patch.object(m,"inspect",return_value={}),             patch("builtins.print") as output:
+            m.main()
+            self.assertEqual(transfer.call_count,1)
+            self.assertGreaterEqual(sum(c.args==(run_path,) for c in mock_api.call_args_list),4)
+            self.assertGreaterEqual(sum(c.args==(attempt_path,) for c in mock_api.call_args_list),4)
+            report=json.loads(output.call_args.args[0]);self.assertEqual(report["selectedJobId"],job["id"])
+            self.assertIs(report["releaseAuthorized"],False)
+        # A job fitting only the later attempt-scoped timestamp must fail
+        # before transfer; there is no one-second grace or widened window.
+        job["completed_at"]="2027-01-01T11:55:42Z"
+        with patch.object(sys,"argv",argv),patch.object(m,"api",side_effect=api),patch.object(m,"original_artifact") as transfer:
+            with self.assertRaisesRegex(ValueError,"outside official attempt window"):m.main()
+            transfer.assert_not_called()
+        job["completed_at"]="2027-01-01T11:55:41Z"
+        # Intersection is symmetric if the latest endpoint's timestamp is
+        # the later one: the attempt-scoped completion remains the bound.
+        latest["updated_at"],attempt["updated_at"]="2027-01-01T11:55:42Z","2027-01-01T11:55:41Z"
+        job["completed_at"]="2027-01-01T11:55:42Z"
+        with patch.object(sys,"argv",argv),patch.object(m,"api",side_effect=api),patch.object(m,"original_artifact") as transfer:
+            with self.assertRaisesRegex(ValueError,"outside official attempt window"):m.main()
+            transfer.assert_not_called()
+        latest["updated_at"],attempt["updated_at"]="2027-01-01T11:55:41Z","2027-01-01T11:55:42Z"
+        job["completed_at"]="2027-01-01T11:55:41Z"
+        for bad,changes in ((attempt,{"head_sha":"0"*40}),(attempt,{"run_attempt":2}),(attempt,{"created_at":"2027-01-01T11:42:10Z"}),
+                            (job,{"run_attempt":2}),(job,{"head_sha":"0"*40}),(artifact,{"created_at":"2027-01-01T11:55:42Z"})):
+            old=copy.deepcopy(bad);bad.update(changes)
+            with patch.object(sys,"argv",argv),patch.object(m,"api",side_effect=api),patch.object(m,"original_artifact") as transfer:
+                with self.assertRaises(ValueError):m.main()
+                transfer.assert_not_called()
+            bad.clear();bad.update(old)
+        # The two endpoint projections must stay exactly unchanged in their
+        # own right. A change after transfer cannot be masked by the other.
+        for endpoint in (latest,attempt):
+            def mutate_after(*args):
+                endpoint["updated_at"]="2027-01-01T11:55:43Z";return artifact
+            old=endpoint["updated_at"]
+            with patch.object(sys,"argv",argv),patch.object(m,"api",side_effect=api),patch.object(m,"original_artifact",side_effect=mutate_after),patch.object(m,"digest",return_value=checksum):
+                with self.assertRaisesRegex(ValueError,"changed during candidate review"):m.main()
+            endpoint["updated_at"]=old
+
+
     def test_current_job_explicit_and_exclusive(self):
         run,jobs=run_fixture("android","success")
         run.update(path=m.CURRENT_ANDROID_WORKFLOW,workflow_id=m.CURRENT_ANDROID_WORKFLOW_ID)
