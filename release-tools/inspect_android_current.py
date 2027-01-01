@@ -1,0 +1,104 @@
+"""Current main GPL candidate observations only; never distribution admission."""
+import re
+import struct
+from zipfile import ZipFile
+
+from promotion import need, small, entry_digest, zipfiles
+
+ABIS={"arm64-v8a":183,"armeabi-v7a":40,"x86_64":62}
+JNI=set("create init destroy attachSurface detachSurface command setOptionString observeProperty grabThumbnail rillframeTrackSnapshotApiVersion rillframeRequestTrackSnapshotV1".split()) | {op+"Property"+kind for op in ("get","set") for kind in ("Int","Double","Boolean","String")}
+
+def exact(value,keys):
+    need(type(value) is dict and set(value)==set(keys),"current observation shape")
+
+def flags(value,yes,no):
+    need(all(value[k] is True for k in yes) and all(value[k] is False for k in no),"current observation authority scope")
+
+def sha(value):
+    return type(value) is str and re.fullmatch(r"[0-9a-f]{64}",value) is not None
+
+def elf(raw,abi,player):
+    cls=1 if abi=="armeabi-v7a" else 2
+    need(len(raw)>=(64 if cls==2 else 52) and raw[:7]==b"\x7fELF"+bytes([cls,1,1]),"current ELF header")
+    a=struct.unpack_from("<HHIQQQIHHHHHH" if cls==2 else "<HHIIIIIHHHHHH",raw,16)
+    typ,mach,ver,entry,phoff,shoff,fl,ehsize,phsize,phnum,shsize,shnum,shstr=a
+    need((typ,mach,ver,ehsize)==(3,ABIS[abi],1,64 if cls==2 else 52) and phsize==(56 if cls==2 else 32) and 0<phnum<128 and phoff+phnum*phsize<=len(raw),"current ELF program table")
+    alignment=4096 if cls==1 else 16384
+    loads=0
+    for i in range(phnum):
+        p=struct.unpack_from("<IIQQQQQQ" if cls==2 else "<IIIIIIII",raw,phoff+i*phsize)
+        if cls==2:t,f,off,va,pa,filesz,memsz,align=p
+        else:t,off,va,pa,filesz,memsz,f,align=p
+        if t==1:
+            need(align>=alignment and align&(align-1)==0 and (off-va)%alignment==0 and filesz<=memsz and off+filesz<=len(raw),"current ELF LOAD alignment")
+            loads+=1
+    need(loads>0,"current ELF missing LOAD")
+    if not player:return
+    need(shsize==(64 if cls==2 else 40) and 0<shnum<=8192 and shoff+shnum*shsize<=len(raw),"current ELF section table")
+    sections=[struct.unpack_from("<IIQQQQIIQQ" if cls==2 else "<IIIIIIIIII",raw,shoff+i*shsize) for i in range(shnum)]
+    dyn=[s for s in sections if s[1]==11];need(len(dyn)==1,"current ELF dynamic symbol table")
+    s=dyn[0];off,size,lnk,ent=s[4],s[5],s[6],s[9]
+    need(0<lnk<len(sections) and ent==(24 if cls==2 else 16) and size%ent==0 and size//ent<=250000 and off+size<=len(raw),"current ELF dynamic symbols")
+    st=sections[lnk];need(st[1]==3 and st[4]+st[5]<=len(raw),"current ELF dynamic strings")
+    data=raw[st[4]:st[4]+st[5]];exported=set()
+    for i in range(size//ent):
+        if cls==2:n,info,other,idx,val,sz=struct.unpack_from("<IBBHQQ",raw,off+i*ent)
+        else:n,val,sz,info,other,idx=struct.unpack_from("<IIIBBH",raw,off+i*ent)
+        if info!=0x12 or other&3 or not 0<idx<len(sections):continue
+        need(n<len(data),"current ELF symbol name offset")
+        end=data.find(b"\0",n);need(end>=0,"current ELF symbol name")
+        prefix=b"Java_is_xyz_mpv_MPVLib_"
+        if data[n:end].startswith(prefix):exported.add(data[n+len(prefix):end].decode("ascii"))
+    need(JNI<=exported,"current player JNI export set")
+
+def inspect_observations(z,files,m,strict_json,match_bytes):
+    source=strict_json(small(z,"build/source-evidence.json"))
+    yes={"allDeclaredSourceArchivesObserved","allDeclaredGroupsHaveNoticeCandidates"}
+    no={"fullCorrespondingSourceVerified","noticeCompletenessVerified","distributionRightsReviewed","actualLinkClosureVerified","relinkVerified","releaseAuthorized"}
+    exact(source,yes|no|{"schema","groups","appliedPatchSha256","declaredPatchSha256"})
+    need(source["schema"]=="android-source-observation-v1","current source schema");flags(source,yes,no)
+    lock={}
+    for line in small(z,"build/sources.lock").decode("ascii").splitlines():
+        name,pin,url=line.split(" ");lock[name]=(name+".tar.gz" if url.endswith(".git") else url.rsplit("/",1)[1],pin)
+    groups=source["groups"];need(type(groups) is list and len(groups)==len(lock)==16,"current source groups")
+    seen=set();notices=set()
+    for g in groups:
+        name=g["group"];need(name in lock and name not in seen,"current source group");seen.add(name)
+        archive,pin=lock[name];r=m["sources"][archive]
+        need(g["archiveName"]==archive and g["declaredPin"]==pin and g["originalSourceObserved"] is True and type(g["archiveBytes"]) is int and g["archiveBytes"]==r["bytes"] and g["archiveSha256"]==r["sha256"],"current source archive identity")
+        need(g==strict_json(small(z,"build/source-evidence-"+name+".json")),"current per-group receipt mismatch")
+        ns=g["noticeCandidates"];need(type(ns) is list and 0<len(ns)<=256,"current notice count")
+        for n in ns:
+            exact(n,{"sourcePath","outputName","bytes","sha256","kind"})
+            leaf=n["outputName"];need(type(leaf) is str and re.fullmatch(r"[A-Za-z0-9_.+-]+",leaf) and leaf not in (".",".."),"current notice leaf")
+            key=name+"/"+leaf;need(key not in notices and key in m["observed_notices"] and n["kind"] in ("embedded_candidate","named_notice_candidate"),"current notice identity")
+            notices.add(key);match_bytes(z,files,"licenses/"+key,{k:n[k] for k in ("bytes","sha256")})
+    need(seen==set(lock) and notices==set(m["observed_notices"]),"current source notice coverage")
+    for name,k in (("mpv-android-applied.patch","appliedPatchSha256"),("end-file-reason.patch","declaredPatchSha256")):
+        need(sha(source[k]) and entry_digest(z,"build/"+name)==source[k],"current patch observation")
+    generated=set()
+    for arch in ("arm64","armv7l","x86_64"):
+        rec=strict_json(small(z,"build/generated-"+arch+".json"))
+        exact(rec,{"schema","architecture","files","configuredNinjaGraphObserved","actualLinkCommandVerified","actualLinkClosureVerified"})
+        need(rec["schema"]=="android-generated-build-observation-v1" and rec["architecture"]==arch,"current generated identity")
+        flags(rec,{"configuredNinjaGraphObserved"},{"actualLinkCommandVerified","actualLinkClosureVerified"})
+        expected={"generated-"+arch+"-"+name for name in ("crossfile.txt","ffmpeg-config.mak","mpv-meson-dependencies.json","mpv-meson-targets.json","mpv-meson-buildoptions.json","mpv-configured-ninja-commands.txt")}
+        need(set(rec["files"])==expected,"current generated material coverage")
+        for name,r in rec["files"].items():match_bytes(z,files,"build/"+name,r)
+        generated|=expected
+    rec=strict_json(small(z,"build/native-link-observation.json"))
+    yes={"actualDynamicDependenciesObserved","deferredGeneratedJniLinkResolved"};no={"actualStaticLinkInputsVerified","actualLinkClosureVerified","relinkVerified","releaseAuthorized"}
+    exact(rec,yes|no|{"schema","libraries"});need(rec["schema"]=="android-native-dynamic-observation-v1","current native observation schema");flags(rec,yes,no)
+    rows=rec["libraries"];need(type(rows) is list and len(rows)==30,"current native record count")
+    seen=set()
+    with z.open("android-runtime.zip") as packed, ZipFile(packed) as runtime:
+        natives=zipfiles(runtime)
+        for r in rows:
+            exact(r,{"library","bytes","sha256","needed","dynamicReportSha256"})
+            name=r["library"];need(name in natives and name not in seen and r["sha256"]==m["native_libraries_sha256"][name] and sha(r["dynamicReportSha256"]),"current native record identity");seen.add(name)
+            need(type(r["needed"]) is list and len(r["needed"])<=64 and all(type(v) is str and re.fullmatch(r"[A-Za-z0-9_.+-]+",v) for v in r["needed"]),"current dynamic report shape")
+            need(0<natives[name].file_size<=128*1024*1024,"current native bound")
+            match_bytes(runtime,natives,name,{k:r[k] for k in ("bytes","sha256")})
+            elf(runtime.read(name),name.split("/")[1],name.endswith("/libplayer.so"))
+        need(seen==set(natives),"current native coverage")
+    return {"androidSourceObservationSha256":entry_digest(z,"build/source-evidence.json"),"androidNativeObservationSha256":entry_digest(z,"build/native-link-observation.json"),"androidDeclaredSourceGroupsObserved":16,"androidObservedNoticeCount":len(notices),"androidGeneratedMaterialCount":len(generated),"androidNativeAlignmentVerified":True,"androidPlayerJniExportsVerified":True}

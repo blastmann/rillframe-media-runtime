@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Review one exact unified candidate slot. No release, ref, or lock writes."""
 import argparse
+import base64
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -15,6 +16,9 @@ from promotion import api, digest, entry_digest, need, original_artifact, small,
 REPO = "blastmann/rillframe-media-runtime"
 WORKFLOW = ".github/workflows/build-runtime-candidate.yml"
 WORKFLOW_ID = 469151561
+CURRENT_ANDROID_WORKFLOW = ".github/workflows/android.yml"
+CURRENT_ANDROID_WORKFLOW_ID = 450733647
+CURRENT_ANDROID_STEPS = {"Validate candidate request and reject direct publication", "Verify candidate and cache fixtures", "Build and inspect three Android ABIs"}
 VERSION = re.compile(r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}\Z")
 SHA = re.compile(r"[0-9a-f]{64}\Z")
 REV = re.compile(r"[0-9a-f]{40}\Z")
@@ -63,22 +67,22 @@ def timestamp(value):
     return datetime.strptime(value,"%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
-def run_identity(run, run_id, head):
-    expected = {"id":run_id, "path":WORKFLOW, "workflow_id":WORKFLOW_ID, "head_branch":"main", "head_sha":head,
+def run_identity(run, run_id, head, *, current_android=False):
+    expected = {"id":run_id, "path":CURRENT_ANDROID_WORKFLOW if current_android else WORKFLOW, "workflow_id":CURRENT_ANDROID_WORKFLOW_ID if current_android else WORKFLOW_ID, "head_branch":"main", "head_sha":head,
                 "event":"workflow_dispatch", "run_attempt":1, "status":"completed"}
     need(all(type(run.get(k)) is type(v) and run[k]==v for k,v in expected.items()) and
-         run.get("conclusion") in ("success", "failure") and run["head_repository"]["full_name"]==REPO and
+         run.get("conclusion") in (("success",) if current_android else ("success", "failure")) and run["head_repository"]["full_name"]==REPO and
          run["repository"]["full_name"]==REPO, "wrong unified run identity")
     created, started, updated=(timestamp(run.get(k)) for k in ("created_at","run_started_at","updated_at"))
     need(created<=started<=updated,"invalid official run time window")
     return {**expected,"conclusion":run["conclusion"],"created_at":run["created_at"],"run_started_at":run["run_started_at"],"updated_at":run["updated_at"]}
 
 
-def require_latest(run_id,head,expected=None):
+def require_latest(run_id,head,expected=None, *, current_android=False):
     # Attempt-scoped endpoints alone cannot establish that attempt 1 is still
     # the latest; the artifact listing below is run-wide. Fail before transfer.
     run=api(f"repos/{REPO}/actions/runs/{run_id}")
-    identity=run_identity(run,run_id,head)
+    identity=run_identity(run,run_id,head,current_android=current_android)
     if expected is not None:
         need(identity==expected,"latest run changed during candidate review")
     return run,identity
@@ -91,8 +95,21 @@ def selected_job_window(run,jobs_response,job_id):
     return (started,completed)
 
 
-def validate_run(run, jobs_response, run_id, head, platform, *, android_lgpl=False):
-    run_identity(run,run_id,head)
+def validate_run(run, jobs_response, run_id, head, platform, *, android_lgpl=False, current_android=False):
+    run_identity(run,run_id,head,current_android=current_android)
+    if current_android:
+        need(platform=="android" and not android_lgpl,"current Android GPL scope only")
+        rows=jobs_response["jobs"]
+        need(type(rows) is list and type(jobs_response["total_count"]) is int and jobs_response["total_count"]==len(rows)==1,"unexpected current Android job listing")
+        job=rows[0]
+        need(job["name"]=="build" and type(job["id"]) is int and job["id"]>0 and
+             type(job["run_attempt"]) is int and job["run_attempt"]==1 and type(job["run_id"]) is int and job["run_id"]==run_id and job["head_sha"]==head and job["status"]=="completed" and job["conclusion"]=="success","wrong current Android job identity")
+        steps=job["steps"]
+        need(type(steps) is list and len(steps)<=64,"step listing bound")
+        for name in CURRENT_ANDROID_STEPS | {UPLOAD}:
+            match=[s for s in steps if s["name"]==name]
+            need(len(match)==1 and match[0]["status"]=="completed" and match[0]["conclusion"]=="success","current candidate step not successful")
+        return job["id"]
     other = "android" if platform == "windows" else "windows"
     selected = platform + " / build"
     names = {"validate", selected, other, other+" / build"}
@@ -222,7 +239,20 @@ def inspect_windows(z,files,m,link_path,head,run_id):
     return m["runtime_binary_sha256"]
 
 
-def inspect(path, link_path, platform, version, head, run_id, runtime_name, *, android_lgpl=False):
+def verify_current_recipe(path,head):
+    # Bind the retained recipe bytes to the exact official source revision,
+    # not the mutable promoter checkout or only the artifact's self-checksums.
+    recipe={"android/"+name:name for name in ("build.sh","package.py","sources.lock","end-file-reason.patch","test_track_snapshot_wire.cpp","test_track_snapshot_wire.py","source_cache.py","candidate_manifest.py","source_evidence.py","licence_profile.py")}
+    recipe.update({".github/workflows/android.yml":"android.yml","LICENSE":"LICENSE","docs/experiments/workflows/build-runtime-candidate.yml":"build-runtime-candidate.yml"})
+    with ZipFile(path) as z:
+        for source,name in recipe.items():
+            row=api(f"repos/{REPO}/contents/{source}?ref={head}")
+            need(row["type"]=="file" and row["path"]==source and row["encoding"]=="base64" and type(row["size"]) is int and 0<row["size"]<=256*1024,"official recipe material shape")
+            raw=base64.b64decode("".join(row["content"].splitlines()),validate=True)
+            need(len(raw)==row["size"] and raw==small(z,"build/"+name),"candidate official recipe material mismatch")
+
+
+def inspect(path, link_path, platform, version, head, run_id, runtime_name, *, android_lgpl=False, current_android=False):
     with ZipFile(path) as z:
         files=zipfiles(z);checksums=small(z,"SHA256SUMS");sums=verified_sums(z,set(files)-{"SHA256SUMS"},checksums)
         need(small(z,"build/recipe.txt")==head.encode()+b"\n" and any(p.startswith("sources/") for p in files) and any(p.startswith("licenses/") for p in files),"candidate source/build observations missing")
@@ -230,6 +260,9 @@ def inspect(path, link_path, platform, version, head, run_id, runtime_name, *, a
         candidate_identity(m,platform,version,head,run_id,runtime_name,android_lgpl=android_lgpl)
         runtime=inspect_windows(z,files,m,link_path,head,run_id) if platform=="windows" else inspect_android(z,files,m,sums)
         profile={}
+        if current_android:
+            from inspect_android_current import inspect_observations
+            profile=inspect_observations(z,files,m,strict_json,match_bytes)
         if android_lgpl:
             from inspect_android_lgpl import inspect_profile
             profile=inspect_profile(z,m,strict_json)
@@ -262,15 +295,15 @@ def listed_artifact_identity(run,name,artifact_id,sha,window):
     return artifact_identity(matches[0],name,artifact_id,sha,window)
 
 
-def require_artifact(run,name,artifact_id,sha,target,window,latest_identity):
+def require_artifact(run,name,artifact_id,sha,target,window,latest_identity, *, current_android=False):
     expected=listed_artifact_identity(run,name,artifact_id,sha,window)
     need(direct_artifact_identity(run,name,artifact_id,sha,window)==expected,"artifact direct/list mismatch before download")
-    require_latest(run["id"],run["head_sha"],latest_identity)
+    require_latest(run["id"],run["head_sha"],latest_identity,current_android=current_android)
     result=original_artifact(REPO,run,name,target)
     need(artifact_identity(result,name,artifact_id,sha,window)==expected and digest(target)==sha,"candidate artifact changed")
     need(listed_artifact_identity(run,name,artifact_id,sha,window)==expected and
          direct_artifact_identity(run,name,artifact_id,sha,window)==expected,"artifact direct/list mismatch after download")
-    require_latest(run["id"],run["head_sha"],latest_identity)
+    require_latest(run["id"],run["head_sha"],latest_identity,current_android=current_android)
     return expected
 
 
@@ -280,27 +313,31 @@ def main():
     p.add_argument("--run-id",required=True);p.add_argument("--head",required=True);p.add_argument("--artifact-id",required=True);p.add_argument("--artifact-sha256",required=True)
     p.add_argument("--link-artifact-id",default="");p.add_argument("--link-artifact-sha256",default="")
     p.add_argument("--android-profile",choices=("gpl","lgpl"),default="gpl",help="Explicit read-only experimental Android LGPL review")
+    p.add_argument("--current-android-candidate",action="store_true",help="Read-only current standalone main GPL versioned candidate")
     a=p.parse_args();need(VERSION.fullmatch(a.version) and ID.fullmatch(a.run_id) and REV.fullmatch(a.head) and ID.fullmatch(a.artifact_id) and is_sha(a.artifact_sha256),"invalid exact candidate selection")
     windows=a.platform=="windows"
     android_lgpl=a.android_profile=="lgpl"
+    current_android=a.current_android_candidate
+    need(not current_android or (not windows and not android_lgpl),"current Android GPL scope only")
     need(not windows or not android_lgpl,"experimental Android only")
     need((ID.fullmatch(a.link_artifact_id) and is_sha(a.link_artifact_sha256) and a.link_artifact_id!=a.artifact_id) if windows else not a.link_artifact_id and not a.link_artifact_sha256,"exact distinct Windows link artifact required only for Windows")
-    _,latest_identity=require_latest(int(a.run_id),a.head)
+    _,latest_identity=require_latest(int(a.run_id),a.head,current_android=current_android)
     run=api(f"repos/{REPO}/actions/runs/{a.run_id}/attempts/1")
-    need(run_identity(run,int(a.run_id),a.head)==latest_identity,"latest/attempt-1 identity mismatch")
+    need(run_identity(run,int(a.run_id),a.head,current_android=current_android)==latest_identity,"latest/attempt-1 identity mismatch")
     jobs=api(f"repos/{REPO}/actions/runs/{a.run_id}/attempts/1/jobs?per_page=100")
-    job_id=validate_run(run,jobs,int(a.run_id),a.head,a.platform,android_lgpl=android_lgpl)
+    job_id=validate_run(run,jobs,int(a.run_id),a.head,a.platform,android_lgpl=android_lgpl,current_android=current_android)
     window=selected_job_window(run,jobs,job_id)
     flavor="windows-x64" if windows else "android"
     flavor_suffix="-lgpl" if android_lgpl else ""
     name=f"rillframe-media-{flavor}-candidate{flavor_suffix}-{a.version}-{a.head}"
     with tempfile.TemporaryDirectory(prefix="media-candidate-review-") as tmp:
         root=Path(tmp);path=root/"candidate.zip";link=root/"link.zip" if windows else None
-        artifact=require_artifact(run,name,int(a.artifact_id),a.artifact_sha256,path,window,latest_identity)
+        artifact=require_artifact(run,name,int(a.artifact_id),a.artifact_sha256,path,window,latest_identity,current_android=current_android)
         link_artifact=require_artifact(run,f"rillframe-media-windows-link-evidence-{a.head}",int(a.link_artifact_id),a.link_artifact_sha256,link,window,latest_identity) if windows else None
-        observed=inspect(path,link,a.platform,a.version,a.head,int(a.run_id),name,android_lgpl=android_lgpl)
-        require_latest(int(a.run_id),a.head,latest_identity)
-    print(json.dumps({"schema":"rillframe-unified-media-android-lgpl-review-v1" if android_lgpl else "rillframe-unified-media-candidate-review-v1","platform":a.platform,"candidateVersion":a.version,"recipeRevision":a.head,"runId":int(a.run_id),"runAttempt":1,"workflowId":WORKFLOW_ID,"selectedJobId":job_id,"runConclusion":run["conclusion"],"latestRunAttemptVerified":True,"selectedJobStartedAt":window[0].strftime("%Y-%m-%dT%H:%M:%SZ"),"selectedJobCompletedAt":window[1].strftime("%Y-%m-%dT%H:%M:%SZ"),"artifactCreatedAt":artifact["created_at"],"linkArtifactCreatedAt":link_artifact["created_at"] if link_artifact else None,"artifactId":int(a.artifact_id),"artifactSha256":a.artifact_sha256,"linkArtifactId":int(a.link_artifact_id) if windows else None,"linkArtifactSha256":a.link_artifact_sha256 if windows else None,**observed,"candidateBytesVerified":True,"validationOnly":True,"fullCorrespondingSourceVerified":False,"noticeCompletenessVerified":False,"distributionRightsReviewed":False,"actualLinkClosureVerified":False,"relinkVerified":False,"releaseAuthorized":False,"consumerLockUpdateAuthorized":False},sort_keys=True))
+        if current_android:verify_current_recipe(path,a.head)
+        observed=inspect(path,link,a.platform,a.version,a.head,int(a.run_id),name,android_lgpl=android_lgpl,current_android=current_android)
+        require_latest(int(a.run_id),a.head,latest_identity,current_android=current_android)
+    print(json.dumps({"schema":"rillframe-current-media-android-candidate-review-v1" if current_android else ("rillframe-unified-media-android-lgpl-review-v1" if android_lgpl else "rillframe-unified-media-candidate-review-v1"),"platform":a.platform,"candidateVersion":a.version,"recipeRevision":a.head,"runId":int(a.run_id),"runAttempt":1,"workflowId":CURRENT_ANDROID_WORKFLOW_ID if current_android else WORKFLOW_ID,"selectedJobId":job_id,"runConclusion":run["conclusion"],"latestRunAttemptVerified":True,"selectedJobStartedAt":window[0].strftime("%Y-%m-%dT%H:%M:%SZ"),"selectedJobCompletedAt":window[1].strftime("%Y-%m-%dT%H:%M:%SZ"),"artifactCreatedAt":artifact["created_at"],"linkArtifactCreatedAt":link_artifact["created_at"] if link_artifact else None,"artifactId":int(a.artifact_id),"artifactSha256":a.artifact_sha256,"linkArtifactId":int(a.link_artifact_id) if windows else None,"linkArtifactSha256":a.link_artifact_sha256 if windows else None,**observed,"candidateBytesVerified":True,"validationOnly":True,"fullCorrespondingSourceVerified":False,"noticeCompletenessVerified":False,"distributionRightsReviewed":False,"actualLinkClosureVerified":False,"relinkVerified":False,"releaseAuthorized":False,"consumerLockUpdateAuthorized":False},sort_keys=True))
 
 
 if __name__=="__main__": main()

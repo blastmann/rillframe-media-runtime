@@ -176,7 +176,17 @@ and no leading zeros except `0`. Use a fresh dispatch on `main` each time.
   `review_unified_candidate=true` inspects one unified platform using the
   version, run ID, exact head, original artifact ID and ZIP SHA-256, plus
   the separate link artifact ID and digest for Windows. Keep `publish` off.
-  This path cannot publish or update a lock.
+  This path cannot publish or update a lock. For the current standalone GPL
+  Android versioned candidate, instead select `review_android_candidate=true`
+  (uncheck unified review and publish). Supply the same exact original version,
+  main run/head, artifact ID and ZIP SHA-256. This verifies the current
+  workflow/job and retained source/notice/ABI observations; it does not certify
+  complete corresponding source, notice completeness, actual static link
+  closure, relink, distribution rights or release authority. Keep the original
+  versioned artifact; it cannot enter the ordinary blank-version promotion
+  route. Any future promotion of those exact bytes requires an independently
+  reviewed, artifact-bound source/notice/link/relink and rights decision plus
+  explicit publication authorization; no such admission is implemented.
 
 ### Android evaluation release
 
