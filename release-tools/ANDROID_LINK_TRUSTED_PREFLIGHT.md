@@ -267,6 +267,17 @@ entries only. A marker or phrase is a troubleshooting hint, never proof
 of a successful link or a unique cause. Malformed evidence contributes
 UNAVAILABLE without replacing the primary failure.
 
+The pinned libxml2 v2.15.4 Meson project builds testdso.so by default
+even with a static xml2 library. Its testModule consumer is disabled.
+Only the exact r30 API 23 direct link of testdso.so.p/testdso.c.o in
+the ABI-specific libxml2 build directory is classified XML_TEST_MODULE.
+There is no SONAME, response file or installation. The owner checks
+the pinned meson.build and testdso.c, Meson target and install metadata,
+object, ordered argv, private SDK root and output digest. Census repeats
+these checks. This module earns no selected link or relink credit.
+Explicit downstream uses of the module or object are refused. Shared
+refusal diagnostics export only fixed enums and the output flag ordinal.
+
 The NDK places an ld alias to ld.lld first on PATH. During cross
 configuration Meson probes both the Android compiler and a compiler for
 the build machine. For trusted buildall only, CC_FOR_BUILD and

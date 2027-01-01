@@ -203,6 +203,106 @@ class OwnerTests(unittest.TestCase):
 
 
 
+class XmlModuleTests(unittest.TestCase):
+    def setUp(self):
+        o = self.o = OwnerTests()
+        o.setUp()
+        self.addCleanup(o.doCleanups)
+        o.d["work"] = str(o.work)
+        sdk = o.work/"mpv-android/buildscripts/sdk/android-ndk-r30"
+        sdk.parent.mkdir(parents=True)
+        (o.root/"ndk").mkdir()
+        sdk.symlink_to(o.root/"ndk")
+        self.args = {}
+        for arch in C.ARCH:
+            cwd = O.xml_dir(o.work,arch)
+            (cwd/O.XML_OBJECT).parent.mkdir(parents=True)
+            (cwd/O.XML_OBJECT).write_bytes(b"test object")
+            info = cwd/"meson-info"
+            info.mkdir()
+            (info/"intro-installed.json").write_text("{}")
+            (info/"intro-targets.json").write_text(json.dumps([
+                dict(name="testdso",type="shared module",installed=False,build_by_default=True,
+                     filename=[str(cwd/"testdso.so")])]))
+            self.args[arch] = O.xml_args(o.work,arch)
+        for name in O.XML_SOURCES:
+            (cwd.parent/name).write_bytes(name.encode())
+        pins = {n:C.digest(cwd.parent/n)["sha256"] for n in O.XML_SOURCES}
+        self.enterContext(patch.object(O,"XML_SOURCES",pins))
+        self.enterContext(patch.object(O,"GPL_LINKER_SHA",o.d["toolSha256"]))
+
+    def test_exact_noninstalled_test_only(self):
+        for arch,args in self.args.items():
+            cwd = O.xml_dir(self.o.work,arch)
+            self.assertEqual(O.classify(args,cwd,self.o.work)[:2], ("XML_TEST_MODULE",None))
+            (cwd/"args.rsp").write_text(" ".join(args))
+            for other in (["@args.rsp"], args+["-soname","testdso.so"], args+["other.o"],
+                          args+["-plugin","secret"], args+["-rpath","lib"], args+["-lxml2"],
+                          *[v for a,v in self.args.items() if a!=arch]):
+                with self.assertRaises(ValueError):
+                    O.classify(other,cwd,self.o.work)
+            for old,new in ((O.XML_OBJECT,"other.o"),("testdso.so","libxml2.so.16"),
+                            ("testdso.so","./testdso.so"),("lib","/other"),("-shared","-pie"),
+                            ("--allow-shlib-undefined","--no-undefined"),("-O1","-O2")):
+                with self.assertRaises(O.SharedRefused):
+                    O.classify([new if a==old else a for a in args],cwd,self.o.work)
+            with self.assertRaises(O.SharedRefused):
+                O.classify(args,cwd.parent,self.o.work)
+            (cwd/"meson-info/intro-installed.json").write_text('{"testdso.so":"here"}')
+            with self.assertRaises(O.SharedRefused):
+                O.classify(args,cwd,self.o.work)
+
+    def test_census_rechecks_inputs_and_output_without_selected_credit(self):
+        o=self.o
+        for path in C.exact_roles(o.work):
+            o.out=path
+            path.parent.mkdir(parents=True,exist_ok=True)
+            o.call(["-o",path.name])
+        def fake(cmd,where,trace,slot,cap,seconds):
+            self.assertIsNone(trace)
+            self.assertEqual(cmd[1:],args)
+            (where/"testdso.so").write_bytes(b"test output")
+            return o.fake(cmd,where,trace,slot,cap,seconds)
+        for arch,args in self.args.items():
+            cwd = O.xml_dir(o.work,arch)
+            O.run_one(o.d,o.config,o.work,o.ev,o.tool,args,cwd,fake,lambda:o.now)
+        summary=O.summarize(o.ev,o.config,o.d,o.now)
+        self.assertEqual((summary["nonselectedCalls"],summary["selectedCaptureSlots"]),(3,27))
+        for path in (cwd/"testdso.so",cwd/O.XML_OBJECT,cwd.parent/"testdso.c",cwd.parent/"meson.build"):
+            raw=path.read_bytes()
+            path.write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                O.summarize(o.ev,o.config,o.d,o.now)
+            path.write_bytes(raw)
+
+    def test_selected_reuse_and_alias_denied(self):
+        o=self.o
+        cwd=O.xml_dir(o.work,"arm64")
+        for token in (str(cwd/"testdso.so"),"-l:testdso.so",str(cwd/O.XML_OBJECT)):
+            (cwd/"reuse.rsp").write_text(token)
+            for arg in (token,"@reuse.rsp"):
+                with self.assertRaisesRegex(ValueError,"OWNER_UNKNOWN_SHARED"):
+                    O.classify(["-o",str(o.out),arg],cwd,o.work)
+        (cwd/O.XML_OBJECT).unlink()
+        (cwd/O.XML_OBJECT).symlink_to(cwd.parent/"testdso.c")
+        with self.assertRaises(O.SharedRefused):
+            O.classify(self.args["arm64"],cwd,o.work)
+
+    def test_finite_refusal_only(self):
+        import android_link_trusted_capture as A
+        cwd=O.xml_dir(self.o.work,"arm64")
+        with self.assertRaises(O.SharedRefused) as refused:
+            O.classify(["-shared","-o","libxml2-hidden.so.123"],cwd,self.o.work)
+        detail=refused.exception.detail
+        path=self.o.ev/"launcher-refusal.json"
+        path.write_text(json.dumps(dict(reason="OWNER_UNKNOWN_SHARED",shared=detail)))
+        self.assertEqual(A.refusal_marker(self.o.ev)["shared"],dict(output="OTHER",prefix="libxml2",
+                         arch="arm64",phase="XML_BUILD",ordinal=2,role="SHARED",form="DIRECT",shape="VERSIONED"))
+        for bad in ({"ordinal":True},{"prefix":"hidden"},{"raw":"secret"},{"phase":"OTHER"}):
+            with self.assertRaises(ValueError):
+                O.public_shared({**detail,**bad})
+
+
 class Dav1dDiagnosticTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
