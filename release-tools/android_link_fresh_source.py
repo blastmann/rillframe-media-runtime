@@ -75,6 +75,10 @@ def bind_fresh(root,private,env):
     """Caller executes the normal exact source producer first, then binds its
     new actual source evidence and original archive bytes before any NDK link."""
     subject=request(env);require(subject is not None,"FRESH_OPT_IN")
+    return _bind_sources(root,private,subject)
+
+def _bind_sources(root,private,subject):
+    """Shared source verification after independent route-specific admission."""
     root=C.canonical(root);private=O.private_dir(private)
     require(not C.beneath(private,root),"FRESH_PRIVATE_SCOPE")
     lock=root/"android/sources.lock";require(C.digest(lock)["sha256"]==M.LOCK_SHA,"FRESH_LOCK")

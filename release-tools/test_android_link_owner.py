@@ -6,8 +6,8 @@ C=O.C
 class OwnerTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
-        self.root=pathlib.Path(self.temp.name).resolve();self.work=self.root/"work";self.work.mkdir()
-        self.ev=self.root/"private";self.ev.mkdir();self.tool=self.root/"ld.lld";self.tool.write_bytes(b"fake pinned linker")
+        self.root=pathlib.Path(self.temp.name).resolve();self.work=self.root/"work";self.work.mkdir(mode=0o700)
+        self.ev=self.root/"private";self.ev.mkdir(mode=0o700);self.tool=self.root/"ld.lld";self.tool.write_bytes(b"fake pinned linker")
         self.config="a"*64;self.now=1000000000
         O.initial_state(self.ev,self.config,self.now)
         self.d={"toolSha256":C.digest(self.tool)["sha256"],"seedMetadataSha256":"b"*64}
@@ -156,7 +156,7 @@ class OwnerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"OWNER_DEADLINE"):self.call(["-o","conftest"])
         self.assertFalse(self.calls)
     def test_slot_cap_and_unknown_subtree(self):
-        slot=self.ev/"calls"/"0001";slot.mkdir()
+        slot=self.ev/"calls"/"0001";slot.mkdir(mode=0o700)
         (slot/"raw").write_bytes(b"x"*17)
         with self.assertRaisesRegex(ValueError,"OWNER_SLOT_FILE_CAP"):O.account_tree(slot,16)
         (slot/"raw").write_bytes(b"x");(slot/"alien").mkdir()
@@ -187,8 +187,8 @@ class OwnerTests(unittest.TestCase):
             bad=dict(env);bad[k]="other"
             with self.subTest(k=k),self.assertRaisesRegex(ValueError,"OWNER_OPT_IN"):O.request_scope(bad,d)
     def test_link_env_exact_whitelist(self):
-        overlay=self.root/"overlay";b=overlay/"toolchains/llvm/prebuilt/linux-x86_64/bin";b.mkdir(parents=True)
-        (self.work/".link-tmp").mkdir()
+        overlay=self.root/"overlay";overlay.mkdir(mode=0o700);b=overlay/"toolchains/llvm/prebuilt/linux-x86_64/bin";b.mkdir(parents=True)
+        (self.work/".link-tmp").mkdir(mode=0o700)
         d={"overlay":str(overlay),"sourceDateEpoch":1780000000}
         with patch.dict(__import__("os").environ,{"SECRET_TOKEN":"do not pass","LD_PRELOAD":"alien"}):
             env=O.link_environment(d,self.work)

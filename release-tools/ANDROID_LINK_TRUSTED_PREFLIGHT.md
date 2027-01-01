@@ -91,3 +91,46 @@ Current source does not implement or activate that full adapter, actual
 NDK/bootstrap, native capture, actual clean relink or export. It prepares
 one bounded non-native capability route and a separate precise future
 subject binding, without claiming actual secure sandbox or any native proof.
+
+## Local capture adapter milestone (still unadmitted)
+
+The separate android_link_trusted_capture.py now implements a private
+post-source continuation. No current workflow or android/build.sh calls it.
+The empty REVIEWED set deliberately blocks even a well-formed dispatch. It is
+a closed placeholder, not a mechanism for putting a future run ID or its own
+commit hash inside that commit. Production review must supply an independent
+admission mechanism for the exact main revision, first attempt, run ID and
+new candidate version before either the owner or launcher can run.
+
+The intended insertion point is immediately after source_evidence.py finalize
+and before native compilation. The continuation verifies the fresh receipt
+and archive inventory, rereads notice candidates, performs a new in-job
+qualification and uses one private NDK copy for both sdk/android-ndk-r30
+and ndk-build. The configured LLD is the original pinned binary. The LLD
+and strip wrappers use a private environment, a held executable descriptor,
+a pre-exec process handshake, NNP, rlimits, deadlines and group samples.
+A nonpass ends this route. Never continue into the ordinary producer or
+upload the workspace, logs, captures, response files or replay material.
+
+The local test uses llvm-mc, llvm-ar, ld.lld and llvm-strip on PATH as a
+nonroot Linux user. Check for a skip if those tools are unavailable.
+
+    python3 -B -m unittest discover -v -s release-tools -p 'test_android_link_trusted_capture.py'
+
+The test substitutes local fixture pins in memory and calls the launcher
+function directly. It builds tiny ELF objects for three machines, selects
+a real archive member, captures 27 links and 27 strip calls, checks replay
+bytes and simulates three separately installed SDK roles. SDK metadata,
+headers, source identity and native build configuration are fixture data.
+The fixture does not qualify the installed NDK, generated launcher script,
+full native driver, source checkout, or actual SDK components.
+
+The local receipt is private. It uses the existing TAR, archive and ELF
+checks and records trace-selected member offsets and hashes. It cannot be
+submitted as a normalized android_link_evidence.validate receipt. Missing
+work includes real configure-probe and response grammar qualification,
+generated source and header dependencies per selected object, SDK component
+source revision and applicable notice review, trusted admission, private
+lifecycle and packaging, plus comparison to the final ZIP and independent
+candidate inspection. Installed JNI files alone do not establish shipped
+ZIP identity. No release, consumer change or rights decision follows.

@@ -1,0 +1,472 @@
+"""Private, non-publishing trusted GPL observation. No workflow admission.
+
+Only public pinned inputs on a disposable runner. Process samples and rlimits
+are not containment. Keep all streams, tools, link inputs and output local.
+"""
+from pathlib import Path
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import android_link_trusted_owner as U
+import android_link_trusted_preflight as P
+import android_link_fresh_source as F
+import android_link_evidence as E
+import android_gpl_gap_inventory as G
+sys.path.pop(0)
+
+T, O, C = U.T, U.O, U.O.C
+need = U.need
+BIN = Path("toolchains/llvm/prebuilt/linux-x86_64/bin")
+TRIPLES = dict(zip(E.ABIS, ("aarch64-linux-android", "arm-linux-androideabi", "x86_64-linux-android")))
+# Review must independently admit the exact run, revision and new version.
+# No dispatch input, ambient environment or previous successful run grants it.
+REVIEWED = frozenset()
+
+
+def admit(env):
+    subject = dict(runId=int(env["GITHUB_RUN_ID"]), recipeRevision=env["GITHUB_SHA"],
+                   candidateVersion=env["RILLFRAME_CANDIDATE_VERSION"])
+    U.request(env, subject)
+    need((subject["runId"], subject["recipeRevision"], subject["candidateVersion"]) in REVIEWED,
+         "UNREVIEWED_RUN")
+    return subject
+
+
+def qualify(root, private, ndk, env):
+    subject = admit(env)
+    need(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root,
+                                 text=True).strip() == subject["recipeRevision"], "CHECKOUT")
+    T.nonroot_runner()
+    probe = dict(env, RILLFRAME_ANDROID_TRUSTED_PREFLIGHT="true",
+                 RILLFRAME_ANDROID_TRUSTED_EVIDENCE="off", RILLFRAME_CANDIDATE_VERSION="")
+    capability = P.run_parent(probe)
+    need(capability["qualified"] and capability["phase"] == "VERIFIED", "CAPABILITY")
+    T.write_json(private / "capability.json", capability)
+    F._bind_sources(root, private, subject)
+    _, binding = O.bounded_json(private / "fresh-source-binding.json")
+    _, raw = O.bounded_json(private / "capability.json")
+    subject.update(freshSourceBindingSha256=T.sha(binding), capabilitySha256=T.sha(raw),
+                   freshSourceEvidenceSha256=C.digest(root / "out/build/source-evidence.json")["sha256"],
+                   toolSha256=C.digest((ndk / BIN / "ld.lld").resolve(strict=True))["sha256"])
+    bound = U.bind_subject(binding, raw, subject, env)
+    receipt, source_raw = O.bounded_json(root / "out/build/source-evidence.json")
+    need(T.sha(source_raw) == bound["freshSourceEvidenceSha256"], "SOURCE_CHANGED")
+    notices = {}
+    for group in receipt["groups"]:
+        group_name = group["group"]
+        need(group_name in E.GROUPS and group["noticeCandidates"], "NOTICE_GROUP")
+        for entry in group["noticeCandidates"]:
+            name = entry["outputName"]
+            need(len(E.safe_name(name)) == 1, "NOTICE_NAME")
+            key = group_name + "/" + name
+            info = C.digest(root / "out/licenses" / key)
+            need(key not in notices and info == {k: entry[k] for k in info}, "NOTICE_CHANGED")
+            notices[key] = dict(source=entry["sourcePath"], **info)
+    C.write_json(private / "notices.json", notices)
+    bound["noticeInventorySha256"] = C.digest(private / "notices.json")["sha256"]
+    T.write_json(private / "subject.json", bound)
+    return bound
+
+
+# A pipe handshake keeps even a very fast command alive for independent
+# parent /proc checks. exec preserves the verified PID and inherited limits.
+GATE = """import os,sys
+gate,tool=map(int,sys.argv[1:3])
+if os.read(gate,1)!=b'1':sys.exit(125)
+os.close(gate)
+os.execve(tool,sys.argv[3:],os.environ)
+"""
+
+
+def execute(command, pin, cwd, private, streams, trace=None, seconds=180):
+    uid, _ = T.nonroot_runner()
+    env = T.trusted_env(private / "home", private / "tmp")
+    tool = Path(command[0])
+    need(C.digest(tool)["sha256"] == pin, "TOOL_PIN")
+    need(shutil.disk_usage(private).free >= T.MIN_DISK_FREE, "DISK")
+    deadline = time.monotonic() + min(seconds, O.MAX_CHILD_SECONDS)
+    with tool.open("rb") as held, (trace or streams / "stdout.bin").open("xb") as out, (
+            streams / "stderr.bin").open("xb") as err:
+        fd = held.fileno()
+        need(os.path.samestat(os.fstat(fd), tool.stat()), "TOOL_IDENTITY")
+        read, write = os.pipe()
+        child, known = None, []
+        try:
+            child = subprocess.Popen([sys.executable, "-I", "-B", "-c", GATE, str(read), str(fd), *command],
+                                     stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env,
+                                     cwd=cwd, pass_fds=(read, fd), start_new_session=True,
+                                     preexec_fn=T.child_limits)
+            row = T.proc_record(child.pid, uid)
+            known.append(row)
+            need(row["sid"] == row["pgrp"] == child.pid and
+                 T.owned_census(uid, child.pid) == known, "GROUP")
+            T.verify_live_limits(child.pid, uid)
+            os.write(write, b"1")
+            while child.poll() is None:
+                need(time.monotonic() < deadline, "TIMEOUT")
+                need(all(r == row for r in T.owned_census(uid, child.pid)), "DESCENDANT")
+                need(shutil.disk_usage(private).free >= T.MIN_DISK_FREE, "DISK")
+                time.sleep(.025)
+            need(not T.owned_census(uid, child.pid), "SURVIVOR")
+            need(os.path.samestat(os.fstat(fd), tool.stat()) and C.digest(tool)["sha256"] == pin,
+                 "TOOL_CHANGED")
+            return child.returncode
+        except BaseException:
+            if child is not None:
+                need(T.cleanup_owned_group(child, uid, known), "CLEANUP")
+            raise
+        finally:
+            os.close(read)
+            os.close(write)
+
+
+def unpack(slot, replay):
+    """Read actual LLD TAR, never follow or create archive links."""
+    inputs = {}
+    with (slot / "reproduce.tar").open("rb") as f:
+        expected = E.tar_preflight(f)
+        with tarfile.open(fileobj=f, mode="r:") as archive:
+            seen = []
+            for member in archive:
+                seen.append((member.name, member.type, member.size))
+                parts = E.safe_name(member.name)
+                need(parts[0] == "reproduce" and len(parts) > 1 and member.isfile()
+                     and 0 < member.size <= C.MAX_FILE, "REPRO_MEMBER")
+                path = replay.joinpath(*parts[1:])
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with archive.extractfile(member) as src, path.open("xb") as dst:
+                    shutil.copyfileobj(src, dst)
+                meta = C.digest(path)
+                need(meta["bytes"] == member.size, "REPRO_SIZE")
+                inputs["/".join(parts[1:])] = meta
+            need(seen == expected, "REPRO_HEADERS")
+    need({"response.txt", "version.txt"} < inputs.keys(), "REPRO_CONTENTS")
+    return inputs
+
+
+def selected_inputs(slot, replay, inputs):
+    """Resolve trace rows against actual reproduced bytes, never by basename."""
+    start, _ = O.bounded_json(slot / "start.json")
+    cwd = Path(start["cwd"])
+    archives, selected = {}, []
+    C.digest(slot / "trace.txt", E.CAPS["trace.txt"])
+    with (slot / "trace.txt").open(encoding="utf-8") as trace:
+        for line in trace:
+            need(len(line) <= 8192 and len(selected) < 30000, "TRACE_BOUND")
+            token = line.rstrip("\n")
+            match = re.fullmatch(r"(.+)\(([^()]+)\)", token)
+            path = match[1] if match else token
+            key = os.path.abspath(cwd / path).lstrip("/")
+            need(key in inputs and key not in ("response.txt", "version.txt"), "TRACE_INPUT")
+            row = {"input": key}
+            if match:
+                if key not in archives:
+                    with (replay / key).open("rb") as stream:
+                        members = E.ar_inventory(stream, inputs[key]["bytes"])
+                    by_name = {}
+                    for offset, member in members.items():
+                        by_name.setdefault(member["name"], []).append(dict(offset=offset, **member))
+                    archives[key] = by_name
+                hits = archives[key].get(match[2], [])
+                need(len(hits) == 1, "TRACE_AMBIGUOUS_MEMBER")
+                row["member"] = hits[0]
+            selected.append(row)
+    need(selected, "TRACE_EMPTY")
+    return selected
+
+
+def run_after_sources(root, env):
+    """Future owner seam after source_evidence finalize, before ordinary NDK.
+
+    No dispatch admission, fallback, upload or caller-provided command.
+    """
+    admit(env)
+    root = C.canonical(root)
+    ndk = C.canonical(Path(env["ANDROID_HOME"]) / "ndk/30.0.16248370")
+    base = C.canonical(env["RUNNER_TEMP"])
+    private = Path(tempfile.mkdtemp(prefix="rf-trusted-native-", dir=base))
+    work = C.canonical(root / "work")
+    work.chmod(0o700)
+    subject = qualify(root, private, ndk, env)
+    copy, _, pin = overlay(ndk, private, work, subject)
+    build = work / "mpv-android/buildscripts"
+    sdk = build / "sdk"
+    need(sdk.resolve() == sdk, "SDK_ALIAS")
+    (sdk / "bin").mkdir(parents=True, exist_ok=True)
+    need(sdk.resolve() == sdk and (sdk / "bin").resolve() == sdk / "bin", "SDK_ALIAS")
+    (sdk / "android-ndk-r30").symlink_to(copy, target_is_directory=True)
+    gas = sdk / "bin/gas-preprocessor.pl"
+    with (work / "gas-preprocessor/gas-preprocessor.pl").open("rb") as source, gas.open("xb") as target:
+        shutil.copyfileobj(source, target)
+    gas.chmod(0o700)
+    child_env = T.trusted_env(private / "home", private / "tmp")
+    child_env["PATH"] = str(base / "meson/bin") + ":/usr/bin:/bin"
+    tmp = work / ".link-tmp"
+    tmp.mkdir(mode=0o700)
+    child_env["TMPDIR"] = str(tmp)
+    commands = [(["./buildall.sh", "--arch", a, "mpv"], {}) for a in G.ARCHES]
+    prefixes = dict(zip(("PREFIX64", "PREFIX32", "PREFIX_X64"),
+                        (str(build / "prefix" / a) for a in G.ARCHES)))
+    commands.append(([str(copy / "ndk-build"), "-C", str(work / "mpv-android/app/src/main"),
+                      "-j" + str(len(os.sched_getaffinity(0)))], prefixes))
+    for i, (argv, extra) in enumerate(commands):
+        with (private / f"native-{i}.log").open("xb") as log:
+            child = subprocess.Popen(argv, cwd=build, env={**child_env, **extra}, start_new_session=True,
+                                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                     preexec_fn=T.child_limits)
+            try:
+                while child.poll() is None:
+                    O.remaining_seconds(O.bounded_json(private / "ledger/owner-state.json")[0],
+                                        time.monotonic_ns())
+                    need(shutil.disk_usage(private).free >= T.MIN_DISK_FREE, "DISK")
+                    time.sleep(1)
+                need(child.returncode == 0 and not T.owned_census(os.getuid(), child.pid), "NATIVE")
+            except BaseException:
+                need(T.cleanup_owned_group(child, os.getuid(), []), "NATIVE_CLEANUP")
+                raise
+    return finish(private, pin)
+
+
+def replay_one(slot, before, tool, pin, private):
+    record, _ = O.bounded_json(slot / "terminal.json")
+    need(record["toolSha256"] == pin and C.digest(before) == record["output"], "BEFORE_CHANGED")
+    for name in ("reproduce.tar", "link.map", "why.txt", "trace.txt"):
+        need(C.digest(slot / name) == record["materials"][name], "MATERIAL_CHANGED")
+    with tempfile.TemporaryDirectory(dir=private) as tmp:
+        replay = Path(tmp)
+        inputs = unpack(slot, replay)
+        selected = selected_inputs(slot, replay, inputs)
+        rsp = replay / "response.txt"
+        need(inputs["response.txt"]["bytes"] <= C.MAX_RESPONSE, "REPLAY_RSP")
+        args = C.response_tokens(rsp.read_bytes())
+        need(args[:2] == ["--chroot", "."] and args[-4:] ==
+             ["--Map", "link.map", "--why-extract=why.txt", "--trace"], "REPLAY_DIAGNOSTICS")
+        O.deny_side_channels(args[2:-4])
+        need(all(".." not in a.split("/") for a in args), "REPLAY_PARENT")
+        output = C.command_output(args, replay)
+        need(output == replay / before.name and not output.exists(), "REPLAY_OUTPUT")
+        need(not any((replay / n).exists() for n in ("link.map", "why.txt", "stdout.bin", "stderr.bin")),
+             "REPLAY_COLLISION")
+        rc = execute([str(tool), "@response.txt"], pin, replay, private, replay)
+        need(rc == 0 and C.digest(output) == record["output"], "REPLAY_MISMATCH")
+        need(all(C.digest(replay / name) == meta for name, meta in inputs.items()), "REPLAY_INPUT_CHANGED")
+        return {"inputs": inputs, "selected": selected, "rawReplay": C.digest(output), "materials": record["materials"]}
+
+
+def launch(private, config_sha, argv, action="link"):
+    private = T.private_root(private)
+    cfg, raw = O.bounded_json(private / "config.json")
+    need(T.sha(raw) == config_sha and cfg["mode"] == T.MODE and cfg["toolSha256"] == O.GPL_LINKER_SHA,
+         "LAUNCHER_PIN")
+    s = cfg["subject"]
+    need((s["runId"], s["recipeRevision"], s["candidateVersion"]) in REVIEWED, "UNREVIEWED_RUN")
+    work, ledger = T.private_root(cfg["work"]), private / "ledger"
+    if action == "strip":
+        return strip_call(private, cfg, argv)
+    need(action == "link", "ACTION")
+    tool = private / "ndk" / BIN.parent / "original/ld.lld"
+
+    def run(command, cwd, trace, slot, cap, seconds):
+        rc = execute(command, cfg["toolSha256"], cwd, private, slot, trace, seconds)
+        if command[1:] == list(O.SAFE_QUERY) and rc == 0:
+            with (slot / "stdout.bin").open("rb") as stream:
+                line = stream.read(257)
+            need(re.fullmatch(rb"LLD [0-9.]+( \([0-9a-f]+\))? \(compatible with GNU linkers\)\n?", line),
+                 "VERSION")
+            sys.stdout.buffer.write(line)
+        return rc
+
+    with O.owner_lock(ledger):
+        return O.run_one(cfg, config_sha, work, ledger, tool, argv, Path.cwd(), run)
+
+
+def overlay(ndk, private, work, subject):
+    """Copy once. Never rename, hardlink or replace the installed SDK."""
+    T.private_root(private)
+    T.private_root(work)
+    O.disjoint(private, work, ndk)
+    need("Pkg.Revision = 30.0.16248370" in (ndk / "source.properties").read_text().splitlines(), "NDK")
+    for name in ("ledger", "home", "tmp", "generated"):
+        (private / name).mkdir(mode=0o700)
+    copy = private / "ndk"
+    shutil.copytree(ndk, copy, symlinks=True)
+    tools = {}
+    for name in sorted(E.TOOLS | {"llvm-ar", "llvm-ranlib", "clang++"}):
+        path = (copy / BIN / name).resolve(strict=True)
+        need(path.is_relative_to(copy), "NDK_ALIAS")
+        tools[name] = C.digest(path)
+        need(tools[name] == C.digest((ndk / BIN / name).resolve(strict=True)), "NDK_COPY")
+    need(tools["ld.lld"]["sha256"] == subject["toolSha256"] == O.GPL_LINKER_SHA, "LINKER_PIN")
+    cfg = dict(mode=T.MODE, work=str(work), subject=subject, tools=tools,
+               toolSha256=O.GPL_LINKER_SHA, seedMetadataSha256=subject["freshSourceBindingSha256"])
+    T.write_json(private / "config.json", cfg)
+    pin = C.digest(private / "config.json")["sha256"]
+    O.initial_state(private / "ledger", pin, time.monotonic_ns())
+    originals = copy / BIN.parent / "original"
+    originals.mkdir()
+    for name, action in (("ld.lld", "link"), ("llvm-strip", "strip")):
+        launcher = copy / BIN / name
+        real = originals / name
+        shutil.copy2(launcher, real)
+        need(C.digest(real) == tools[name] and launcher.parent.resolve() == launcher.parent, "REAL_TOOL")
+        launcher.unlink()
+        script = Path(__file__).resolve()
+        launcher.write_text(f"#!{sys.executable} -I\nimport os,sys\n"
+                            f"os.execv(sys.executable,[sys.executable,'-I','-B',{str(script)!r},"
+                            f"{action!r},{str(private)!r},{pin!r},*sys.argv[1:]])\n")
+        launcher.chmod(0o700)
+    (private / "strips").mkdir(mode=0o700)
+    return copy, cfg, pin
+
+
+def strip_call(private, cfg, argv):
+    """Only final JNI install targets. Keep command and both physical identities."""
+    work = Path(cfg["work"])
+    main = work / "mpv-android/app/src/main"
+    args = list(argv)
+    while args and args[0] in ("--strip-unneeded", "--strip-debug", "-g", "-S"):
+        args.pop(0)
+    if len(args) == 3 and args[0] == "-o":
+        _, dest, src = args
+    elif len(args) == 3 and args[1] == "-o":
+        src, _, dest = args
+    else:
+        need(len(args) == 1, "STRIP_GRAMMAR")
+        src = dest = args[0]
+    need(not src.startswith(("-", "@")) and not dest.startswith(("-", "@")), "STRIP_OPERAND")
+    source, output = (C.absolute_operand(a, Path.cwd()) for a in (src, dest))
+    name = "lib/" + output.relative_to(main / "libs").as_posix()
+    need(name in G.NATIVES and C.canonical(output.parent) == output.parent, "STRIP_TARGET")
+    need(source == output or source == main / "obj/local" / output.parent.name / output.name,
+         "STRIP_SOURCE")
+    if output.exists() or output.is_symlink():
+        C.ordinary(output)
+    slot = private / "strips" / (output.parent.name + "-" + output.name)
+    slot.mkdir(mode=0o700)
+    before = C.digest(source)
+    tool = private / "ndk" / BIN.parent / "original/llvm-strip"
+    pin = cfg["tools"]["llvm-strip"]["sha256"]
+    rc = execute([str(tool), *argv], pin, Path.cwd(), private, slot)
+    need(rc == 0, "STRIP_FAILED")
+    C.write_json(slot / "strip.json", dict(input=before, output=C.digest(output), toolSha256=pin,
+                                           argv=argv, cwd=str(Path.cwd()), library=name))
+    return rc
+
+
+def compare_install(private, cfg, name, before, shipped):
+    abi, filename = name.split("/")[1:]
+    slot = private / "strips" / (abi + "-" + filename)
+    if not slot.exists():
+        need(shipped == before, "UNOBSERVED_TRANSFORMATION")
+        return {"unchanged": True}
+    record, raw = O.bounded_json(slot / "strip.json")
+    need(record["library"] == name and record["input"] == before and record["output"] == shipped and
+         record["toolSha256"] == cfg["tools"]["llvm-strip"]["sha256"], "STRIP_CHAIN")
+    return {"stripReceiptSha256": T.sha(raw)}
+
+
+def collect_generated(work, private):
+    deps = work / "mpv-android/buildscripts/deps"
+    observations = {}
+    for arch in G.ARCHES:
+        ff = deps / "ffmpeg" / ("_build_" + arch)
+        mpv = deps / "mpv" / ("_build_" + arch)
+        sources = {"ffmpeg-config.h": ff / "config.h", "config_components.h": ff / "config_components.h",
+                   "mpv-config.h": mpv / "config.h", "version.h": mpv / "common/version.h",
+                   "version.h.in": deps / "mpv/common/version.h.in",
+                   "version-meson.build": deps / "mpv/common/meson.build",
+                   "compile_commands.json": mpv / "compile_commands.json"}
+        dest = private / "generated" / arch
+        dest.mkdir(mode=0o700)
+        observations[arch] = {}
+        for name, src in sources.items():
+            info = C.digest(src, 64 * E.MIB)
+            shutil.copyfile(src, dest / name)
+            need(C.digest(dest / name) == info, "GENERATED_CHANGED")
+            observations[arch][name] = dict(source=src.relative_to(work).as_posix(), **info)
+        G.flags((dest / "ffmpeg-config.h").read_bytes(),
+                {"CONFIG_GPL": 1, "CONFIG_GPLV3": 1, "CONFIG_VERSION3": 1, "CONFIG_NONFREE": 0})
+        G.flags((dest / "mpv-config.h").read_bytes(), {"HAVE_GPL": 1})
+    return observations
+
+
+def collect_sdk(private, cfg, libs):
+    ndk = private / "ndk"
+    notices = {}
+    for name in ("source.properties", "NOTICE", "package.xml"):
+        path = ndk / name
+        info = C.digest(path, 64 * E.MIB)
+        shutil.copyfile(path, private / "generated" / name)
+        need(C.digest(private / "generated" / name) == info, "SDK_METADATA")
+        notices[name] = info
+    sdk = {}
+    for abi, triple in TRIPLES.items():
+        source = BIN.parent / "sysroot/usr/lib" / triple / "libc++_shared.so"
+        binary = C.digest(ndk / source)
+        name = f"lib/{abi}/libc++_shared.so"
+        shipped = C.digest(libs / abi / "libc++_shared.so")
+        need(binary == shipped, "SDK_BINARY_CHANGED")
+        with (ndk / source).open("rb") as stream:
+            E.binary_shape(stream, name)
+        sdk[name] = dict(path=source.as_posix(), binary=binary,
+                         install=compare_install(private, cfg, name, binary, shipped))
+    need(set(sdk) == E.SDK, "SDK_CENSUS")
+    return {"metadata": notices, "prebuilts": sdk, "componentSourceVerified": False}
+
+
+def finish(private, pin):
+    cfg, raw = O.bounded_json(private / "config.json")
+    need(T.sha(raw) == pin, "CONFIG_CHANGED")
+    work = Path(cfg["work"])
+    libs = F.M.S.verify_generated_jni_link(work / "mpv-android")
+    ledger = private / "ledger"
+    with O.owner_lock(ledger):
+        census = O.summarize(ledger, pin, cfg, time.monotonic_ns())
+        generated = collect_generated(work, private)
+        sdk = collect_sdk(private, cfg, libs)
+        links = {}
+        tool = private / "ndk" / BIN.parent / "original/ld.lld"
+        for before, (abi, role) in C.exact_roles(work).items():
+            name = f"lib/{abi}/lib{role}.so"
+            slot = ledger / "captures" / f"{abi}-{role}"
+            installed = libs / abi / f"lib{role}.so"
+            with installed.open("rb") as f:
+                E.binary_shape(f, name)
+            shipped = C.digest(installed)
+            row = replay_one(slot, before, tool, cfg["toolSha256"], private)
+            install = compare_install(private, cfg, name, row["rawReplay"], shipped)
+            links[name] = dict(**row, install=install, shipped=shipped)
+        need(set(links) == E.LINKS, "LINK_CENSUS")
+        O.summarize(ledger, pin, cfg, time.monotonic_ns())
+        T.bounded_tree(ledger)
+        T.bounded_tree(private / "strips")
+        T.bounded_tree(private / "generated")
+        for name, info in cfg["tools"].items():
+            path = private / "ndk" / BIN / name
+            if name in ("ld.lld", "llvm-strip"):
+                path = private / "ndk" / BIN.parent / "original" / name
+            need(C.digest(path.resolve(strict=True)) == info, "FINAL_TOOL_CHANGED")
+        C.write_json(private / "observations.json", {
+            "schema": "android-trusted-local-observation-v1", "subject": cfg["subject"],
+            "tools": cfg["tools"], "census": census, "generated": generated, "sdk": sdk,
+            "links": links, **T.AUTH_FALSE, **E.NEGATIVE})
+        return C.digest(private / "observations.json", 32 * E.MIB)
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] == ["after-sources"]:
+            print(run_after_sources(Path.cwd(), os.environ)["sha256"])
+            sys.exit(0)
+        if len(sys.argv) >= 5 and sys.argv[1] in ("link", "strip"):
+            sys.exit(launch(Path(sys.argv[2]), sys.argv[3], sys.argv[4:], sys.argv[1]))
+        raise ValueError("NO_ADMISSION")
+    except Exception:
+        sys.exit(125)
