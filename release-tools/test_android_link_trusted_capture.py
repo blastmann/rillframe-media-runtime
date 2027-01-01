@@ -78,6 +78,10 @@ class CaptureTests(unittest.TestCase):
             N.normalize(private, private / "bad-sdk", **{**kwargs, "sdk_sources": {"libcxx": (sdk, b"changed")}})
         with self.assertRaisesRegex(ValueError, "REVIEW_PIN"):
             N.normalize(private, private / "bad-pin", **{**kwargs, "review_pin": "0"*64})
+        with patch.dict(subject, candidateArtifactSha256=review["runtimeZipSha256"]), self.assertRaisesRegex(
+                ValueError, "REVIEW_ZIP"):
+            bad = E.canonical(dict(review, subjectSha256=T.sha(E.canonical(subject))))
+            N.normalize(private, private / "bad-outer", **{**kwargs, "review_raw": bad, "review_pin": T.sha(bad)})
         receipt, result = N.normalize(private, private / "normalized", **kwargs)
         self.assertEqual(result["receiptSha256"], T.sha(receipt))
         self.assertEqual((result["linkedRoles"], result["sdkPrebuiltRoles"]), (27, 3))
@@ -127,7 +131,7 @@ class CaptureTests(unittest.TestCase):
                 C.write_json(path, {"foo.s": dict(kind="file", sha256=T.sha(FOO))})
                 groups[group] = dict(archiveSha256=T.sha(group.encode()), inventorySha256=C.digest(path)["sha256"],
                                      noticeEvidenceSha256=T.sha(("notice-" + group).encode()))
-            subject = dict(recipeTree="e"*40, freshSourceEvidenceSha256="f"*64, noticeInventorySha256="2"*64,
+            subject = dict(reviewRulesSha256=A.review_rules(), recipeTree="e"*40, freshSourceEvidenceSha256="f"*64, noticeInventorySha256="2"*64,
                            sourceGroups=groups, toolSha256=sha, freshSourceBindingSha256="a"*64,
                            runId=1, recipeRevision="b"*40, candidateVersion="0.2.1")
             T.write_json(private / "admission.json", A.D.receipt(subject))
@@ -225,13 +229,31 @@ sys.path.insert(0, sys.argv[1])
 import android_link_trusted_verify as V
 private = Path(sys.argv[2])
 obs = V.E.strict_json(V.read(private / 'observations.json', 32 * V.E.MIB, sys.argv[3]))
-print(V.verify_native(private, obs, lambda stage: None))
+fields = {}
+code = V.finish(private, obs, {"sha256": sys.argv[3]}, "", lambda stage: None, fields)
+V.A.Result.emit("COMPLETE", code, **fields)
 """
                 result = subprocess.check_output([sys.executable, "-IB", "-c", verify,
                         str(Path(A.__file__).parent), str(private), receipt["sha256"]],
                         env=T.trusted_env(private / "home", private / "tmp"), preexec_fn=T.child_limits,
                         timeout=150, text=True)
-                self.assertTrue(A.E.pin(result.strip()))
+                import android_link_trusted_job as J
+                phase, code, fields = J.response(result.encode(), 0, "", receipt["sha256"])
+                self.assertEqual((phase, code), ("COMPLETE", A.Result.OBSERVED))
+                self.assertEqual(fields["runtimeZipSha256"], zip_pin["sha256"])
+                self.assertNotIn("normalizedSha256", fields)
+                self.assertNotIn(str(private), result)
+                import android_link_trusted_verify as V
+                def recompute():
+                    return V.inventory(private, observed, receipt, fields["nativeSha256"])
+                self.assertEqual(recompute(), fields)
+                with patch.dict(member, offset=member["offset"] + 1):
+                    self.assertNotEqual(recompute()["archiveOccurrencesSha256"], fields["archiveOccurrencesSha256"])
+                with patch.dict(member, sha256="0"*64):
+                    self.assertNotEqual(recompute()["selectedOutputsSha256"], fields["selectedOutputsSha256"])
+                with patch.dict(observed["subject"], reviewRulesSha256="0"*64), self.assertRaisesRegex(
+                        ValueError, "REVIEW_PIN"):
+                    recompute()
                 self.normalize_fixture(private, observed, receipt)
                 extra = slot / "extra.bin"
                 extra.touch()

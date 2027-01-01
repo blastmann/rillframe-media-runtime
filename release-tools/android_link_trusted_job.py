@@ -20,10 +20,23 @@ RILLFRAME_ANDROID_TRUSTED_EVIDENCE RILLFRAME_ANDROID_TRUSTED_PREFLIGHT
 RILLFRAME_ANDROID_LINK_PREFLIGHT RILLFRAME_ANDROID_LINK_EVIDENCE""".split()
 
 
-def response(raw, rc):
+def response(raw, rc, intake="", pin=None):
     need(0 < len(raw) <= 2048, "VERIFIER_PROTOCOL")
     data = E.strict_json(raw)
     keys = {"schema", "stage", "reason", "externalCustodyVerified", "releaseAuthorized", "rightsVerified"}
+    if data.get("reason") == Result.OBSERVED:
+        E.exact(data, keys | Result.OBSERVATION_KEYS | {"candidateArtifactSha256", "normalizedVerified",
+                                                       "sourceAttributionVerified", "evidenceSha256"})
+        need(rc == 0 and intake == "" and data["stage"] == "COMPLETE" and
+             data["schema"] == "android-gpl-same-job-v1" and data["candidateArtifactSha256"] is None and
+             data["normalizedVerified"] is data["sourceAttributionVerified"] is
+             data["externalCustodyVerified"] is data["releaseAuthorized"] is data["rightsVerified"] is False,
+             "VERIFIER_PROTOCOL")
+        fields = {k: data[k] for k in Result.OBSERVATION_KEYS}
+        need(all(E.pin(v) for v in fields.values()) and fields["observationSha256"] == pin and
+             fields["reviewRulesSha256"] == A.review_rules() and
+             data["evidenceSha256"] == E.digest(E.canonical(fields)), "VERIFIER_PROTOCOL")
+        return data["stage"], data["reason"], dict(fields, evidenceSha256=data["evidenceSha256"])
     hashes = set(data) - keys
     need(keys <= set(data) and hashes <= {"nativeSha256", "normalizedSha256"} and
          all(E.pin(data[k]) for k in hashes) and data["schema"] == "android-gpl-same-job-v1" and
@@ -31,7 +44,7 @@ def response(raw, rc):
          data["externalCustodyVerified"] is data["releaseAuthorized"] is data["rightsVerified"] is False,
          "VERIFIER_PROTOCOL")
     if rc == 0:
-        need(data["stage"] == "COMPLETE" and data["reason"] == "OK" and len(hashes) == 2, "VERIFIER_PROTOCOL")
+        need(E.pin(intake) and data["stage"] == "COMPLETE" and data["reason"] == "OK" and len(hashes) == 2, "VERIFIER_PROTOCOL")
     else:
         need(rc == 125 and data["reason"] != "OK" and data["stage"] != "COMPLETE" and
              "normalizedSha256" not in hashes and
@@ -57,7 +70,15 @@ def verifier(root, private, pin, context, intake):
             time.sleep(.1)
         need(child.returncode in (0, 125), "VERIFIER_FAILED")
         output.seek(0)
-        return response(output.read(2049), child.returncode)
+        return response(output.read(2049), child.returncode, intake, pin["sha256"])
+
+
+def approved_result(result, context, subject, mark):
+    phase, code, verified = result
+    if "nativeSha256" in verified:
+        mark("ADMISSION")
+        need(D.receipt(D.approve(context)) == D.receipt(subject), "ADMISSION_CHANGED")
+    return phase, code, verified
 
 
 def sources(root, base, context):
@@ -117,7 +138,6 @@ def main(args, env):
             mark("ADMISSION")
             pin = A.run_after_sources(repo, dict(context, RUNNER_TEMP=str(base),
                                                  ANDROID_HOME=env["ANDROID_HOME"]), private, mark)
-            hashes["observationSha256"] = pin["sha256"]
             mark("VERIFY")
             # The verifier runs even if optional independent review was absent.
             index = ""
@@ -127,17 +147,15 @@ def main(args, env):
                     index = D.intake_pin(subject)
                 except (ValueError, OSError, subprocess.SubprocessError) as error:
                     index = "missing" if str(error) == "INTAKE_MISSING" else "invalid"
-            phase, code, verified = verifier(repo, private, pin, context, index)
-            hashes.update(verified)
-            if code == "OK":
-                mark("ADMISSION")
-                D.approve(context)
+            phase, code, verified = approved_result(
+                verifier(repo, private, pin, context, index), context, subject, mark)
             mark("CLEANUP")
         mark(phase)
+        hashes.update(verified)
     except Exception as error:
         code = Result.reason(error)
     Result.emit(stage, code, **hashes)
-    return 0 if stage == "COMPLETE" and code == "OK" else 125
+    return 0 if stage == "COMPLETE" and code in ("OK", Result.OBSERVED) else 125
 
 
 if __name__ == "__main__":

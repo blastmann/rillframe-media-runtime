@@ -92,6 +92,50 @@ class JobTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "INTAKE_MISSING"):
             V.normalize(Path("/not-read"), {}, "", 123)
 
+    def test_observation_is_closed_and_cannot_downgrade_live(self):
+        fields = dict.fromkeys(J.Result.OBSERVATION_KEYS, "a"*64)
+        fields["reviewRulesSha256"] = J.A.review_rules()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            J.Result.emit("COMPLETE", J.Result.OBSERVED, **fields, evidenceSha256=E.digest(E.canonical(fields)))
+        raw = out.getvalue().encode()
+        row = E.strict_json(raw)
+        self.assertIsNone(row["candidateArtifactSha256"])
+        self.assertEqual(J.response(raw, 0, "", "a"*64)[1], J.Result.OBSERVED)
+        for intake in ("missing", "invalid", "b"*64):
+            with self.assertRaises(ValueError):
+                J.response(raw, 0, intake, "a"*64)
+        for delta in (dict(selectedOutputsSha256="c"*64), dict(archiveOccurrencesSha256="d"*64),
+                      dict(candidateArtifactSha256="a"*64), dict(normalizedVerified=True),
+                      dict(sourceAttributionVerified=True), dict(path="/private"), dict(reason="OK")):
+            with self.assertRaises(ValueError):
+                J.response(E.canonical(dict(row, **delta)), 0, "", "a"*64)
+        with self.assertRaises(ValueError):
+            J.response(raw, 0, "", "b"*64)
+
+    def test_live_missing_fails_after_native_check(self):
+        hashes, marks = {}, []
+        with patch.object(V, "verify_native", return_value="a"*64), patch.object(V, "inventory"), \
+                self.assertRaisesRegex(ValueError, "INTAKE_MISSING"):
+            V.finish(None, {"subject": {"runId": 123}}, {}, "missing", marks.append, hashes)
+        self.assertEqual(marks, ["INVENTORY", "NORMALIZE"])
+        self.assertEqual(hashes, {"nativeSha256": "a"*64})
+
+    def test_final_approval_required_before_any_verified_hash_is_returned(self):
+        subject = D.request(self.env)
+        for phase, code in (("COMPLETE", J.Result.OBSERVED), ("NORMALIZE", "INTAKE_MISSING"), ("COMPLETE", "OK")):
+            result = phase, code, {"nativeSha256": "a"*64}
+            marks, public = [], {}
+            with patch.object(subprocess, "check_output", return_value=self.head), \
+                    patch.object(D, "lookup", return_value=self.rows[1:]), self.assertRaisesRegex(ValueError, "RUN_UNAPPROVED"):
+                public.update(J.approved_result(result, self.env, subject, marks.append)[2])
+            self.assertEqual((marks, public), (["ADMISSION"], {}))
+            with patch.object(D, "approve", return_value=dict(subject, runId=456)), self.assertRaisesRegex(
+                    ValueError, "ADMISSION_CHANGED"):
+                J.approved_result(result, self.env, subject, marks.append)
+            with patch.object(D, "approve", return_value=subject):
+                self.assertEqual(J.approved_result(result, self.env, subject, marks.append), result)
+
     def test_public_receipt_is_closed(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
