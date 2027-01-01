@@ -464,6 +464,57 @@ class SupervisionTests(unittest.TestCase):
         self.assertEqual(len(reads),2)
         self.assertEqual(O.bounded_json(path)[0]["startNs"],before["startNs"]+1)
 
+    def test_missing_proc_limit_rows_live_refused_with_finite_phase(self):
+        failure={}
+        original=T.proc_read
+        def empty(path,*args,**kwargs):
+            if Path(path).name=="limits":return ""
+            return original(path,*args,**kwargs)
+        with patch.object(T,"proc_read",empty),(self.root/"test.log").open("xb") as log:
+            with self.assertRaisesRegex(T.Refused,"PROC_LIMIT_ROWS") as caught:
+                A.native_command(["/bin/sleep","5"],self.root,self.env,log,self.root,failure)
+        self.assertEqual(A.Result.reason(caught.exception),"PROC_LIMIT_ROWS")
+        self.assertEqual(failure["observationPhase"],"PROCESS_SAMPLE")
+        self.assertEqual(failure["processSamplePhase"],"LIMITS")
+        self.assertEqual(failure["primaryBeforeCleanup"],"PENDING_OR_NOT_STARTED")
+        self.assertEqual(failure["returnClass"],"SIGNAL")
+        self.assertEqual(failure["exitedEmptyLimitSamples"],0)
+        self.assertTrue(failure["cleanupVerified"])
+
+    def test_held_pidfd_only_empty_exited_limits(self):
+        from android_link_trusted_scope import exited_pidfd,sampled_limits
+        import select
+        child=subprocess.Popen(["/bin/sleep","5"],start_new_session=True)
+        fd=os.pidfd_open(child.pid)
+        try:
+            self.assertFalse(exited_pidfd(fd))
+            self.assertRaisesRegex(T.Refused,"PROC_LIMIT_ROWS",sampled_limits,"",fd,allow_exited_empty=True)
+            # An actual held proc file for the exact task. The real kernel
+            # returns ESRCH after reap; inject only the empty-read boundary.
+            with Path(f"/proc/{child.pid}/limits").open("rb") as limits:
+                child.terminate()
+                poll=select.poll();poll.register(fd,select.POLLIN)
+                self.assertTrue(poll.poll(3000))
+                child.wait(timeout=3)
+                self.assertTrue(exited_pidfd(fd))
+                try:self.assertEqual(limits.read(),b"")
+                except (ProcessLookupError,FileNotFoundError):pass
+                self.assertRaisesRegex(T.Refused,"PROC_LIMIT_ROWS",sampled_limits,"",fd)
+                self.assertFalse(sampled_limits("",fd,allow_exited_empty=True))
+            self.assertRaisesRegex(T.Refused,"PROC_LIMIT_ROWS",sampled_limits,"partial",fd,allow_exited_empty=True)
+            valid="\n".join(f"{label} {T.LIMITS[key]} {T.LIMITS[key]} units"
+                            for key,label in T.PROC_LIMIT_NAMES.items())
+            self.assertTrue(sampled_limits(valid,fd))
+            self.assertRaisesRegex(T.Refused,"PROC_LIMIT_ROWS",sampled_limits,
+                                   valid+"\nMax cpu time 0 0",fd)
+            self.assertRaisesRegex(T.Refused,"CHILD_LIMIT",sampled_limits,
+                                   valid.replace("Max cpu time 180 180","Max cpu time 181 181"),fd)
+        finally:
+            if child.poll() is None:child.kill();child.wait(timeout=3)
+            os.close(fd)
+        for code in ("PROC_BOUND","PROC_STAT","PROC_PID","PROC_OWNER","PROC_LIMIT_ROWS"):
+            self.assertEqual(A.Result.reason(T.Refused(code)),code)
+
     def test_sampling_failure_distinguishes_cleanup_signal(self):
         failure = {}
         real=A.sample_evidence
