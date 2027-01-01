@@ -267,6 +267,17 @@ entries only. A marker or phrase is a troubleshooting hint, never proof
 of a successful link or a unique cause. Malformed evidence contributes
 UNAVAILABLE without replacing the primary failure.
 
+For OWNER_UNKNOWN_OPTION, the launcher retains the first blocked family,
+1-based expanded token ordinal, role, inline or token form, fixed operand
+class and recognized combination. Only a known public constant receives
+a digest, recomputed from its class. Nothing echoes the original argument.
+The dav1d marker identifies the nonselected tools/dav1d executable from
+the pinned static release setup with b_lto=true. API 23 r30 driver dry
+runs show mcpu=generic on ARM and mcpu=x86-64 on x86_64, then
+-emulated-tls on all three and -enable-tlsdesc on ARM64. The ordinary
+-O1 flags are not plugin optimization options. Recognition alone does
+not authorize the plugin options or count a selected link.
+
 During trusted source acquisition only, Git automatic maintenance and
 background maintenance/GC detachment are disabled in the child environment.
 A direct adoption is fatal unless waitid on the held pidfd confirms an

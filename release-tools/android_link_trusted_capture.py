@@ -362,8 +362,12 @@ def refusal_marker(private):
     path = private / "launcher-refusal.json"
     if not path.exists():
         return {"refusal": "NONE"}
-    code = held_json(path, 16384)["reason"]
-    return {"refusal": code if code in Result.REASONS and code != "OK" else "UNKNOWN"}
+    record = held_json(path, 16384)
+    code = record["reason"]
+    result = {"refusal": code if code in Result.REASONS and code != "OK" else "UNKNOWN"}
+    if code == "OWNER_UNKNOWN_OPTION" and "option" in record:
+        result["option"] = O.public_option(record["option"])
+    return result
 
 
 @contextmanager
@@ -823,7 +827,10 @@ if __name__ == "__main__":
             try:
                 root = T.private_root(sys.argv[2])
                 if root.name.startswith("rf-trusted-native-") and C.digest(root / "config.json")["sha256"] == sys.argv[3]:
-                    T.write_json(root / "launcher-refusal.json", {"reason": code})
+                    record = {"reason": code}
+                    if isinstance(error, O.OptionRefused):
+                        record["option"] = error.detail
+                    T.write_json(root / "launcher-refusal.json", record)
             except (OSError, ValueError, T.Refused):
                 pass
         Result.emit("STRIP" if sys.argv[1:2] == ["strip"] else "REQUEST", code)
