@@ -81,6 +81,19 @@ class AndroidProducerGateTests(unittest.TestCase):
                               {"GITHUB_WORKFLOW_REF": unified}, {"PROFILE": "LGPL"}, {"PROFILE": ""}):
                 run({**lgpl, **overrides}, None)
             run({"PROFILE":"lgpl"}, None)
+            evidence={"LINK_EVIDENCE":"true","VERSION":"0.2.1"}
+            run(evidence,None)
+            for overrides in ({"PUBLISH":"true"},{"VERSION":"0.2.0"},{"VERSION":""},
+                              {"PROFILE":"lgpl"},{"RELEASE_VERSION":"0.2.1"},{"GITHUB_RUN_ATTEMPT":"2"},
+                              {"GITHUB_REF":"refs/heads/other"},{"GITHUB_WORKFLOW_REF":unified},
+                              {"LINK_EVIDENCE":"unexpected"}):
+                run({**evidence,**overrides},None)
+            preflight={"LINK_PREFLIGHT":"true"}
+            run(preflight,"rillframe-media-android-evidence-preflight-"+"a"*40)
+            for overrides in ({"PUBLISH":"true"},{"VERSION":"0.2.1"},{"RELEASE_VERSION":"0.2.1"},
+                              {"PROFILE":"lgpl"},{"GITHUB_RUN_ATTEMPT":"2"},{"LINK_EVIDENCE":"true"},
+                              {"GITHUB_REF":"refs/heads/other"},{"GITHUB_WORKFLOW_REF":unified}):
+                run({**preflight,**overrides},None)
 
     def test_unified_actual_shell_profile_android_only(self):
         source = (ROOT / "docs/experiments/workflows/build-runtime-candidate.yml").read_text()

@@ -2,7 +2,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
+link_evidence=${RILLFRAME_ANDROID_LINK_EVIDENCE:-off}
+if [[ "$link_evidence" != off ]]; then
+    python3 -B release-tools/android_link_fresh_source.py request
+fi
 mkdir work out
+if [[ "$link_evidence" != off ]]; then chmod 700 work; fi
 mkdir out/{sources,licenses,build}
 cp android/{build.sh,package.py,sources.lock,end-file-reason.patch,test_track_snapshot_wire.cpp,test_track_snapshot_wire.py} .github/workflows/android.yml out/build/
 cp LICENSE out/build/
@@ -71,6 +76,18 @@ if [[ -n "$candidate" ]]; then
     if [[ "$profile" == lgpl ]]; then
         python3 -B android/licence_profile.py apply
     fi
+fi
+
+# Explicit separate source-bound evidence route. Never fall through to the
+# installed NDK build if private outer admission/continuation is not ready.
+if [[ "$link_evidence" != off ]]; then
+    evidence_private=$(mktemp -d "${RUNNER_TEMP:?}/rillframe-gpl-private-evidence-XXXXXXXX")
+    chmod 700 "$evidence_private"
+    python3 -B release-tools/android_link_fresh_source.py bind "$root" "$evidence_private"
+    # The separately reviewed namespace/cgroup/NDK continuation is not yet
+    # provisioned by this workflow. No ordinary build or artifact upload here.
+    echo "ANDROID_PRIVATE_GPL_OUTER_ADMISSION_NOT_PROVISIONED" >&2
+    exit 125
 fi
 
 cd "$build"
