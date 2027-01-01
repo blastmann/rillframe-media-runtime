@@ -19,12 +19,11 @@ BAR = b".text\n.globl bar\nbar:\n.byte 1\n"
 
 
 class CaptureTests(unittest.TestCase):
-    def test_no_cli_or_workflow_activation(self):
+    def test_default_closed_and_no_direct_capture(self):
         root = Path(A.__file__).resolve().parents[1]
-        self.assertFalse(A.REVIEWED)
         self.assertEqual(125, subprocess.call([sys.executable, "-IB", A.__file__]))
         workflow = (root / ".github/workflows/android.yml").read_text()
-        self.assertIn('Actual trusted-public-source linked build is not admitted"; exit 125', workflow)
+        self.assertIn('TRUSTED_REQUEST_REFUSED"; exit 125', workflow)
         self.assertIn('Actual linked-evidence build is not admitted"; exit 125', workflow)
         self.assertNotIn("android_link_trusted_capture", workflow)
 
@@ -131,7 +130,14 @@ class CaptureTests(unittest.TestCase):
             subject = dict(recipeTree="e"*40, freshSourceEvidenceSha256="f"*64, noticeInventorySha256="2"*64,
                            sourceGroups=groups, toolSha256=sha, freshSourceBindingSha256="a"*64,
                            runId=1, recipeRevision="b"*40, candidateVersion="0.2.1")
-            with patch.object(O, "GPL_LINKER_SHA", sha), patch.object(A, "REVIEWED", {(1,"b"*40,"0.2.1")}):
+            T.write_json(private / "admission.json", A.D.receipt(subject))
+            T.write_json(private / "capability.json", {"fixture": True})
+            T.write_json(private / "fresh-source-binding.json", {"fixture": True})
+            subject.update(admissionSha256=C.digest(private / "admission.json")["sha256"],
+                           capabilitySha256=C.digest(private / "capability.json")["sha256"],
+                           freshSourceBindingSha256=C.digest(private / "fresh-source-binding.json")["sha256"])
+            T.write_json(private / "subject.json", subject)
+            with patch.object(O, "GPL_LINKER_SHA", sha):
                 copy, cfg, pin = A.overlay(ndk, private, work, subject)
                 self.assertEqual(C.digest(ndk / A.BIN / "ld.lld")["sha256"], sha)
                 self.assertNotEqual(C.digest(copy / A.BIN / "ld.lld")["sha256"], sha)
@@ -211,6 +217,21 @@ class CaptureTests(unittest.TestCase):
                 for row in observed["links"].values():
                     self.assertGreaterEqual(row["budget"]["samples"], 5)
                     self.assertEqual(row["budget"]["peakProcesses"], 1)
+                # Run only the native verification core in a fresh interpreter.
+                # The production source and admission gates cannot accept this fixture.
+                verify = """import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import android_link_trusted_verify as V
+private = Path(sys.argv[2])
+obs = V.E.strict_json(V.read(private / 'observations.json', 32 * V.E.MIB, sys.argv[3]))
+print(V.verify_native(private, obs, lambda stage: None))
+"""
+                result = subprocess.check_output([sys.executable, "-IB", "-c", verify,
+                        str(Path(A.__file__).parent), str(private), receipt["sha256"]],
+                        env=T.trusted_env(private / "home", private / "tmp"), preexec_fn=T.child_limits,
+                        timeout=150, text=True)
+                self.assertTrue(A.E.pin(result.strip()))
                 self.normalize_fixture(private, observed, receipt)
                 extra = slot / "extra.bin"
                 extra.touch()

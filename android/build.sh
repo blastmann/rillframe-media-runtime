@@ -2,6 +2,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
+trusted_mode=${RILLFRAME_ANDROID_TRUSTED_EVIDENCE-off}
+if [[ "$trusted_mode" != off || ${1-} == --trusted-sources-only ]]; then
+    [[ "$trusted_mode" == gpl-trusted-public-observation-v1 && $# == 1 && $1 == --trusted-sources-only &&
+       ${RILLFRAME_ANDROID_PROFILE-} == gpl && ${RILLFRAME_ANDROID_LINK_EVIDENCE-} == off &&
+       ${RILLFRAME_ANDROID_EVIDENCE_PUBLISH-} == false && -n ${RILLFRAME_CANDIDATE_VERSION-} ]] ||
+        { echo "TRUSTED_SOURCE_REQUEST_REFUSED" >&2; exit 125; }
+fi
 link_evidence=${RILLFRAME_ANDROID_LINK_EVIDENCE:-off}
 if [[ "$link_evidence" != off ]]; then
     python3 -B release-tools/android_link_fresh_source.py request
@@ -73,6 +80,10 @@ done < android/sources.lock
 python3 -B android/test_track_snapshot_wire.py --event "$src/app/src/main/jni/event.cpp" --include "$build/deps/mpv/include"
 if [[ -n "$candidate" ]]; then
     python3 -B android/source_evidence.py finalize
+    if [[ "$trusted_mode" != off ]]; then
+        python3 -B android/source_cache.py validate-complete
+        exit 0
+    fi
     if [[ "$profile" == lgpl ]]; then
         python3 -B android/licence_profile.py apply
     fi

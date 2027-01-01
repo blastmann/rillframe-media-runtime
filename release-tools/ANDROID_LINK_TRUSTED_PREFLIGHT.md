@@ -22,9 +22,9 @@ Ordinary candidate names/steps remain unchanged, and the ordinary inspector
 requires actual native build and original artifact, so this cannot qualify
 as a candidate or release.
 
-The rootless linked_evidence and separate trusted_evidence actual build
-inputs are both hard-false (exit125). No actual trusted linker adapter is
-activated. The prior verified GPL0.2.0 subject is reference metadata only.
+The rootless linked_evidence input still refuses execution with exit 125.
+The separate trusted_evidence route defaults off and requires explicit
+external approval for each observation. GPL 0.2.0 remains reference only.
 
 ## Exact finite proof and limitations
 
@@ -60,47 +60,31 @@ fails, preserve actual finite reason and do not widen limits or privileges
 or retry automatically. An observed pass is still only a synthetic capability
 result, not an actual native/tool/source/relink result.
 
-## Future actual trusted GPL linked evidence (not admitted)
+## Reviewed public GPL observation, default off
 
-Use the existing pinned public Git checkout/patch and current real source
-archive/tree verification, new candidate version and current main attempt1,
-not historical archive reconstruction or a relabelled old candidate.
-The dormant trusted owner subject binder requires exact current fresh source
-receipt hash, prior reference seed hash, exact selected original LLD pin and
-a **fresh same-job** trusted capability receipt. A separate synthetic
-preflight from another run cannot satisfy this binder.
+The Android job has a separate authorization step and a private capture
+step. They use the existing manual workflow, hosted Linux build job and
+contents read permission. The trusted route skips the ordinary producer,
+source cache save and upload. It can restore only the existing immutable
+source archive cache. The build.sh change rotates the existing hash-based
+cache key. A cold cache can require a fresh download.
 
-Before enabling actual build: provide separate trusted owner execution
-adapter/launcher with exact new mode and source receipt, fresh private
-overlay and original actual compiler/linker/response physical identity,
-strict actual 27 final link roles with three separately identified SDK
-prebuilt roles. Reuse reviewed pure capture/ledger and raw response guard
-without opening arbitrary flags/paths or allowing rootless fallback. The
-actual per-link process scope must observe appropriate inherited NNP/hard
-limits and dedicated owned process group/timeout and sampled known tree,
-no unknown/leftover processes, tool/RSP/raw capture integrity and bounded
-private custody. Preserve actual private raw captures/objects/reproduce only
-within this disposable owner; no raw upload or secret credentials, no
-external/private user source. Bind exact generated source/selected SDK
-source/NOTICE and strip tool/component bytes, normalize actual proof through
-the already reviewed validator, execute exact clean relink and compare raw
-outputs/strip/shipped identities. Keep actual source/rights/release gates
-separate; no release or consumer default merely from capability/source tests.
+The first step checks an exact head and version in a nonsecret repository
+variable. After checkout, the owner checks the current public main and
+per-run review ref without credentials. It checks them again before
+source work, before qualification and immediately before the native
+drivers. Branch rules restricting approval ref creation and mutation to
+the reviewer are an external prerequisite. A ref lookup cannot establish
+those rules or the approver's identity by itself.
 
-Only the bounded non-native capability route is active. The private
-implementation below has no workflow admission.
+Host tool preparation uses the runner's autoconf, pkgconf and libtoolize,
+unprivileged package downloads for gperf, nasm and ninja, and the existing
+pinned Meson and NDK setup. Missing packages or unfetchable versions stop
+the job. There is no privileged fallback on this path. No secrets, signing
+credentials or Actions control variables are forwarded to upstream builds.
 
-## Local capture adapter milestone (still unadmitted)
-
-The separate android_link_trusted_capture.py now implements a private
-post-source continuation. No current workflow or android/build.sh calls it.
-The empty REVIEWED set deliberately blocks even a well-formed dispatch. It is
-a closed placeholder, not a mechanism for putting a future run ID or its own
-commit hash inside that commit. Production review must supply an independent
-admission mechanism for the exact main revision, first attempt, run ID and
-new candidate version before either the owner or launcher can run.
-
-The intended insertion point is immediately after source_evidence.py finalize
+The owner makes a private, temporary local checkout without hardlinks.
+The source-only switch exits immediately after source_evidence.py finalize
 and before native compilation. The continuation verifies the fresh receipt
 and archive inventory, rereads notice candidates, performs a new in-job
 qualification and uses one private NDK copy for both sdk/android-ndk-r30
@@ -217,17 +201,80 @@ A structural pass does not supply these decisions. The host test exercises
 the adapter with fixture-only provenance, direct ELF inputs, selected
 archive members and a locally constructed ZIP.
 
-### One future observation, subject to separate admission
+### Same-job verifier and public result
 
-Keep both current actual inputs rejected. Before a single real observation,
-review an external admission bound to the exact main head, run, attempt 1,
-new GPL candidate version and nonpublication in the existing Android job.
-Exclude ordinary upload and promotion, retain contents read and disabled
-checkout credentials, and arrange private lifecycle and a finite reviewed
-diagnostic result. Use the normal pinned public source producer through
-finalize, then only the trusted continuation with its own same-job probe.
-Never fall through to the ordinary build or retry the rootless route.
-Treat unsupported actual NDK grammar, missing SDK or source evidence and
-incomplete review as holds. The separate normalization step requires
-independent provenance and intake pins while the private bytes are still
-available. No raw evidence upload or public release follows.
+A separate Python interpreter with isolated imports, a private environment,
+no-new-privileges, resource limits and supervised descendants receives a
+bounded request with the observation pin and allowlisted run facts. It
+rechecks the fresh archives against the lock, patch, same-job probe and
+notice inventories. It checks raw custody and tool identities, re-extracts
+each LLD reproduce TAR, reruns the linker and strip on fresh bytes and
+compares all 30 installed libraries with the ZIP. It then checks the
+separately approved mapping through the existing normalized validator.
+
+The verifier accepts no command from a receipt. The parent validates a
+closed result of at most 2048 bytes. Only a stage, finite reason, negative
+authority flags and SHA-256 values may escape as the observation result.
+These hashes are unsigned. A nativeSha256 with INTAKE_MISSING means the
+same-job native checks completed and normalization remains on hold.
+Only COMPLETE and OK with both verifier hashes returns success. A missing
+or invalid review, mismatch, timeout or cleanup failure is a nonpass.
+No receipt certifies external raw custody, source completeness, licensing,
+distribution, release or a consumer lock change.
+
+On ordinary exit or exception the owner cleans its temporary checkout
+and evidence directory after verification. Cancellation also relies on
+the disposable hosted runner's teardown. The verifier shares the same
+host, user and codebase. It is independent execution within one job.
+No outside verifier obtains raw evidence through this workflow.
+
+### Proposed single observation request for maintainer review
+
+1. After code review, verify the exact official main commit H. Protect
+   rf-review/gpl/** and rf-intake/gpl/** against creation or changes by
+   anyone other than authorized reviewers. Restrict repository variables
+   to maintainers. Keep the route disabled until those controls are verified.
+2. Select a new unused version, for example 0.2.1 if still unused. Set the
+   nonsecret repository variable RF_GPL_REVIEW to H:0.2.1 with the actual
+   40-character H. Leave RF_GPL_INTAKE unset for a collection-only run.
+3. Request one Android media runtime workflow_dispatch on main with
+   android_profile=gpl, candidate_version=0.2.1, trusted_evidence=true,
+   trusted_evidence_preflight=false, linked_evidence=false,
+   linked_evidence_preflight=false, publish_release=false and blank
+   release_version. Do not rerun an attempt.
+4. Once GitHub assigns run R, independently verify the request, H, workflow
+   SHA, version, first attempt and nonpublication. Within ten minutes the
+   reviewer can create refs/heads/rf-review/gpl/0.2.1/R-1 pointing to H.
+   Substitute the actual decimal R. Until this exact ref exists, tools and
+   source collection cannot start. Withdraw approval if main moves.
+5. Preserve the finite result and run metadata. Remove the enable variable
+   and retire the per-run approval after completion. Review any unsupported
+   NDK grammar, configure probe, SDK input or missing mapping separately.
+
+### Optional independent review and private retention prerequisites
+
+A collection-only run deliberately ends with a nonpass at NORMALIZE if it
+reaches that stage. No existing external channel is assumed. For a fully
+reviewed run, arrange an approved private handoff before dispatch and set
+RF_GPL_INTAKE=live. After capture the owner exposes the observation digest
+and waits up to ten minutes for a separate exact ref of the form
+refs/heads/rf-intake/gpl/0.2.1/R-1/INDEX_SHA256 pointing to H. An absent or
+invalid index never grants normalization. Native verification still runs.
+
+The private channel must place a fresh owner-only directory named
+rf-gpl-intake-R under RUNNER_TEMP with index.json, review.json and one
+COMPONENT.json and COMPONENT.notice per SDK component. The index must have
+exactly subject, reviewSha256 and observationSha256. Its raw SHA-256 is
+INDEX_SHA256. The review and SDK format is defined by
+android_link_trusted_normalize.py. The independent reviewer must supply
+the exact candidate subject and provenance. No prior run, fixture, guessed
+outer artifact hash or producer-generated approval is acceptable.
+
+This change does not provision that channel. If outside raw review or
+retention is necessary, obtain explicit approval for the material and its
+licenses, a private encrypted destination, scoped write and reviewer read
+access, an immutable digest and run identity record, an audit trail, a
+retention deadline and verified deletion. Keep any transport credentials
+outside the build and its descendants. A separately reviewed delivery
+mechanism is needed before enabling such transfer. Never use a public
+Actions artifact, cache or public Git ref for the underlying evidence.
