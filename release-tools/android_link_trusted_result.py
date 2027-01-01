@@ -2,13 +2,21 @@
 import json
 import subprocess
 
+OBSERVED = "NATIVE_OBSERVATION_REVIEW_REQUIRED"
+OBSERVATION_KEYS = set("""
+nativeSha256 observationSha256 reviewRulesSha256 sourceInventorySha256 headerInventorySha256
+selectedOutputsSha256 archiveOccurrencesSha256 generatedSha256 sdkComponentsSha256
+noticeInventorySha256 toolchainReceiptSha256 ownerCensusSha256 payloadSha256 runtimeZipSha256
+sourceReceiptSha256 admissionSha256
+""".split())
+
 STAGES = set("""
 REQUEST ADMISSION SOURCES PREFLIGHT FRESH_SOURCE TOOLCHAIN ARM64 ARMV7L X86_64 JNI
 PACKAGE CENSUS GENERATED SDK REPLAY STRIP PAYLOAD VERIFY SOURCE_RECHECK RAW_RECHECK
-RELINK_RECHECK STRIP_RECHECK ZIP_RECHECK NORMALIZE COMPLETE CLEANUP
+RELINK_RECHECK STRIP_RECHECK ZIP_RECHECK INVENTORY NORMALIZE COMPLETE CLEANUP
 """.split())
 REASONS = set("""
-REQUEST_REFUSED TRUSTED_REQUEST TRUSTED_SUBJECT RUN_ID RUNNER NEW_VERSION REVIEW_SCOPE
+SOURCE_INVENTORY REQUEST_REFUSED TRUSTED_REQUEST TRUSTED_SUBJECT RUN_ID RUNNER NEW_VERSION REVIEW_SCOPE
 CHECKOUT MAIN_MOVED RUN_UNAPPROVED ADMISSION_CHANGED SOURCE_FAILED CAPABILITY
 FRESH_LOCK FRESH_ARCHIVE_PIN FRESH_ARCHIVE_TREE FRESH_SOURCE_RECEIPT NOTICE_CHANGED
 TRUSTED_SOURCE_TOOL NDK NDK_ALIAS NDK_COPY LINKER_PIN NATIVE DISK PROCESS_HISTORY
@@ -57,7 +65,10 @@ def reason(error):
 
 
 def emit(stage, code, **fields):
-    assert stage in STAGES and code in REASONS
+    assert stage in STAGES and (code in REASONS or code == OBSERVED)
+    if code == OBSERVED:
+        fields.update(normalizedVerified=False, sourceAttributionVerified=False,
+                      candidateArtifactSha256=None)
     print(json.dumps(dict(schema="android-gpl-same-job-v1", stage=stage, reason=code,
                           releaseAuthorized=False, externalCustodyVerified=False,
                           rightsVerified=False, **fields), sort_keys=True, separators=(",", ":")), flush=True)

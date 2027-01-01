@@ -34,6 +34,14 @@ BIN = Path("toolchains/llvm/prebuilt/linux-x86_64/bin")
 TRIPLES = dict(zip(E.ABIS, ("aarch64-linux-android", "arm-linux-androideabi", "x86_64-linux-android")))
 
 
+def review_rules():
+    # Freeze executable inventory and attribution rules before invoking any driver.
+    here = Path(__file__).resolve().parent
+    names = ("android_link_trusted_verify", "android_link_trusted_normalize",
+             "android_link_evidence", "android_link_trusted_replay", "android_link_trusted_capture")
+    return T.sha(E.canonical({n: C.digest(here / (n + ".py"), E.MIB) for n in names}))
+
+
 def check_launcher(private, subject):
     need(T.read_json(private / "admission.json") == D.receipt(subject) and
          T.sha(T.canonical_json(D.receipt(subject))) == subject["admissionSha256"] and
@@ -88,6 +96,7 @@ def qualify(root, private, ndk, env, stage):
     bound["noticeInventorySha256"] = C.digest(private / "notices.json")["sha256"]
     bound["recipeTree"] = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=root,
                                                    text=True).strip()
+    bound["reviewRulesSha256"] = review_rules()
     bound["sourceGroups"] = source_groups(receipt, notices)
     bound["admissionSha256"] = C.digest(private / "admission.json")["sha256"]
     T.write_json(private / "subject.json", bound)

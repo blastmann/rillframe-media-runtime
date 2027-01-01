@@ -209,16 +209,34 @@ bounded request with the observation pin and allowlisted run facts. It
 rechecks the fresh archives against the lock, patch, same-job probe and
 notice inventories. It checks raw custody and tool identities, re-extracts
 each LLD reproduce TAR, reruns the linker and strip on fresh bytes and
-compares all 30 installed libraries with the ZIP. It then checks the
+compares all 30 installed libraries with the ZIP. With live intake it then checks the
 separately approved mapping through the existing normalized validator.
 
 The verifier accepts no command from a receipt. The parent validates a
 closed result of at most 2048 bytes. Only a stage, finite reason, negative
 authority flags and SHA-256 values may escape as the observation result.
-These hashes are unsigned. A nativeSha256 with INTAKE_MISSING means the
-same-job native checks completed and normalization remains on hold.
-Only COMPLETE and OK with both verifier hashes returns success. A missing
-or invalid review, mismatch, timeout or cleanup failure is a nonpass.
+These hashes are unsigned. With intake unset, COMPLETE with reason
+NATIVE_OBSERVATION_REVIEW_REQUIRED returns zero only after the independent
+checks, inventory, renewed main and run approval and successful cleanup.
+The receipt fixes normalizedVerified and sourceAttributionVerified to false.
+candidateArtifactSha256 is null until a standard allowlisted candidate is
+actually uploaded. The runtime ZIP digest cannot serve as that identity.
+
+evidenceSha256 covers canonical JSON of all other SHA-256 fields. These
+bind the run approval, before-build review code, original source groups,
+source receipt and headers, generated files, SDK prebuilts and metadata
+(including NDK NOTICE), source notices, tools, owner census, observation,
+installed payload, runtime ZIP and native verification. Per role the selected
+output digest commits to trace positions and object or member byte hashes.
+The archive digest also binds container SHA-256, member offset, name hash
+and member SHA-256. These identify linker inputs. They do not establish
+compiler invocation provenance, actual header usage or SDK source rights.
+Only the digests survive. The lists, paths, raw maps, reproductions, build
+trees, local package, notices and tool copies stay within this job.
+
+With live intake, success still requires COMPLETE and OK with both verifier
+hashes. Missing intake remains NORMALIZE / INTAKE_MISSING with exit 125.
+Any final approval drift suppresses verified hashes and success.
 No receipt certifies external raw custody, source completeness, licensing,
 distribution, release or a consumer lock change.
 
@@ -253,8 +271,7 @@ No outside verifier obtains raw evidence through this workflow.
 
 ### Optional independent review and private retention prerequisites
 
-A collection-only run deliberately ends with a nonpass at NORMALIZE if it
-reaches that stage. No existing external channel is assumed. For a fully
+Collection alone never enters NORMALIZE. No external channel is assumed. For a fully
 reviewed run, arrange an approved private handoff before dispatch and set
 RF_GPL_INTAKE=live. After capture the owner exposes the observation digest
 and waits up to ten minutes for a separate exact ref of the form

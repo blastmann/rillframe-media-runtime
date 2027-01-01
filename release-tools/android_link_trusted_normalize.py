@@ -140,7 +140,8 @@ def normalize(private, dest, *, observation_pin, expected_subject, review_raw, r
     E.exact(review["links"], E.LINKS)
     with E.held(private, "observations.json", observation_pin, 32 * E.MIB) as f:
         obs = E.strict_json(f.read())
-    need(review["runtimeZipSha256"] == obs["runtimeZip"]["sha256"], "REVIEW_ZIP")
+    need(review["runtimeZipSha256"] == obs["runtimeZip"]["sha256"] and
+         subject["candidateArtifactSha256"] != review["runtimeZipSha256"], "REVIEW_ZIP")
     bound = obs["subject"]
     need(obs["schema"] == "android-trusted-local-observation-v1" and
          all(obs[k] is False for k in E.NEGATIVE) and

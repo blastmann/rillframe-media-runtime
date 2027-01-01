@@ -134,9 +134,71 @@ def verify_native(private, obs, stage):
     return T.sha(E.canonical({"payload": payload, "owner": obs["ownerCensus"], "zip": obs["runtimeZip"]}))
 
 
+def inventory(private, obs, pin, native):
+    """Commit to selected bytes in trace order. Attribution still needs independent review."""
+    bound = obs["subject"]
+    need(bound["reviewRulesSha256"] == A.review_rules(), "REVIEW_PIN")
+    E.exact(bound["sourceGroups"], E.GROUPS)
+    headers = {}
+    for group, identity in bound["sourceGroups"].items():
+        files = E.strict_json(read(private / ("inventory-" + group + ".json"),
+                                   32 * E.MIB, identity["inventorySha256"]))
+        headers[group] = {k: v for k, v in files.items()
+                          if k.lower().endswith((".h", ".hh", ".hpp", ".hxx", ".inc", ".inl"))}
+    outputs, occurrences = {}, {}
+    for role, row in obs["links"].items():
+        objects, members = [], []
+        for position, selected in enumerate(row["selected"]):
+            key = selected["input"]
+            kind = row["kinds"][key]
+            info = row["inputs"][key]
+            if kind == "shared":
+                continue
+            if kind == "archive":
+                member = selected["member"]
+                members.append([position, info["sha256"], member["offset"],
+                                T.sha(member["name"].encode()), member["sha256"]])
+                info = member
+            need(kind in ("object", "archive") and E.pin(info["sha256"]), "SOURCE_INVENTORY")
+            objects.append([position, info["sha256"]])
+        need(objects, "SOURCE_INVENTORY")
+        outputs[role], occurrences[role] = objects, members
+    E.exact(outputs, E.LINKS)
+    E.exact(obs["sdk"]["metadata"], {"NOTICE", "package.xml", "source.properties"})
+    E.exact(obs["sdk"]["prebuilts"], E.SDK)
+    E.exact(obs["generated"], A.G.ARCHES)
+    fields = dict(nativeSha256=native, observationSha256=pin["sha256"],
+                  reviewRulesSha256=bound["reviewRulesSha256"], admissionSha256=bound["admissionSha256"],
+                  sourceReceiptSha256=bound["freshSourceEvidenceSha256"],
+                  sourceInventorySha256=E.digest(E.canonical(bound["sourceGroups"])),
+                  headerInventorySha256=E.digest(E.canonical(headers)),
+                  selectedOutputsSha256=E.digest(E.canonical(outputs)),
+                  archiveOccurrencesSha256=E.digest(E.canonical(occurrences)),
+                  generatedSha256=E.digest(E.canonical(obs["generated"])),
+                  sdkComponentsSha256=E.digest(E.canonical(obs["sdk"])),
+                  noticeInventorySha256=bound["noticeInventorySha256"],
+                  toolchainReceiptSha256=obs["toolchainReceiptSha256"],
+                  ownerCensusSha256=obs["ownerCensus"]["sha256"],
+                  payloadSha256=obs["installedInventorySha256"], runtimeZipSha256=obs["runtimeZip"]["sha256"])
+    return dict(fields, evidenceSha256=E.digest(E.canonical(fields)))
+
+
+def finish(private, obs, pin, intake, mark, hashes):
+    native = verify_native(private, obs, mark)
+    mark("INVENTORY")
+    fields = inventory(private, obs, pin, native)
+    if intake == "":
+        hashes.update(fields)
+        return A.Result.OBSERVED
+    mark("NORMALIZE")
+    hashes["nativeSha256"] = native
+    hashes["normalizedSha256"] = normalize(private, pin, intake, obs["subject"]["runId"])
+    return "OK"
+
+
 def normalize(private, observation_pin, intake_sha, run):
     # Independent private provisioning only. A missing review is a HOLD,
-    # including on the first real collection. No self-issued intake.
+    # when live review was requested. No self-issued intake.
     need(intake_sha and intake_sha != "missing", "INTAKE_MISSING")
     need(E.pin(intake_sha), "INTAKE_PIN")
     base = private.parent / ("rf-gpl-intake-" + str(run))
@@ -181,10 +243,8 @@ def main():
              all(obs[k] is False for k in E.NEGATIVE), "TRUSTED_SOURCE_TOOL")
         mark("SOURCE_RECHECK")
         verify_sources(root, private, obs, env)
-        hashes["nativeSha256"] = verify_native(private, obs, mark)
-        mark("NORMALIZE")
-        hashes["normalizedSha256"] = normalize(private, pin, request["intake"], obs["subject"]["runId"])
-        A.Result.emit("COMPLETE", "OK", **hashes)
+        code = finish(private, obs, pin, request["intake"], mark, hashes)
+        A.Result.emit("COMPLETE", code, **hashes)
         return 0
     except Exception as error:
         A.Result.emit(stage, A.Result.reason(error), **hashes)
