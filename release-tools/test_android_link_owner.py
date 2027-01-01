@@ -265,6 +265,110 @@ class LibassQueryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             O.summarize(o.ev,o.config,o.d,o.now)
 
+    def test_metadata_direct_exact_scope_and_ordinary_isolation(self):
+        o=self.o
+        cwd=o.work/"query";cwd.mkdir()
+        for query in O.LIBASS_QUERY_ARGS:
+            with self.assertRaises(O.OutputRefused):O.classify([query],cwd,o.work)
+            self.assertEqual(O.classify([query],cwd,o.work,trusted_metadata=True),
+                             ("METADATA_QUERY",None,O.metadata_binding(query,"query")))
+            (cwd/"args.rsp").write_text(query)
+            for args in (["@args.rsp"],[query,"x.o"],[query,"--help"],["-V"],["--help=all"]):
+                with self.assertRaises(ValueError):O.classify(args,cwd,o.work,trusted_metadata=True)
+            # Ordinary existing link with an output is never the new role.
+            self.assertEqual(O.classify([query,"-o",str(o.out)],cwd,o.work,trusted_metadata=True)[0],
+                             "SELECTED")
+            for outside in (o.root,o.ev):
+                with self.assertRaises(ValueError):O.classify([query],outside,o.work,trusted_metadata=True)
+        alias=o.work/"alias";alias.symlink_to(cwd)
+        with self.assertRaises(ValueError):O.classify(["-v"],alias,o.work,trusted_metadata=True)
+        for relative in ("../escape","/absolute","a//b","a/../b","a\\b","a/./b","x"*513):
+            with self.assertRaises(ValueError):O.metadata_binding("-v",relative)
+        self.assertEqual(O.classify(["--version"],cwd,o.work,trusted_metadata=True)[0],"QUERY")
+        self.assertEqual(O.classify(["-v"],O.libass_dir(o.work,"arm64"),o.work,trusted_metadata=True)[0],"LIBASS_QUERY")
+        self.source.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError,"SOURCE_CHANGED"):
+            O.classify(["-v"],O.libass_dir(o.work,"arm64"),o.work,trusted_metadata=True)
+
+    def test_metadata_held_query_receipt_cap_and_final_nonselected(self):
+        o=self.o
+        cwd=o.work/"query";cwd.mkdir()
+        seen=[]
+        def runner(command,where,trace,slot,cap,seconds):
+            self.assertEqual(where,cwd)
+            self.assertIsNone(trace)
+            self.assertEqual(cap,O.METADATA_QUERY_CAP)
+            seen.append(command[1:])
+            (slot/"stdout.bin").write_bytes(b"metadata")
+            (slot/"stderr.bin").write_bytes(b"")
+            return 0
+        for query in O.LIBASS_QUERY_ARGS:
+            O.run_one(o.d,o.config,o.work,o.ev,o.tool,[query],cwd,runner,lambda:o.now)
+        self.assertEqual(seen,[["-v"],["--help"]])
+        self.assertEqual(O.load_state(o.ev,o.config)["completedRoles"],[])
+        self.assertFalse(any(cwd.iterdir()))
+        cwd.rmdir() # private non-link metadata must not become a replay input
+        for path in C.exact_roles(o.work):
+            o.out=path;path.parent.mkdir(parents=True,exist_ok=True)
+            o.call(["-o",path.name])
+        summary=O.summarize(o.ev,o.config,o.d,o.now)
+        self.assertEqual((summary["nonselectedCalls"],summary["selectedCaptureSlots"]),(2,27))
+        call=o.ev/"calls/0001/call.json"
+        record=json.loads(call.read_bytes())
+        self.assertEqual(record["metadataQuery"],dict(query="-v",cwd="query",binding=O.metadata_binding("-v","query")))
+        record["metadataQuery"]["cwd"]="../outside"
+        call.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError,"OWNER_SLOT_CHANGED"):
+            O.summarize(o.ev,o.config,o.d,o.now)
+        state=O.load_state(o.ev,o.config)
+        state["slotPins"]["0001"]["call"]=O.slot_manifest(call.parent,O.FILE_CAP)[2]
+        O.save_state(o.ev,state)
+        with self.assertRaisesRegex(ValueError,"OWNER_METADATA_SCOPE"):
+            O.summarize(o.ev,o.config,o.d,o.now)
+
+    def test_metadata_wrong_mode_refuses_before_execution(self):
+        o=self.o;o.d["mode"]=O.MODE
+        with self.assertRaises(O.OutputRefused):
+            O.run_one(o.d,o.config,o.work,o.ev,o.tool,["-v"],o.work,o.fake,lambda:o.now)
+        self.assertFalse(o.calls)
+
+    def test_metadata_wrong_tool_refuses_before_execution(self):
+        o=self.o;o.tool.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError,"OWNER_METADATA_SCOPE"):
+            O.run_one(o.d,o.config,o.work,o.ev,o.tool,["-v"],o.work,o.fake,lambda:o.now)
+        self.assertFalse(o.calls)
+
+    def test_metadata_wrong_overlay_refuses_before_execution(self):
+        o=self.o
+        (o.work/"mpv-android/buildscripts/sdk/android-ndk-r30").unlink()
+        with self.assertRaisesRegex(ValueError,"OWNER_METADATA_SCOPE"):
+            O.run_one(o.d,o.config,o.work,o.ev,o.tool,["--help"],o.work,o.fake,lambda:o.now)
+        self.assertFalse(o.calls)
+
+    def test_metadata_cwd_identity_change_refuses(self):
+        o=self.o
+        cwd=o.work/"query";cwd.mkdir(mode=0o700)
+        def runner(command,where,trace,slot,cap,seconds):
+            cwd.rename(o.work/"old-query");cwd.mkdir(mode=0o700)
+            (slot/"stdout.bin").write_bytes(b"metadata")
+            (slot/"stderr.bin").write_bytes(b"")
+            return 0
+        with self.assertRaisesRegex(ValueError,"OWNER_METADATA_SCOPE"):
+            O.run_one(o.d,o.config,o.work,o.ev,o.tool,["-v"],cwd,runner,lambda:o.now)
+        self.assertTrue(O.bounded_json(O.state_path(o.ev))[0]["failed"])
+
+    def test_metadata_nonempty_stderr_refuses_and_never_selected(self):
+        o=self.o
+        def runner(command,where,trace,slot,cap,seconds):
+            (slot/"stdout.bin").write_bytes(b"metadata")
+            (slot/"stderr.bin").write_bytes(b"unexpected")
+            return 0
+        with self.assertRaisesRegex(ValueError,"OWNER_METADATA_SCOPE"):
+            O.run_one(o.d,o.config,o.work,o.ev,o.tool,["-v"],o.work,runner,lambda:o.now)
+        state=O.bounded_json(O.state_path(o.ev))[0]
+        self.assertTrue(state["failed"])
+        self.assertEqual(state["completedRoles"],[])
+
     def test_dormant_mode_denies_and_no_raw_diagnostic(self):
         o=self.o
         cwd=O.libass_dir(o.work,"arm64")

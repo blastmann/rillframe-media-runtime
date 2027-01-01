@@ -643,11 +643,11 @@ def launch(private, config_sha, argv, action="link"):
                     R.hold_version(held, cwd, version, generated)
             rc = execute(command, cfg["toolSha256"], cwd, private, slot, trace, seconds, cap)
         if rc==0 and trace is None and command[1:] in (list(O.SAFE_QUERY),["-v"]):
-            # Existing direct version and the separately admitted Libtool -v
+            # Existing direct version and the separately admitted direct metadata -v
             # use the same held numeric projection as the driver query.
             sys.stdout.buffer.write(version_banner(slot/"stdout.bin"))
         elif rc==0 and trace is None and command[1:]==["--help"]:
-            # Owner admits this exact direct query only in pinned libass.
+            # Owner admits only exact direct metadata, with no link operand.
             sys.stdout.buffer.write(libass_help(slot/"stdout.bin"))
         elif rc == 0 and trace is None and driver_version(command[1:]):
             # Already classified and executed by the ordinary owner path.

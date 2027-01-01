@@ -429,3 +429,23 @@ records these empty exited samples (not verified live limit rows). Failure-only
 `processSamplePhase` identifies the finite sampler boundary before cleanup;
 known fixed proc parsing errors have finite reasons. No process IDs, paths,
 raw proc text, arbitrary exception data or new link authority are exported.
+
+
+### Typed output-free pinned linker metadata
+
+The trusted GPL owner additionally recognizes only the exact, direct singleton
+`-v` and `--help` from a canonical owned work cwd (no response, input operand,
+output path, additional option, or changed environment). The prior exact
+libass build-directory/source-pin route remains separate and unchanged;
+ordinary owner classification does not admit this fallback. The new role
+holds/rechecks ordinary cwd and the pinned original r30 linker, requires the
+private SDK overlay and trusted mode, uses the existing bounded owner call
+quota and a smaller 64 KiB stream cap, and records a private lexical
+work-relative cwd/query binding with complete slot digests. Only successful
+zero-stderr metadata calls count as nonselected cases. No cwd is retained as
+a replay input; no selected output, actual link closure or relink credit is
+assigned. The normalized numeric version and two fixed help capability facts
+are the only returned text. Final census requires the exact nonselected
+receipt/slot binding and rejects aliases, extra fields and malformed cwd.
+The observation remains public-source-only, nonpublishing, not an isolation
+or distribution proof.
