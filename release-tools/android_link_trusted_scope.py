@@ -96,6 +96,25 @@ def owner_refused(site, owner_class, held_fd=None, *, pidfd_role="NONE", sampled
     return T.ProcOwnerRefused(site, owner_class, pidfd_role, held_exit, sampled_inode)
 
 
+def first_seen_visible(root, pinned, uid):
+    """Finite post-refusal path sample only; never proves PID/start or exit.
+
+    The earlier census had no retained pidfd or directory inode. The
+    lexical path may have vanished or now denote a different task. Do not
+    open it, read its proc contents, bind a pidfd, or skip the refusal.
+    """
+    unknown = dict(presence="UNKNOWN", inode="UNOBSERVED", owner="UNOBSERVED")
+    try:
+        visible = root.stat()
+        same = (visible.st_dev, visible.st_ino) == (pinned.st_dev, pinned.st_ino)
+        owner = "EXPECTED" if visible.st_uid == uid else T.owner_class(visible.st_uid)
+        return dict(presence="PRESENT", inode="SAME" if same else "DIFFERENT", owner=owner)
+    except (FileNotFoundError, ProcessLookupError):
+        return dict(unknown, presence="MISSING")
+    except (OSError, ValueError, RuntimeError, AttributeError, TypeError):
+        return unknown
+
+
 def native_proc_record(pid, uid, expected, held_fd=None, *, pidfd_role="UNSPECIFIED"):
     """Read through a held proc directory; do not widen the normal parser.
 
@@ -111,8 +130,11 @@ def native_proc_record(pid, uid, expected, held_fd=None, *, pidfd_role="UNSPECIF
         stack.callback(os.close, procfd)
         pinned = os.fstat(procfd)
         if pinned.st_uid != uid:
-            raise owner_refused("PINNED_FSTAT", T.owner_class(pinned.st_uid), held_fd,
-                                pidfd_role=pidfd_role if held_fd is not None else "NONE")
+            refusal = owner_refused("PINNED_FSTAT", T.owner_class(pinned.st_uid), held_fd,
+                                  pidfd_role=pidfd_role if held_fd is not None else "NONE")
+            if held_fd is None:
+                refusal.diagnostic["firstSeenVisible"] = first_seen_visible(root, pinned, uid)
+            raise refusal
         if held_fd is None:
             held_fd = os.pidfd_open(pid)
             stack.callback(os.close, held_fd)
