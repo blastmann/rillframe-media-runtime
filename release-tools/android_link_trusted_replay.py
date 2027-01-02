@@ -64,7 +64,7 @@ def version_input(args, cwd, output, role):
     return path
 
 
-def parse(args, inputs, output, script=None):
+def parse(args, inputs, output, script=None, *, ordinary_unwind_kinds=None):
     """Accept only the observed replay envelope and closed, file-bound options."""
     need(args[:2] == ["--chroot", "."] and args[-4:] ==
          ["--Map", "link.map", "--why-extract=why.txt", "--trace"], "REPLAY_DIAGNOSTICS")
@@ -107,15 +107,26 @@ def parse(args, inputs, output, script=None):
         elif token.startswith("-l") or token.startswith("--library=") or token == "--library":
             lib = (operand() if token in ("-l", "--library") else
                    token[2:] if token.startswith("-l") else token.split("=", 1)[1])
-            need(re.fullmatch(r"[A-Za-z0-9_+.-]+", lib) and lib not in (".", ".."), "REPLAY_LIBRARY")
+            # Android Clang compiler-rt emits the exact namespec -l:libunwind.a.
+            # Keep this exceptional ordinary route closed to that one archive;
+            # the private replay profile still rejects all colon namespecs.
+            known_unwind = ordinary_unwind_kinds is not None and lib == ":libunwind.a"
+            need(known_unwind or (re.fullmatch(r"[A-Za-z0-9_+.-]+", lib) and
+                                  lib not in (".", "..")), "REPLAY_LIBRARY")
             libraries.append(lib)
         else:
             E.safe_name(token)
             need(not token.startswith("-") and token in files, "REPLAY_UNBOUND")
             paths.append(token)
     for lib in libraries:
-        hits = {f"{directory}/lib{lib}.{suffix}" for directory in searches for suffix in ("a", "so")} & files
-        need(len(hits) == 1, "REPLAY_LIBRARY_AMBIGUOUS")
+        if lib == ":libunwind.a" and ordinary_unwind_kinds is not None:
+            hits = {f"{directory}/libunwind.a" for directory in searches} & files
+            need(len(hits) == 1, "REPLAY_LIBRARY_AMBIGUOUS")
+            need(type(ordinary_unwind_kinds) is dict and
+                 ordinary_unwind_kinds.get(next(iter(hits))) == "archive", "REPLAY_BINARY")
+        else:
+            hits = {f"{directory}/lib{lib}.{suffix}" for directory in searches for suffix in ("a", "so")} & files
+            need(len(hits) == 1, "REPLAY_LIBRARY_AMBIGUOUS")
         paths.extend(hits)
     if script is not None:
         need(seen_script and script not in paths, "VERSION_SCRIPT")
