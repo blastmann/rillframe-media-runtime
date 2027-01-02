@@ -86,6 +86,45 @@ def elf(raw,abi,player):
         if data[n:end].startswith(prefix):exported.add(data[n+len(prefix):end].decode("ascii"))
     need(JNI<=exported,"current player JNI export set")
 
+ORDINARY_MATERIAL_PATHS = {"build/ordinary-materials.json", "build/ndk-NOTICE",
+                           "build/android_ordinary_materials.py"}
+
+
+def inspect_ordinary_materials(z, files, m, strict_json, match_bytes, native_rows):
+    present = ORDINARY_MATERIAL_PATHS & set(files)
+    if not present:
+        return {}
+    need(present == ORDINARY_MATERIAL_PATHS and
+         m["schema"] == "rillframe-android-media-fresh-candidate-v1", "ordinary component coverage")
+    from android_ordinary_materials import project, E, ARCHES
+    raw = small(z, "build/ordinary-materials.json")
+    obj = strict_json(raw)
+    reconstructed = project(obj["generated"], obj["sdk"], obj["installed"], obj["runtimeZip"],
+                            obj["candidateManifest"], obj["sourceObservation"], obj["nativeDynamicObservation"])
+    need(E.canonical(obj) == E.canonical(reconstructed) and raw == E.canonical(reconstructed) + b"\n",
+         "ordinary component schema or authority")
+    expected = {r["library"]: {k: r[k] for k in ("bytes", "sha256")} for r in native_rows}
+    need(E.canonical(obj["installed"]) == E.canonical(expected) and
+         E.canonical(obj["runtimeZip"]) == E.canonical(m["runtime_zip"]) and
+         E.canonical(obj["sdk"]["metadata"]["source.properties"]) == E.canonical(m["ndk_properties"]),
+         "ordinary component candidate bytes")
+    for path, pin in (("android-runtime.zip", obj["runtimeZip"]),
+                      ("build/fresh-candidate.json", obj["candidateManifest"]),
+                      ("build/source-evidence.json", obj["sourceObservation"]),
+                      ("build/native-link-observation.json", obj["nativeDynamicObservation"]),
+                      ("build/ndk.properties", obj["sdk"]["metadata"]["source.properties"]),
+                      ("build/ndk-NOTICE", obj["sdk"]["metadata"]["NOTICE"])):
+        match_bytes(z, files, path, pin)
+    # Existing ordinary artifact already retains these exact generated config bytes.
+    # Other generated/SDK metadata remain hash-only observations, not independent raw verification.
+    for arch in ARCHES:
+        for role, file in (("ffmpeg-config.h", "ffmpeg"), ("mpv-config.h", "mpv")):
+            pin = {k: obj["generated"][arch][role][k] for k in ("bytes", "sha256")}
+            match_bytes(z, files, "build/" + file + "-" + arch + ".h", pin)
+    return {"androidOrdinaryMaterialObservationSha256": hashlib.sha256(raw).hexdigest(),
+            "androidOrdinaryMaterialCandidateBindingVerified": True}
+
+
 def inspect_observations(z,files,m,strict_json,match_bytes):
     source=strict_json(small(z,"build/source-evidence.json"))
     yes={"allDeclaredSourceArchivesObserved","allDeclaredGroupsHaveNoticeCandidates"}
@@ -147,4 +186,5 @@ def inspect_observations(z,files,m,strict_json,match_bytes):
             match_bytes(runtime,natives,name,{k:r[k] for k in ("bytes","sha256")})
             elf(runtime.read(name),name.split("/")[1],name.endswith("/libplayer.so"))
         need(seen==set(natives),"current native coverage")
-    return {"androidSourceObservationSha256":entry_digest(z,"build/source-evidence.json"),"androidNativeObservationSha256":entry_digest(z,"build/native-link-observation.json"),"androidDeclaredSourceGroupsObserved":16,"androidObservedNoticeCount":len(notices),"androidGeneratedMaterialCount":len(generated),"androidNativeAlignmentVerified":True,"androidPlayerJniExportsVerified":True}
+    ordinary = inspect_ordinary_materials(z,files,m,strict_json,match_bytes,rows)
+    return {"androidSourceObservationSha256":entry_digest(z,"build/source-evidence.json"),"androidNativeObservationSha256":entry_digest(z,"build/native-link-observation.json"),"androidDeclaredSourceGroupsObserved":16,"androidObservedNoticeCount":len(notices),"androidGeneratedMaterialCount":len(generated),"androidNativeAlignmentVerified":True,"androidPlayerJniExportsVerified":True,**ordinary}

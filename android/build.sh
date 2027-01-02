@@ -138,6 +138,10 @@ if [[ -n "$candidate" ]]; then
         python3 -B android/licence_profile.py verify-final
     fi
     python3 -B android/candidate_manifest.py out "$ndk"
+    if [[ "$profile" == gpl ]]; then
+        cp release-tools/android_ordinary_materials.py out/build/
+        python3 -B release-tools/android_ordinary_materials.py "$root" "$ndk"
+    fi
 fi
 cd out
 find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
