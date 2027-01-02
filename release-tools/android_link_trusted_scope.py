@@ -71,7 +71,32 @@ def exited_terminal_row(raw, expected, fd):
             exited_pidfd(fd))
 
 
-def native_proc_record(pid, uid, expected, held_fd=None):
+def owner_refused(site, owner_class, held_fd=None, *, pidfd_role="NONE", sampled_inode="UNOBSERVED"):
+    # Poll only an exact earlier census identity's already-held pidfd. No
+    # extra PID lookup, signal, owner credit, or permission to skip the row.
+    held_exit = "UNOBSERVED"
+    if pidfd_role == "PRIOR_HELD":
+        try:
+            if held_fd is None:
+                held_exit = "UNKNOWN"
+            else:
+                poll = select.poll()
+                poll.register(held_fd, select.POLLIN)
+                rows = poll.poll(0)
+                if not rows:
+                    held_exit = "NOT_READABLE"
+                elif (len(rows) == 1 and rows[0][0] == held_fd and
+                      rows[0][1] & select.POLLIN and
+                      not rows[0][1] & ~(select.POLLIN | select.POLLHUP)):
+                    held_exit = "READABLE"
+                else:
+                    held_exit = "UNKNOWN"
+        except (OSError, ValueError, RuntimeError):
+            held_exit = "UNKNOWN"
+    return T.ProcOwnerRefused(site, owner_class, pidfd_role, held_exit, sampled_inode)
+
+
+def native_proc_record(pid, uid, expected, held_fd=None, *, pidfd_role="UNSPECIFIED"):
     """Read through a held proc directory; do not widen the normal parser.
 
     The census provides the previously valid exact PID/start. A temporary
@@ -85,12 +110,18 @@ def native_proc_record(pid, uid, expected, held_fd=None):
         procfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         stack.callback(os.close, procfd)
         pinned = os.fstat(procfd)
-        T.need(pinned.st_uid == uid, "PROC_OWNER")
+        if pinned.st_uid != uid:
+            raise owner_refused("PINNED_FSTAT", T.owner_class(pinned.st_uid), held_fd,
+                                pidfd_role=pidfd_role if held_fd is not None else "NONE")
         if held_fd is None:
             held_fd = os.pidfd_open(pid)
             stack.callback(os.close, held_fd)
+            pidfd_role = "NEWLY_BOUND"
         visible = root.stat()
-        T.need(visible.st_uid == uid, "PROC_OWNER")
+        if visible.st_uid != uid:
+            same = (visible.st_dev, visible.st_ino) == (pinned.st_dev, pinned.st_ino)
+            raise owner_refused("VISIBLE_STAT", T.owner_class(visible.st_uid), held_fd,
+                                pidfd_role=pidfd_role, sampled_inode="SAME" if same else "DIFFERENT")
         T.need((visible.st_dev, visible.st_ino) == (pinned.st_dev, pinned.st_ino), "PROC_PID")
         statfd = os.open("stat", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=procfd)
         with os.fdopen(statfd, "rb") as stream:
@@ -193,7 +224,8 @@ class Scope:
                     if native_terminal:
                         prior = pids[pid]
                         prior_fd, _ = self.live.get((pid, prior["start"]), (None, None))
-                        row = native_proc_record(pid, self.uid, prior, prior_fd)
+                        row = native_proc_record(pid, self.uid, prior, prior_fd,
+                            pidfd_role="PRIOR_HELD" if prior_fd is not None else "NONE")
                         if row is None:
                             self.exited_terminal_rows += 1
                             continue
@@ -208,7 +240,7 @@ class Scope:
                     if not tracked:
                         if check: self.sample_phase = "PIDFD_BIND"
                         fd = os.pidfd_open(pid)
-                        bound = (native_proc_record(pid, self.uid, row, fd) if native_terminal
+                        bound = (native_proc_record(pid, self.uid, row, fd, pidfd_role="NEWLY_BOUND") if native_terminal
                                  else T.proc_record(pid, self.uid))
                         if native_terminal and bound is None:
                             self.exited_terminal_rows += 1
@@ -247,6 +279,15 @@ class Scope:
                         if not sampled_limits(limits, self.live[key][0],
                                               allow_exited_empty=self.allow_exited_empty_limits):
                             self.exited_empty_limits += 1
+                except T.ProcOwnerRefused as error:
+                    # Direct row stat has no held directory identity. Annotate only
+                    # the already-known same census PID/start; strict refusal stays.
+                    if check and error.diagnostic["site"] == "DIRECT_STAT":
+                        prior_fd, _ = self.live.get((pid, pids[pid]["start"]), (None, None))
+                        role = "NEWLY_BOUND" if fd is not None else "PRIOR_HELD" if prior_fd is not None else "NONE"
+                        error.diagnostic = owner_refused("DIRECT_STAT", error.diagnostic["ownerClass"],
+                            prior_fd, pidfd_role=role).diagnostic
+                    raise
                 except (FileNotFoundError, ProcessLookupError):
                     continue
                 finally:

@@ -515,6 +515,99 @@ class SupervisionTests(unittest.TestCase):
         for code in ("PROC_BOUND","PROC_STAT","PROC_PID","PROC_OWNER","PROC_LIMIT_ROWS"):
             self.assertEqual(A.Result.reason(T.Refused(code)),code)
 
+    def test_proc_owner_finite_diagnostic_keeps_refusal(self):
+        import android_link_trusted_scope as S
+        from types import SimpleNamespace
+        import select
+        uid=1000; pid=123; prior={"pid":pid,"start":456}
+        ordinary=SimpleNamespace(st_uid=uid,st_dev=7,st_ino=8)
+        cases=(
+            ("PINNED_FSTAT",0,"PRIOR_HELD","READABLE","UNOBSERVED"),
+            ("PINNED_FSTAT",65534,"PRIOR_HELD","READABLE","UNOBSERVED"),
+            ("VISIBLE_STAT",0,"PRIOR_HELD","NOT_READABLE","SAME"),
+            ("VISIBLE_STAT",65534,"PRIOR_HELD","UNKNOWN","DIFFERENT"),
+            ("VISIBLE_STAT",65534,"NEWLY_BOUND","UNOBSERVED","SAME"),
+        )
+        for site, observed, role, state, inode in cases:
+            with self.subTest(site=site,role=role,state=state,inode=inode):
+                mismatch=SimpleNamespace(st_uid=observed,st_dev=7,st_ino=9 if inode=="DIFFERENT" else 8)
+                poll=SimpleNamespace(register=lambda *args:None,
+                     poll=lambda *_: [(91,select.POLLIN)] if state=="READABLE" else
+                            [] if state=="NOT_READABLE" else [(91,select.POLLERR)])
+                with (patch.object(S.os,"open",return_value=90) as opened,
+                      patch.object(S.os,"close"), patch.object(S.os,"fstat",return_value=mismatch if site=="PINNED_FSTAT" else ordinary),
+                      patch.object(S.Path,"stat",return_value=mismatch), patch.object(S.os,"pidfd_open",return_value=91) as bind,
+                      patch.object(S.select,"poll",return_value=poll) as polled):
+                    with self.assertRaisesRegex(T.Refused,"^PROC_OWNER$") as ex:
+                        S.native_proc_record(pid,uid,prior,91 if role=="PRIOR_HELD" else None,
+                                             pidfd_role=role if role=="PRIOR_HELD" else "NONE")
+                    self.assertEqual(T.owner_diagnostic(ex.exception.diagnostic),
+                       dict(site=site,ownerClass="ROOT" if observed==0 else "OTHER",pidfdRole=role,
+                            heldExit=state,sampledInode=inode))
+                    self.assertEqual(A.Result.reason(ex.exception),"PROC_OWNER")
+                    self.assertEqual(opened.call_count,1) # never read a wrong-owner stat file
+                    self.assertEqual(bind.call_count,1 if role=="NEWLY_BOUND" else 0)
+                    self.assertEqual(polled.call_count,1 if role=="PRIOR_HELD" else 0)
+        for observed in (0,65534):
+            with patch.object(T.Path,"stat",return_value=SimpleNamespace(st_uid=observed)):
+                with self.assertRaisesRegex(T.Refused,"^PROC_OWNER$") as ex:
+                    T.proc_record(pid,uid)
+            self.assertEqual(T.owner_diagnostic(ex.exception.diagnostic),
+                 dict(site="DIRECT_STAT",ownerClass=T.owner_class(observed),pidfdRole="NONE",
+                      heldExit="UNOBSERVED",sampledInode="UNOBSERVED"))
+        example=dict(site="DIRECT_STAT",ownerClass="OTHER",pidfdRole="NONE",
+                     heldExit="UNOBSERVED",sampledInode="UNOBSERVED")
+        for change in (dict(ownerClass=65534),dict(heldExit="READABLE"),dict(site="PRIVATE_SENTINEL"),
+                       dict(sampledInode="SAME"),dict(pid=pid)):
+            self.assertIsNone(T.owner_diagnostic(dict(example,**change)))
+
+    def test_direct_sample_owner_mismatch_still_refused(self):
+        import android_link_trusted_scope as S
+        from types import SimpleNamespace
+        import select
+        scope=S.Scope.__new__(S.Scope)
+        scope.uid=1000;scope.root=10;scope.allow_exited_terminal_rows=True
+        prior={"pid":11,"ppid":10,"start":456};scope.live={(11,456):(91,prior)}
+        poll=SimpleNamespace(register=lambda *_:None,poll=lambda *_:[(91,select.POLLIN)])
+        for category in ("ROOT","OTHER"):
+            error=T.ProcOwnerRefused("DIRECT_STAT",category)
+            with (patch.object(S,"census",return_value={10:{11:prior}}),
+                  patch.object(T,"proc_record",side_effect=error),
+                  patch.object(S.select,"poll",return_value=poll),
+                  patch.object(S.os,"pidfd_open") as bind):
+                with self.assertRaisesRegex(T.Refused,"^PROC_OWNER$") as ex:scope.sample()
+            self.assertEqual(scope.sample_phase,"PROC_ROW")
+            self.assertEqual(T.owner_diagnostic(ex.exception.diagnostic),
+                 dict(site="DIRECT_STAT",ownerClass=category,pidfdRole="PRIOR_HELD",
+                      heldExit="READABLE",sampledInode="UNOBSERVED"))
+            bind.assert_not_called()
+            self.assertEqual(scope.live,{(11,456):(91,prior)})
+
+    def test_proc_owner_failure_projection_before_cleanup(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        failure={}
+        error=T.ProcOwnerRefused("VISIBLE_STAT","OTHER","PRIOR_HELD","READABLE","SAME")
+        @contextmanager
+        def supervised(**_):
+            scope=SimpleNamespace(child=None, observation_phase="PROCESS_SAMPLE", sample_phase="PROC_ROW",
+                                  cleanup_verified=False, peak=3, exited_empty_limits=0, exited_terminal_rows=0)
+            try:yield scope
+            finally:
+                scope.cleanup_verified=True
+                scope.sample_phase="COMPLETE"
+                error.diagnostic["ownerClass"]="PRIVATE_SENTINEL"
+        with (patch.object(A,"supervised",supervised),patch.object(A,"native_markers",return_value={}),
+              patch.object(A,"ledger_markers",return_value={}),patch.object(A,"refusal_marker",return_value={})):
+            with self.assertRaisesRegex(T.Refused,"^PROC_OWNER$"):
+                with A.native_scope(None,None,failure):raise error
+        self.assertEqual(failure["processSamplePhase"],"PROC_ROW")
+        self.assertTrue(failure["cleanupVerified"])
+        self.assertEqual(failure["procOwnerDiagnostic"],
+                         dict(site="VISIBLE_STAT",ownerClass="OTHER",pidfdRole="PRIOR_HELD",
+                              heldExit="READABLE",sampledInode="SAME"))
+        self.assertNotIn("PRIVATE_SENTINEL",str(failure))
+
     def test_held_pidfd_only_exact_detached_terminal_stat(self):
         from android_link_trusted_scope import exited_terminal_row, PROC_STAT_STATES
         import select

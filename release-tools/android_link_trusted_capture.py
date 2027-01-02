@@ -412,16 +412,19 @@ def native_scope(private, log, failure):
     scope = None
     primary = None
     sample_phase = None
+    owner_failure = None
     try:
         with supervised(allow_exited_empty_limits=True, allow_exited_terminal_rows=True) as scope:
             try:
                 yield scope
                 primary = scope.child.poll() if scope.child is not None else None
                 scope.observation_phase = "SCOPE_FINALIZE"
-            except Exception:
+            except Exception as error:
                 primary = scope.child.poll() if scope.child is not None else None
                 if getattr(scope,"observation_phase",None)=="PROCESS_SAMPLE":
                     sample_phase=scope.sample_phase
+                    if isinstance(error,T.ProcOwnerRefused):
+                        owner_failure=T.owner_diagnostic(error.diagnostic)
                 raise
     except Exception:
         if failure is not None and scope is not None:
@@ -439,6 +442,8 @@ def native_scope(private, log, failure):
                 failure.update(processSamplePhase=sample_phase,
                                exitedEmptyLimitSamples=min(scope.exited_empty_limits,1000000),
                                exitedTerminalStatSamples=min(scope.exited_terminal_rows,1000000))
+                if owner_failure is not None:
+                    failure["procOwnerDiagnostic"] = owner_failure
             # Projection is diagnostic only. Invalid material cannot mask the
             # primary failure or supply arbitrary result fields.
             for name, project, arg in (("log", native_markers, log), ("ledger", ledger_markers, private),
