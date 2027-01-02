@@ -125,8 +125,42 @@ class SourceEvidenceTests(unittest.TestCase):
         self.assertIn('if [[ $name == mpv-android && -z "$candidate" ]]',s)
         self.assertLess(s.index('source_evidence.py record'),s.index('source_evidence.py patch'))
         self.assertLess(s.index('source_evidence.py preflight'),s.index('tar -xf'))
-        self.assertIn('for arch in arm64 armv7l x86_64',s)
-        self.assertLess(s.index('"$ndk/ndk-build"'),s.index('source_evidence.py verify-generated-jni'))
+        # The installed NDK remains the identity/metadata source. Both
+        # ordinary and selected observation paths execute the same complete
+        # native recipe once; only the selected path points build_ndk at its
+        # private copied SDK. No extra build or hidden fallback.
+        lines=s.splitlines()
+        self.assertEqual([l for l in lines if l.startswith("ndk=")],
+                         ['ndk=${ANDROID_HOME:?}/ndk/$v_ndk_n'])
+        self.assertEqual([l.strip() for l in lines if l.strip().startswith("build_ndk=")],
+                         ['build_ndk=$ndk','build_ndk="$ordinary_private/ndk"'])
+        mode='ordinary_link=${RILLFRAME_ANDROID_ORDINARY_SELECTED_LINK-off}'
+        guard='if [[ "$ordinary_link" != off ]]; then'
+        prepare='ordinary_pin=$(python3 -IB "$root/release-tools/android_ordinary_selected_link.py" prepare "$root" "$ndk" "$ordinary_private")'
+        copied='build_ndk="$ordinary_private/ndk"'
+        sdk_alias='ln -s "$build_ndk" "sdk/android-ndk-$v_ndk"'
+        loop='for arch in arm64 armv7l x86_64; do'
+        call='./buildall.sh --arch "$arch" mpv'
+        jni='"$build_ndk/ndk-build" -C "$src/app/src/main" -j"$(nproc)"'
+        self.assertEqual([l.strip() for l in lines if "buildall.sh" in l],[call])
+        self.assertEqual([l.strip() for l in lines if "ndk-build" in l],[jni])
+        self.assertEqual(lines.count(loop),1)
+        begin=s.index(guard)
+        end=s.index("\nfi\n",begin)
+        self.assertLess(s.index('build_ndk=$ndk'),s.index(mode))
+        self.assertLess(s.index(mode),begin)
+        self.assertTrue(begin < s.index(prepare) < s.index(copied) < end)
+        self.assertLess(end,s.index(sdk_alias))
+        self.assertLess(s.index(sdk_alias),s.index(loop))
+        self.assertLess(s.index(loop),s.index(call))
+        self.assertLess(s.index(call),s.index("\ndone\n",s.index(loop)))
+        self.assertLess(s.index("\ndone\n",s.index(loop)),s.index(jni))
+        self.assertLess(s.index(jni),s.index('source_evidence.py verify-generated-jni'))
+        for original in ('cp "$ndk/source.properties" "$root/out/build/ndk.properties"',
+                         'export PATH="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"',
+                         'python3 -B android/candidate_manifest.py out "$ndk"',
+                         'python3 -B release-tools/android_ordinary_materials.py "$root" "$ndk"'):
+            self.assertEqual(s.count(original),1)
         self.assertLess(s.index('source_evidence.py verify-generated-jni'),s.index('python3 android/package.py'))
         self.assertLess(s.index('python3 android/package.py'),s.index('source_evidence.py native-link'))
         self.assertLess(s.index('source_evidence.py native-link'),s.index('candidate_manifest.py out'))
