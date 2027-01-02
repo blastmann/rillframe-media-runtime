@@ -125,6 +125,55 @@ def inspect_ordinary_materials(z, files, m, strict_json, match_bytes, native_row
             "androidOrdinaryMaterialCandidateBindingVerified": True}
 
 
+SELECTED_LINK_PATHS = {"build/ordinary-selected-link-observation.json", "build/android_ordinary_selected_link.py"}
+SELECTED_BINDINGS = {"runtimeZip": "android-runtime.zip", "candidateManifest": "build/fresh-candidate.json",
+                     "sourceObservation": "build/source-evidence.json",
+                     "nativeDynamicObservation": "build/native-link-observation.json",
+                     "materialsObservation": "build/ordinary-materials.json"}
+
+
+def inspect_selected_link(z, files, m, strict_json, match_bytes, native_rows):
+    present = SELECTED_LINK_PATHS & set(files)
+    if not present:
+        return {}
+    import android_link_evidence as E
+    need(present == SELECTED_LINK_PATHS and ORDINARY_MATERIAL_PATHS <= set(files) and
+         m["schema"] == "rillframe-android-media-fresh-candidate-v1", "selected observation coverage")
+    raw = small(z, "build/ordinary-selected-link-observation.json")
+    obj = strict_json(raw)
+    exact(obj, {"schema", *SELECTED_BINDINGS, "linker", "links", "selectedLinkReplayBytesObserved",
+                "sourceAttributionVerified", *E.NEGATIVE})
+    need(obj["schema"] == "android-ordinary-selected-link-observation-v1" and
+         raw == E.canonical(obj) + b"\n", "selected observation schema")
+    flags(obj, {"selectedLinkReplayBytesObserved"}, {"sourceAttributionVerified", *E.NEGATIVE})
+    expected = {r["library"]: {k: r[k] for k in ("bytes", "sha256")} for r in native_rows}
+    exact(expected, E.LINKS | E.SDK)
+    exact(obj["links"], E.LINKS)
+    E.meta(obj["linker"], 512 * E.MIB)
+    need(obj["linker"]["sha256"] == "e056852f9ab38648c7eed62e29673998e038110641b36d84d5556b5ffc2ecc0d", "selected linker pin")
+    for role, row in obj["links"].items():
+        exact(row, {"rawReplay", "shipped", "selectedSha256", "selectedCount", "install", "captureTerminal"})
+        for name in ("rawReplay", "shipped", "captureTerminal"):
+            E.meta(row[name], 512 * E.MIB)
+        need(E.canonical(row["shipped"]) == E.canonical(expected[role]) and
+             sha(row["selectedSha256"]) and type(row["selectedCount"]) is int and
+             0 < row["selectedCount"] <= 32768, "selected observation role")
+        install = row["install"]
+        if set(install) == {"unchanged"}:
+            need(install["unchanged"] is True and E.canonical(row["rawReplay"]) == E.canonical(row["shipped"]),
+                 "selected unchanged chain")
+        else:
+            exact(install, {"stripReceiptSha256", "stripInput", "stripArgvSha256"})
+            E.meta(install["stripInput"], 512 * E.MIB)
+            need(E.canonical(install["stripInput"]) == E.canonical(row["rawReplay"]) and
+                 sha(install["stripReceiptSha256"]) and sha(install["stripArgvSha256"]), "selected strip chain")
+    for field, path in SELECTED_BINDINGS.items():
+        E.meta(obj[field], 512 * E.MIB)
+        match_bytes(z, files, path, obj[field])
+    return {"androidOrdinarySelectedLinkObservationSha256": hashlib.sha256(raw).hexdigest(),
+            "androidOrdinarySelectedLinkCandidateBindingVerified": True}
+
+
 def inspect_observations(z,files,m,strict_json,match_bytes):
     source=strict_json(small(z,"build/source-evidence.json"))
     yes={"allDeclaredSourceArchivesObserved","allDeclaredGroupsHaveNoticeCandidates"}
@@ -187,4 +236,5 @@ def inspect_observations(z,files,m,strict_json,match_bytes):
             elf(runtime.read(name),name.split("/")[1],name.endswith("/libplayer.so"))
         need(seen==set(natives),"current native coverage")
     ordinary = inspect_ordinary_materials(z,files,m,strict_json,match_bytes,rows)
-    return {"androidSourceObservationSha256":entry_digest(z,"build/source-evidence.json"),"androidNativeObservationSha256":entry_digest(z,"build/native-link-observation.json"),"androidDeclaredSourceGroupsObserved":16,"androidObservedNoticeCount":len(notices),"androidGeneratedMaterialCount":len(generated),"androidNativeAlignmentVerified":True,"androidPlayerJniExportsVerified":True,**ordinary}
+    selected = inspect_selected_link(z,files,m,strict_json,match_bytes,rows)
+    return {"androidSourceObservationSha256":entry_digest(z,"build/source-evidence.json"),"androidNativeObservationSha256":entry_digest(z,"build/native-link-observation.json"),"androidDeclaredSourceGroupsObserved":16,"androidObservedNoticeCount":len(notices),"androidGeneratedMaterialCount":len(generated),"androidNativeAlignmentVerified":True,"androidPlayerJniExportsVerified":True,**ordinary,**selected}

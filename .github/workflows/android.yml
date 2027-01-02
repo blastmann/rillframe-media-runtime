@@ -195,6 +195,7 @@ jobs:
           RILLFRAME_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
           RILLFRAME_ANDROID_PROFILE: ${{ inputs.android_profile || 'gpl' }}
           RILLFRAME_ANDROID_LINK_EVIDENCE: ${{ inputs.linked_evidence && 'gpl-private-evidence-v1' || 'off' }}
+          RILLFRAME_ANDROID_ORDINARY_SELECTED_LINK: ${{ inputs.candidate_version != '' && (inputs.android_profile || 'gpl') == 'gpl' && inputs.linked_evidence != true && 'ordinary-selected-link-v1' || 'off' }}
           RILLFRAME_ANDROID_EVIDENCE_PUBLISH: ${{ inputs.publish_release && 'true' || 'false' }}
       - name: Save verified immutable source archives only
         if: inputs.trusted_evidence != true && inputs.linked_evidence_preflight != true && inputs.trusted_evidence_preflight != true && inputs.candidate_version != '' && steps.source_cache.outputs.cache-hit != 'true'

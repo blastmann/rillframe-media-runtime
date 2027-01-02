@@ -277,7 +277,7 @@ def verify_current_recipe(path,head):
     with ZipFile(path) as z:
         # Only newly introduced ordinary builds require the new component.
         # Retain old artifact verification and LGPL/legacy behavior unchanged.
-        from inspect_android_current import ORDINARY_MATERIAL_PATHS
+        from inspect_android_current import ORDINARY_MATERIAL_PATHS, SELECTED_LINK_PATHS
         present = ORDINARY_MATERIAL_PATHS & set(z.namelist())
         build = small(z, "build/build.sh")
         component_call = b'        python3 -B release-tools/android_ordinary_materials.py "$root" "$ndk"' in build.splitlines()
@@ -289,6 +289,16 @@ def verify_current_recipe(path,head):
             need(not present, "unexpected ordinary component in historical recipe")
         if present:
             recipe["release-tools/android_ordinary_materials.py"] = "android_ordinary_materials.py"
+        selected = SELECTED_LINK_PATHS & set(z.namelist())
+        selected_call = b'            python3 -IB release-tools/android_ordinary_selected_link.py finish "$root" "$ndk" "$ordinary_private" "$ordinary_pin"' in build.splitlines()
+        if selected_call:
+            candidate = strict_json(small(z, "build/fresh-candidate.json"))
+            required = candidate.get("schema") == "rillframe-android-media-fresh-candidate-v1"
+            need(selected == (SELECTED_LINK_PATHS if required else set()), "ordinary selected recipe coverage")
+        else:
+            need(not selected, "unexpected selected observation in historical recipe")
+        if selected:
+            recipe["release-tools/android_ordinary_selected_link.py"] = "android_ordinary_selected_link.py"
         for source,name in recipe.items():
             row=api(f"repos/{REPO}/contents/{source}?ref={head}")
             need(row["type"]=="file" and row["path"]==source and row["encoding"]=="base64" and type(row["size"]) is int and 0<row["size"]<=256*1024,"official recipe material shape")
