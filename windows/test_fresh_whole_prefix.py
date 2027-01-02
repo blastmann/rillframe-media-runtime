@@ -176,7 +176,7 @@ class Fixtures(unittest.TestCase):
         root=Path(__file__).parent.parent
         w=(root/".github/workflows/windows-whole-fresh-prefix.yml").read_text()
         self.assertIn("default: false",w)
-        self.assertIn("if: inputs.enable_whole_fresh_prefix",w)
+        self.assertIn("  build:\n    if: inputs.base_image_qualification == false && (inputs.enable_whole_fresh_prefix || inputs.publish_release)\n",w)
         self.assertIn("windows/fresh_whole_prefix.py run",w)
         self.assertIn("rillframe-whole-fresh-prefix-review.json",w)
         self.assertNotIn("path: out/",w)

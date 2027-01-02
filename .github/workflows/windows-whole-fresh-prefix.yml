@@ -2,6 +2,10 @@ name: Windows whole fresh prefix and runtime candidate
 on:
   workflow_dispatch:
     inputs:
+      base_image_qualification:
+        description: Inspect only the exact proposed immutable Windows base image (no runtime build or publication)
+        type: boolean
+        default: false
       enable_whole_fresh_prefix:
         description: Build entire pinned dependency graph and runtime; metadata-only quarantine
         type: boolean
@@ -41,8 +45,31 @@ concurrency:
   group: windows-whole-fresh-prefix
   cancel-in-progress: false
 jobs:
+  base_qualification:
+    if: inputs.base_image_qualification == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Inspect exact proposed immutable Windows base only
+        shell: bash
+        env:
+          BASE_QUALIFICATION: ${{ inputs.base_image_qualification }}
+          WHOLE: ${{ inputs.enable_whole_fresh_prefix }}
+          OFFLINE: ${{ inputs.enable_direct_offline_local_review }}
+          OBSERVED: ${{ inputs.enable_stage_ownership_observation }}
+          PACKAGE: ${{ inputs.stage_consumer_package }}
+          UPLOAD: ${{ inputs.upload_reviewed_candidate_package }}
+          PUBLISH: ${{ inputs.publish_release }}
+          VERSION: ${{ inputs.candidate_version }}
+          SCOPE_SHA: ${{ inputs.reviewed_scope_sha256 }}
+        run: |
+          python3 -B windows/test_base_image_qualification.py
+          bash windows/qualify_base_image.sh
   build:
-    if: inputs.enable_whole_fresh_prefix || inputs.publish_release
+    if: inputs.base_image_qualification == false && (inputs.enable_whole_fresh_prefix || inputs.publish_release)
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     outputs:
