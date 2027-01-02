@@ -35,6 +35,9 @@ REQUIRED_STEPS={"Verify full graph and receipt boundaries",
                 "Build observed whole graph and stage ordinary consumer packages locally",
                 "Verify reviewed same-run public ordinary package set",
                 "Upload only verified ordinary runtime and numbered source ZIPs"}
+SAME_RUN_REQUIRED_STEPS=REQUIRED_STEPS|{"Require explicit compatible same-run publication intent before build",
+                                      "Bind verified public package-set digest for same-run release"}
+SAME_RUN_RELEASE_STEP="Verify and publish exact same-run reviewed Windows package"
 MAX_OUTER=12*1024**3
 MAX_META=whole.MAX_META
 
@@ -47,17 +50,76 @@ def ticket(args):
             "package_set_sha256":args.package_set_sha256,"reviewed_scope_sha256":args.reviewed_scope_sha256}
 
 
-def hosted_run(run_id,t):
-    run=p.run_metadata(REPO,run_id,WORKFLOW,"main","workflow_dispatch",WORKFLOW_ID)
+def same_run_context(env,run_id,t):
+    p.need(p.RUN.fullmatch(run_id) and env.get("GITHUB_ACTIONS")=="true" and
+           env.get("GITHUB_REPOSITORY")==REPO and env.get("GITHUB_REF")=="refs/heads/main" and
+           env.get("GITHUB_WORKFLOW_REF")==REPO+"/"+WORKFLOW+"@refs/heads/main" and
+           env.get("GITHUB_EVENT_NAME")=="workflow_dispatch" and env.get("GITHUB_RUN_ATTEMPT")=="1" and
+           env.get("GITHUB_RUN_ID")==run_id and env.get("GITHUB_SHA")==t["head"] and
+           env.get("GITHUB_JOB")=="release","Windows same-run publication requires exact dependent main first-attempt release job")
+
+
+def same_run_metadata(run_id,t):
+    same_run_context(os.environ,run_id,t)
+    def checked(row):
+        expected={"id":int(run_id),"path":WORKFLOW,"head_branch":"main","event":"workflow_dispatch",
+                  "workflow_id":WORKFLOW_ID,"head_sha":t["head"],"run_attempt":1,
+                  "status":"in_progress","conclusion":None}
+        p.need(type(row) is dict and all(k in row and type(row[k]) is type(v) and row[k]==v for k,v in expected.items()) and
+               row["head_repository"]["full_name"]==row["repository"]["full_name"]==REPO,
+               "Windows same-run producer identity")
+        return row
+    prefix=f"repos/{REPO}/actions/runs/{run_id}"
+    run=checked(p.api(prefix))
+    checked(p.api(prefix+"/attempts/1"))
+    p.need(p.api(f"repos/{REPO}/git/ref/heads/main")["object"]["sha"]==t["head"],
+           "Windows same-run producer main moved")
+    return run
+
+
+def hosted_run(run_id,t,*,same_run=False):
+    run=same_run_metadata(run_id,t) if same_run else p.run_metadata(REPO,run_id,WORKFLOW,"main","workflow_dispatch",WORKFLOW_ID)
     p.need(run["head_sha"]==t["head"] and run["run_attempt"]==1,"Windows producer head/attempt differs from reviewed ticket")
     result=p.api(f"repos/{REPO}/actions/runs/{run['id']}/attempts/1/jobs?per_page=100")
-    p.need(result["total_count"]==len(result["jobs"])==1,"Windows candidate job coverage")
-    job=result["jobs"][0]
+    count=len(result["jobs"])
+    p.need(result["total_count"]==count and (count==2 if same_run else count in (1,2)),"Windows candidate job coverage")
+    if same_run:
+        jobs={j["name"]:j for j in result["jobs"]}
+        p.need(set(jobs)=={"build","release"} and len(jobs)==2,"Windows same-run exact job coverage")
+        release=jobs["release"]
+        p.need(all(type(j.get("id")) is int and j["id"]>0 and type(j.get("run_id")) is int and
+                   type(j.get("run_attempt")) is int for j in jobs.values()) and
+               jobs["build"]["id"]!=release["id"] and release["run_id"]==run["id"] and
+               release["head_sha"]==run["head_sha"] and release["run_attempt"]==1 and release["status"]=="in_progress" and
+               release["conclusion"] is None,"Windows same-run release job identity")
+        release_steps={s["name"]:s for s in release["steps"]}
+        p.need(len(release_steps)==len(release["steps"]) and SAME_RUN_RELEASE_STEP in release_steps and
+               release_steps[SAME_RUN_RELEASE_STEP]["status"]=="in_progress" and
+               release_steps[SAME_RUN_RELEASE_STEP]["conclusion"] is None,
+               "Windows same-run current release step identity")
+        job=jobs["build"]
+    elif count==2:
+        # The new default-nonpublishing producer has a skipped release job.
+        # Accept only that exact inert sibling, never an active or published
+        # sibling as if it were a legacy single-job candidate.
+        jobs={j["name"]:j for j in result["jobs"]}
+        p.need(len(jobs)==2 and set(jobs)=={"build","release"},"Windows candidate exact skipped sibling")
+        release=jobs["release"]
+        p.need(release["run_id"]==run["id"] and release["head_sha"]==run["head_sha"] and
+               release["run_attempt"]==1 and release["status"]=="completed" and
+               release["conclusion"]=="skipped","Windows candidate release sibling must be skipped")
+        job=jobs["build"]
+    else:job=result["jobs"][0]
     p.need(job["name"]=="build" and job["run_id"]==run["id"] and job["head_sha"]==run["head_sha"]
            and job["run_attempt"]==1 and job["status"]=="completed" and job["conclusion"]=="success","Windows candidate job identity")
     steps=job["steps"];by_name={s["name"]:s for s in steps}
-    p.need(len(by_name)==len(steps) and REQUIRED_STEPS<=set(by_name) and all(by_name[n]["status"]=="completed"
-           and by_name[n]["conclusion"]=="success" for n in REQUIRED_STEPS),"Windows candidate required actual gate steps did not succeed")
+    if not same_run and count==2:
+        inert=SAME_RUN_REQUIRED_STEPS-REQUIRED_STEPS
+        p.need(inert<=set(by_name) and all(by_name[n]["status"]=="completed" and by_name[n]["conclusion"]=="skipped"
+                                          for n in inert),"Windows candidate same-run release steps must be skipped")
+    required=SAME_RUN_REQUIRED_STEPS if same_run else REQUIRED_STEPS
+    p.need(len(by_name)==len(steps) and required<=set(by_name) and all(by_name[n]["status"]=="completed"
+           and by_name[n]["conclusion"]=="success" for n in required),"Windows candidate required actual gate steps did not succeed")
     return run
 
 
@@ -84,7 +146,7 @@ def historical_scope(root,version,t):
     return review.check_scope(doc,version,whole.sha(pins),review.reviewed_tree_sha(root,head,require_scope=True))
 
 
-def download(run,version,t,target):
+def candidate_artifact(run,version,t):
     name=f"windows-reviewed-consumer-candidate-{version}-{run['head_sha']}"
     result=p.api(f"repos/{REPO}/actions/runs/{run['id']}/artifacts?per_page=100")
     p.need(result["total_count"]==len(result["artifacts"])==1,"Windows candidate artifact coverage")
@@ -96,10 +158,16 @@ def download(run,version,t,target):
     p.need(all(identity[k]==row[k] for k in ("id","name","digest","expired","size_in_bytes"))
            and identity["workflow_run"]["id"]==run["id"] and identity["workflow_run"]["head_sha"]==run["head_sha"],
            "Windows candidate original artifact/run identity differs")
+    return row
+
+
+def download(run,version,t,target):
+    row=candidate_artifact(run,version,t)
     with target.open("xb") as output:
         subprocess.run(["gh","api","--hostname","github.com",f"repos/{REPO}/actions/artifacts/{row['id']}/zip"],
                        stdout=output,check=True,timeout=900)
     p.need(target.stat().st_size==row["size_in_bytes"] and p.digest(target)==t["artifact_sha256"],"Windows hosted outer artifact bytes differ")
+    return row
 
 
 def ordinary_zip_member(info):
@@ -236,7 +304,7 @@ def verify_draft_assets(draft,tag,title,notes,expected):
     return actual
 
 
-def publish_windows(run,version,t,assets,out):
+def publish_windows(run,version,t,assets,out,*,before_publish=None):
     """Create/resume only the exact ticket draft, never overwrite old bytes."""
     tag=f"windows-v{version}";title=windows_release_title(version);notes=windows_release_notes(run,t)
     paths=list(assets);names={p.name for p in paths}
@@ -276,6 +344,12 @@ def publish_windows(run,version,t,assets,out):
     draft,actual=inspect()
     p.need(draft["isDraft"] and actual==expected,"Windows draft asset coverage incomplete; leaving draft unpublished")
     ref_check(p.api(ref_endpoint))
+    if before_publish is not None:
+        # Same-run automatic publication can lose its exact live main/run
+        # fence while the immutable draft uploads take time. Recheck it at
+        # the visibility boundary; a refusal leaves the exact draft intact.
+        before_publish()
+        ref_check(p.api(ref_endpoint))
     p.gh("release","edit",tag,"--repo",REPO,"--draft=false","--latest=false")
     final,actual=inspect()
     p.need(not final["isDraft"] and actual==expected,"Windows published release identity differs")
@@ -284,18 +358,30 @@ def publish_windows(run,version,t,assets,out):
 
 def promote(args):
     t=ticket(args)
-    if args.publish:
+    same_run=getattr(args,"same_run_windows",False)
+    p.need(type(same_run) is bool and (not same_run or args.publish),"Windows same-run mode requires publication intent")
+    if same_run:same_run_context(os.environ,args.run_id,t)
+    elif args.publish:
         p.need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("GITHUB_REPOSITORY")==REPO
                and os.environ.get("GITHUB_REF")=="refs/heads/main" and os.environ.get("GITHUB_WORKFLOW_REF")==PROMOTER
                and os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch" and os.environ.get("GITHUB_RUN_ATTEMPT")=="1",
                "Windows publication requires the exact main first-attempt promoter workflow")
-    run=hosted_run(args.run_id,t)
+    run=hosted_run(args.run_id,t,same_run=True) if same_run else hosted_run(args.run_id,t)
     scope=historical_scope(ROOT,args.version,t)
     with tempfile.TemporaryDirectory(prefix="media-windows-promotion-") as tmp:
         out=Path(tmp).resolve();outer=out/"original-actions-artifact.zip";output=out/"packages"
-        download(run,args.version,t,outer)
+        original=download(run,args.version,t,outer)
         unpack_outer(outer,output,args.version,t)
         assets=verify_bytes(output,run,args.version,scope,t)
         print(f"Verified exact original reviewed Windows candidate artifact {t['artifact_id']} and matching package-set/source assets without repacking")
-        if args.publish:publish_windows(run,args.version,t,assets,out)
+        if same_run:
+            def same_run_fence():
+                # Hash before the final metadata/live-head reads so a long
+                # local read cannot turn an earlier live census into approval.
+                p.need(p.digest(outer)==t["artifact_sha256"] and candidate_artifact(run,args.version,t)==original,
+                       "Windows same-run artifact changed before publication")
+                hosted_run(args.run_id,t,same_run=True)
+            same_run_fence()
+            publish_windows(run,args.version,t,assets,out,before_publish=same_run_fence)
+        elif args.publish:publish_windows(run,args.version,t,assets,out)
         else:p.release(REPO,f"windows-v{args.version}",windows_release_title(args.version),run,assets,out,False)
