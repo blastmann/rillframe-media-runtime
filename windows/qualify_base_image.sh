@@ -23,27 +23,23 @@ image="$src@$man"
 # Pull only the exact immutable child, no tag fallback or graph build.
 timeout 1800 docker pull --platform linux/amd64 "$image"
 [[ "$(docker image inspect --format '{{.Id}}' "$image")" == "$cfg" ]]
-mkdir -- "$work/evidence"
-# Existing producer observer, isolated runner and read-only source mount. No
-# network or host credential/user directory supplied to the candidate container.
-if ! timeout 180 docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --ulimit fsize=1048576:1048576 --entrypoint /usr/bin/python3 \
+# No writable host bind: the existing observer writes only to container-private
+# tmpfs. The fixed wrapper's stdout is capped and kept private, stderr discarded.
+if (ulimit -f 1024 && timeout 180 docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --ulimit fsize=1048576:1048576 --entrypoint /usr/bin/python3 --user 0:0 \
   --mount "type=bind,src=$PWD/windows/fresh_whole_prefix.py,dst=/observer.py,readonly" \
-  --mount "type=bind,src=$work/evidence,dst=/evidence" \
-  "$image" -B /observer.py observe-base-prefix /opt/ffbuild /evidence/base-prefix.json >/dev/null 2>/dev/null; then
-  echo "BASE_PREFIX_PROBE_FAILED" >&2; exit 1
+  --mount "type=bind,src=$PWD/windows/base_image_qualification.py,dst=/qualification.py,readonly" \
+  --tmpfs /evidence:rw,noexec,nodev,nosuid,size=1m,mode=0700,uid=0,gid=0 \
+  "$image" -B /qualification.py prefix-container >"$work/base-prefix.json") 2>/dev/null; then
+  :
+else
+  case "$?" in
+    71) echo "BASE_PREFIX_PRIVATE_OUTPUT_REFUSED" >&2 ;;
+    72) echo "BASE_PREFIX_OBSERVER_NONZERO" >&2 ;;
+    73) echo "BASE_PREFIX_EVIDENCE_INVALID" >&2 ;;
+    *) echo "BASE_PREFIX_PROBE_FAILED" >&2 ;;
+  esac
+  exit 1
 fi
-python3 - "$work" <<'PY'
-from pathlib import Path
-import os,stat,sys
-d=Path(sys.argv[1])
-p=d/"evidence"/"base-prefix.json"
-with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as f:
-    s=os.fstat(f.fileno())
-    if not stat.S_ISREG(s.st_mode) or not 0<s.st_size<=1024*1024: raise ValueError("prefix evidence is not a bounded regular file")
-    raw=f.read(1024*1024+1)
-    if len(raw)!=s.st_size: raise ValueError("prefix evidence changed")
-(d/"base-prefix.json").write_bytes(raw)
-PY
 # Fixed public compiler identity only; no native graph, linker or runtime invocation.
 if ! (ulimit -f 64 && timeout 120 docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/bash -i "$image" -s >"$work/probe.txt" 2>/dev/null <<'PROBE'
 set -euo pipefail

@@ -81,10 +81,27 @@ def hosted_run(run_id,t,*,same_run=False):
     run=same_run_metadata(run_id,t) if same_run else p.run_metadata(REPO,run_id,WORKFLOW,"main","workflow_dispatch",WORKFLOW_ID)
     p.need(run["head_sha"]==t["head"] and run["run_attempt"]==1,"Windows producer head/attempt differs from reviewed ticket")
     result=p.api(f"repos/{REPO}/actions/runs/{run['id']}/attempts/1/jobs?per_page=100")
-    count=len(result["jobs"])
-    p.need(result["total_count"]==count and (count==2 if same_run else count in (1,2)),"Windows candidate job coverage")
+    rows=result["jobs"]
+    count=len(rows)
+    p.need(type(result["total_count"]) is int and result["total_count"]==count and
+           (count in (2,3) if same_run else count in (1,2,3)),"Windows candidate job coverage")
+    if count==3:
+        # The exact base-only qualification job is mutually exclusive with a
+        # runtime candidate. Accept its inert sibling, never an actual probe.
+        siblings={j["name"]:j for j in rows}
+        p.need(len(siblings)==3 and set(siblings)=={"build","release","base_qualification"},
+               "Windows candidate exact base qualification sibling coverage")
+        p.need(all(type(j.get("id")) is int and j["id"]>0 and type(j.get("run_id")) is int and
+                   j["run_id"]==run["id"] and type(j.get("head_sha")) is str and j["head_sha"]==run["head_sha"] and
+                   type(j.get("run_attempt")) is int and j["run_attempt"]==1 for j in rows) and
+               len({j["id"] for j in rows})==3,"Windows candidate exact three job identities")
+        base=siblings["base_qualification"]
+        p.need(base["status"]=="completed" and base["conclusion"]=="skipped" and
+               type(base.get("steps")) is list and not base["steps"],"Windows base qualification sibling must be skipped without steps")
+        rows=[siblings["build"],siblings["release"]]
+        count=2
     if same_run:
-        jobs={j["name"]:j for j in result["jobs"]}
+        jobs={j["name"]:j for j in rows}
         p.need(set(jobs)=={"build","release"} and len(jobs)==2,"Windows same-run exact job coverage")
         release=jobs["release"]
         p.need(all(type(j.get("id")) is int and j["id"]>0 and type(j.get("run_id")) is int and
@@ -102,14 +119,14 @@ def hosted_run(run_id,t,*,same_run=False):
         # The new default-nonpublishing producer has a skipped release job.
         # Accept only that exact inert sibling, never an active or published
         # sibling as if it were a legacy single-job candidate.
-        jobs={j["name"]:j for j in result["jobs"]}
+        jobs={j["name"]:j for j in rows}
         p.need(len(jobs)==2 and set(jobs)=={"build","release"},"Windows candidate exact skipped sibling")
         release=jobs["release"]
         p.need(release["run_id"]==run["id"] and release["head_sha"]==run["head_sha"] and
                release["run_attempt"]==1 and release["status"]=="completed" and
                release["conclusion"]=="skipped","Windows candidate release sibling must be skipped")
         job=jobs["build"]
-    else:job=result["jobs"][0]
+    else:job=rows[0]
     p.need(job["name"]=="build" and job["run_id"]==run["id"] and job["head_sha"]==run["head_sha"]
            and job["run_attempt"]==1 and job["status"]=="completed" and job["conclusion"]=="success","Windows candidate job identity")
     steps=job["steps"];by_name={s["name"]:s for s in steps}

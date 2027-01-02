@@ -106,8 +106,52 @@ def probe_result(metadata,prefix_raw,probe_raw):
             "target":"x86_64-w64-mingw32","tools":rows,"retained":False,"native_runtime_built":False,
             "actual_link_relink_verified":False,"release_authorized":False}
 
+class PrefixProbeRefused(Exception):
+    def __init__(self, phase): self.phase=phase
+
+
+def capture_prefix(observer, directory):
+    """Container-only output; return bounded observer bytes, never raw stderr."""
+    import os
+    import stat
+    import subprocess
+    out=directory/"base-prefix.json"
+    try:
+        s=directory.lstat()
+        require(directory.resolve(strict=True)==directory and stat.S_ISDIR(s.st_mode)
+                and stat.S_IMODE(s.st_mode)==0o700 and s.st_uid==os.geteuid() and s.st_gid==os.getegid()
+                and not any(directory.iterdir()),"private output directory")
+        marker=directory/".write-probe"
+        with marker.open("xb") as f: f.write(b"probe")
+        marker.unlink()
+    except (OSError,ValueError):
+        raise PrefixProbeRefused(71) from None
+    try:
+        subprocess.run([sys.executable,"-B",str(observer),"observe-base-prefix","/opt/ffbuild",str(out)],
+                       stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=90,check=True)
+    except (OSError,subprocess.SubprocessError):
+        raise PrefixProbeRefused(72) from None
+    try:
+        with os.fdopen(os.open(out,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as f:
+            s=os.fstat(f.fileno())
+            require(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and 0<s.st_size<=MAX_METADATA,"ordinary bounded prefix output")
+            raw=f.read(MAX_METADATA+1)
+            require(len(raw)==s.st_size,"prefix evidence changed")
+        # Only the exact observer schema is passed to the finite host verifier.
+        doc=parse(raw)
+        require(set(doc)=={"schema","files","payload_bytes"} and doc["schema"]=="fresh-whole-prefix-inventory-v1"
+                and type(doc["files"]) is dict and type(doc["payload_bytes"]) is int,"prefix evidence shape")
+        return raw
+    except (OSError,ValueError,UnicodeError):
+        raise PrefixProbeRefused(73) from None
+
+
 def main():
     import os
+    if sys.argv[1:]==["prefix-container"]:
+        try:sys.stdout.buffer.write(capture_prefix(Path("/observer.py"),Path("/evidence")))
+        except PrefixProbeRefused as exc:raise SystemExit(exc.phase) from None
+        return
     mode,path=sys.argv[1:]
     d=Path(path)
     read=lambda name:(d/name).read_bytes()

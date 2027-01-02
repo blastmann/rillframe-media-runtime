@@ -391,6 +391,36 @@ class WindowsSameRunPublicationTests(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):w.hosted_run("42",{"head":HEAD})
 
+    def test_three_job_producer_requires_exact_skipped_base_qualification(self):
+        run,build,release=self.fixture()
+        base={"name":"base_qualification","id":102,"run_id":42,"head_sha":HEAD,"run_attempt":1,
+              "status":"completed","conclusion":"skipped","steps":[]}
+        def observe(rows,*,same_run=True,total_count=None):
+            result={"total_count":len(rows) if total_count is None else total_count,"jobs":rows}
+            if same_run:
+                with patch.dict(w.os.environ,self.context(),clear=True),patch.object(w.p,"api",side_effect=[run,run,{"object":{"sha":HEAD}},result]):
+                    return w.hosted_run("42",{"head":HEAD},same_run=True)
+            completed={**run,"status":"completed","conclusion":"success"}
+            with patch.object(w.p,"run_metadata",return_value=completed),patch.object(w.p,"api",return_value=result):
+                return w.hosted_run("42",{"head":HEAD})
+        self.assertEqual(observe([base,build,release]),run)
+        manual_build={**build,"steps":[{**s,"conclusion":"skipped"} if s["name"] not in w.REQUIRED_STEPS else s for s in build["steps"]]}
+        manual_release={**release,"status":"completed","conclusion":"skipped","steps":[]}
+        self.assertEqual(observe([manual_build,manual_release,base],same_run=False),{**run,"status":"completed","conclusion":"success"})
+        for change in ({"name":"other"},{"name":"build"},{"id":100},{"id":101},{"id":True},{"id":0},
+                       {"run_id":43},{"run_id":42.0},{"head_sha":"b"*40},{"run_attempt":2},{"run_attempt":True},
+                       {"status":"in_progress"},{"conclusion":"success"},{"conclusion":None},
+                       {"steps":[{"name":"Inspect exact proposed immutable Windows base only","status":"completed","conclusion":"skipped"}]},
+                       {"steps":None}):
+            bad={**base,**change}
+            for same_run,rows in ((True,[build,release,bad]),(False,[manual_build,manual_release,bad])):
+                with self.subTest(change=change,same_run=same_run),self.assertRaises(ValueError):observe(rows,same_run=same_run)
+        for rows,total in (([base,build,release],2),([base,build,release],3.0),([base,build,release,{**base,"id":103}],4),
+                           ([base,build,{**release,"name":"other"}],3),([base,{**build,"id":101},release],3)):
+            with self.subTest(rows=rows,total=total),self.assertRaises(ValueError):observe(rows,total_count=total)
+        with self.assertRaises(ValueError):observe([base,build,{**release,"status":"completed","conclusion":"success"}])
+        with self.assertRaises(ValueError):observe([base,manual_build,{**manual_release,"conclusion":"success"}],same_run=False)
+
     def test_same_run_rechecks_artifact_and_only_then_publishes(self):
         args=argparse.Namespace(expected_head=HEAD,artifact_id="43",artifact_sha256="b"*64,
             package_set_sha256="c"*64,reviewed_scope_sha256="d"*64,version=VERSION,run_id="42",
