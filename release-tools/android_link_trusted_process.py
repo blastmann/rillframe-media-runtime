@@ -23,6 +23,37 @@ AUTH_FALSE={"actualLinkClosureVerified":False,"relinkVerified":False,
 class Refused(Exception):
     pass
 
+
+class ProcOwnerRefused(Refused):
+    """Existing strict PROC_OWNER refusal, finite diagnostic only."""
+    def __init__(self, site, owner_class, pidfd_role="NONE", held_exit="UNOBSERVED",
+                 sampled_inode="UNOBSERVED"):
+        super().__init__("PROC_OWNER")
+        self.diagnostic = dict(site=site, ownerClass=owner_class, pidfdRole=pidfd_role,
+                               heldExit=held_exit, sampledInode=sampled_inode)
+
+
+def owner_class(observed_uid):
+    return "ROOT" if observed_uid == 0 else "OTHER"
+
+
+def owner_diagnostic(value):
+    """Only finite values; no identity, path, errno, credential or raw UID."""
+    enums = dict(site=("DIRECT_STAT", "PINNED_FSTAT", "VISIBLE_STAT"),
+                 ownerClass=("ROOT", "OTHER"),
+                 pidfdRole=("NONE", "PRIOR_HELD", "NEWLY_BOUND", "UNSPECIFIED"),
+                 heldExit=("UNOBSERVED", "READABLE", "NOT_READABLE", "UNKNOWN"),
+                 sampledInode=("UNOBSERVED", "SAME", "DIFFERENT"))
+    if type(value) is not dict or set(value) != set(enums):
+        return None
+    if not all(type(value[k]) is str and value[k] in allowed for k, allowed in enums.items()):
+        return None
+    if value["pidfdRole"] != "PRIOR_HELD" and value["heldExit"] != "UNOBSERVED":
+        return None
+    if (value["site"] != "VISIBLE_STAT") != (value["sampledInode"] == "UNOBSERVED"):
+        return None
+    return dict(value)
+
 def need(ok,reason):
     if not ok:raise Refused(reason)
 
@@ -113,7 +144,7 @@ def proc_record(pid,uid,proc=Path("/proc")):
     need(type(pid) is int and pid>0,"PROC_PID")
     root=proc/str(pid)
     st=root.stat()
-    need(st.st_uid==uid,"PROC_OWNER")
+    if st.st_uid!=uid:raise ProcOwnerRefused("DIRECT_STAT", owner_class(st.st_uid))
     r=parse_proc_stat(proc_read(root/"stat",16384))
     need(r["pid"]==pid,"PROC_PID")
     return r
