@@ -98,9 +98,13 @@ class TestMetadata(unittest.TestCase):
         shell=(HERE/"qualify_base_image.sh").read_text()
         self.assertEqual(shell.count("docker run --rm --pull never --network none --read-only"),2)
         self.assertIn("--entrypoint /usr/bin/python3",shell)
-        self.assertIn('"$image" -B /observer.py observe-base-prefix /opt/ffbuild /evidence/base-prefix.json >/dev/null 2>/dev/null',shell)
+        self.assertIn('--tmpfs /evidence:rw,noexec,nodev,nosuid,size=1m,mode=0700,uid=0,gid=0',shell)
+        self.assertIn('--entrypoint /usr/bin/python3 --user 0:0',shell)
+        self.assertIn('"$image" -B /qualification.py prefix-container >"$work/base-prefix.json") 2>/dev/null',shell)
+        self.assertIn('ulimit -f 1024 && timeout 180',shell)
+        self.assertNotIn('src=$work/evidence',shell)
         self.assertIn('--entrypoint /bin/bash -i "$image" -s >"$work/probe.txt" 2>/dev/null',shell)
-        self.assertIn('echo "BASE_PREFIX_PROBE_FAILED" >&2; exit 1',shell)
+        self.assertIn('*) echo "BASE_PREFIX_PROBE_FAILED" >&2 ;;',shell)
         self.assertIn('echo "BASE_COMPILER_PROBE_FAILED" >&2; exit 1',shell)
         self.assertNotIn('cat "$work/probe.txt"',shell)
     def test_mocked_failing_container_stderr_is_not_exposed(self):
@@ -110,7 +114,7 @@ class TestMetadata(unittest.TestCase):
         bash=Path("/bin/bash") if os.name=="posix" else Path("C:/Program Files/Git/bin/bash.exe")
         if not bash.is_file(): self.skipTest("No fixed Bash, no WSL")
         shell=(HERE/"qualify_base_image.sh").read_text()
-        a=shell[shell.index("if ! timeout 180 docker run"):shell.index('python3 - "$work"')]
+        a=shell[shell.index("if (ulimit -f 1024 && timeout 180 docker run"):shell.index('# Fixed public compiler identity only;')]
         b=shell[shell.index("if ! (ulimit -f 64 && timeout 120 docker run"):shell.index('[[ "$(docker image inspect',shell.index("if ! (ulimit -f 64 && timeout 120 docker run"))]
         with tempfile.TemporaryDirectory() as work:
             env={**os.environ,"work":Path(work).as_posix(),"image":"synthetic-image"}
@@ -127,4 +131,38 @@ class TestMetadata(unittest.TestCase):
             self.assertEqual(cap_result.stdout,b"")
             self.assertEqual(cap_result.stderr.decode().strip(),"BASE_COMPILER_PROBE_FAILED")
             self.assertFalse((Path(work)/"unexpected-probe").exists())
+            for rc,expected in ((71,"BASE_PREFIX_PRIVATE_OUTPUT_REFUSED"),(72,"BASE_PREFIX_OBSERVER_NONZERO"),(73,"BASE_PREFIX_EVIDENCE_INVALID")):
+                with self.subTest(rc=rc):
+                    result=subprocess.run([str(bash),"-c",stub.replace("return 7",f"return {rc}")+a],env=env,capture_output=True,timeout=10)
+                    self.assertEqual(result.returncode,1);self.assertEqual(result.stdout,b"")
+                    self.assertEqual(result.stderr.decode().strip(),expected)
+            cap_result=subprocess.run([str(bash),"-c",failed_cap+a],env=env,capture_output=True,timeout=10)
+            self.assertEqual(cap_result.returncode,1);self.assertEqual(cap_result.stdout,b"")
+            self.assertEqual(cap_result.stderr.decode().strip(),"BASE_PREFIX_PROBE_FAILED")
+            self.assertFalse((Path(work)/"unexpected-probe").exists())
+    def test_private_prefix_capture_posix_success_and_finite_failures(self):
+        import os,tempfile
+        if os.name!="posix":self.skipTest("POSIX private output fixture only")
+        with tempfile.TemporaryDirectory() as work:
+            root=Path(work).resolve();observer=root/"observer.py";out=root/"evidence"
+            expected=raw({"schema":"fresh-whole-prefix-inventory-v1","files":{},"payload_bytes":0})
+            def phase(source,mode=0o700):
+                observer.write_text(source);out.mkdir(mode=mode);out.chmod(mode)
+                try:return v.capture_prefix(observer,out)
+                finally:
+                    for p in out.iterdir():p.unlink()
+                    out.rmdir()
+            good="import pathlib,sys\npathlib.Path(sys.argv[3]).write_bytes("+repr(expected)+")\n"
+            self.assertEqual(phase(good),expected)
+            for source,mode,code in ((good,0o755,71),("raise SystemExit(1)\n",0o700,72),
+                                     ("pass\n",0o700,73),("import pathlib,sys\npathlib.Path(sys.argv[3]).symlink_to('/nonexistent')\n",0o700,73),
+                                     ("import pathlib,sys\npathlib.Path(sys.argv[3]).write_bytes(b'x'*1048577)\n",0o700,73)):
+                with self.subTest(code=code),self.assertRaises(v.PrefixProbeRefused) as caught:phase(source,mode)
+                self.assertEqual(caught.exception.phase,code)
+            # Exact existing observer, not reconstructed code: this runner has no
+            # /opt/ffbuild and the documented allow-empty path produces the same schema.
+            if not Path("/opt/ffbuild").exists():
+                out.mkdir(mode=0o700)
+                result=v.capture_prefix(HERE/"fresh_whole_prefix.py",out)
+                self.assertEqual(v.parse(result),v.parse(expected))
 if __name__=="__main__": unittest.main()
