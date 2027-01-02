@@ -3,6 +3,7 @@ import json,os,re,shutil,subprocess,sys,tempfile,time
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import android_link_trusted_process as T
+import android_link_trusted_scope as S
 sys.path.pop(0)
 
 DEADLINE=20
@@ -67,13 +68,83 @@ def worker(root):
         if child.poll() is None:child.kill();child.wait(timeout=3)
     print("ANDROID_TRUSTED_SYNTHETIC_WORKER_VERIFIED")
 
-def run_parent(env):
+def reap_probe_unobserved(outcome="NOT_STARTED"):
+    return dict(outcome=outcome, ownerAfter="UNOBSERVED", inodeAfter="UNOBSERVED",
+                visible=dict(presence="UNKNOWN", inode="UNOBSERVED", owner="UNOBSERVED"))
+
+
+def pin_owned_descendant(uid, root_row, desc, deadline):
+    """Hold exactly the already verified ordinary descendant; no pidfd."""
+    fd = None
+    try:
+        T.need(time.monotonic() < deadline and type(uid) is int and uid > 0, "PROC_PAIR")
+        T.verify_owned_pair([root_row, desc], root_row, desc)
+        T.need(type(desc["pid"]) is int and desc["pid"] > 0 and
+               type(desc["start"]) is int and desc["start"] > 0, "PROC_PAIR")
+        path = Path("/proc") / str(desc["pid"])
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        pinned = os.fstat(fd)
+        visible = path.stat()
+        inode = (pinned.st_dev, pinned.st_ino)
+        T.need(pinned.st_uid == visible.st_uid == uid and
+               inode == (visible.st_dev, visible.st_ino), "PROC_OWNER")
+        # Read only the already selected same-owner descriptor; exact start
+        # and parent/group/session bind the directory to the verified row.
+        statfd = os.open("stat", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        try:
+            raw = os.read(statfd, 16385)
+            T.need(len(raw) <= 16384 and os.read(statfd, 1) == b"", "PROC_BOUND")
+        finally:
+            os.close(statfd)
+        T.need(T.parse_proc_stat(raw.decode("ascii")) == desc, "PROC_PAIR")
+        pinned_again = os.fstat(fd)
+        visible_again = path.stat()
+        T.need(pinned_again.st_uid == visible_again.st_uid == uid and
+               inode == (pinned_again.st_dev, pinned_again.st_ino) ==
+               (visible_again.st_dev, visible_again.st_ino) and
+               time.monotonic() < deadline, "PROC_PAIR")
+        result = (fd, path, inode)
+        fd = None
+        return result
+    except Exception:
+        return None
+    finally:
+        if fd is not None:
+            try: os.close(fd)
+            except OSError: pass
+
+
+def observe_reaped_descendant(pin, uid, deadline):
+    """Metadata after existing natural-reap checks; never exit authority."""
+    if time.monotonic() >= deadline:
+        return reap_probe_unobserved("DEADLINE")
+    try:
+        fd, path, inode = pin
+        after = os.fstat(fd)
+        owner = "EXPECTED" if after.st_uid == uid else T.owner_class(after.st_uid)
+        visible = S.first_seen_visible(path, after, uid)
+        # Reuse the exact finite nested-schema validator. The synthetic
+        # outer fields are discarded and never asserted as a refusal.
+        valid = T.owner_diagnostic(dict(site="PINNED_FSTAT",
+            ownerClass="ROOT" if owner == "ROOT" else "OTHER", pidfdRole="NONE",
+            heldExit="UNOBSERVED", sampledInode="UNOBSERVED", firstSeenVisible=visible))
+        T.need(valid is not None and time.monotonic() < deadline, "PROC_PAIR")
+        return dict(outcome="OBSERVED", ownerAfter=owner,
+                    inodeAfter="SAME" if inode == (after.st_dev, after.st_ino) else "DIFFERENT",
+                    visible=valid["firstSeenVisible"])
+    except Exception:
+        return reap_probe_unobserved("SAMPLE_UNAVAILABLE")
+
+
+def run_parent(env, *, observe_procfd_reap=False):
     request(env)
+    T.need(type(observe_procfd_reap) is bool, "REQUEST")
     uid,_=T.nonroot_runner()
     tempbase=Path(env["RUNNER_TEMP"]).resolve(strict=True)
     T.need(tempbase.is_dir() and shutil.disk_usage(tempbase).free>=T.MIN_DISK_FREE,"DISK")
     root=Path(tempfile.mkdtemp(prefix="rf-trusted-evidence-",dir=tempbase)).resolve()
     phase="ROOT_PRIVATE";child=None;known=[];clean=False;ok=False;limits_verified=False;census_verified=False
+    pin=None;reap_probe=reap_probe_unobserved()
     try:
         T.need(root.parent==tempbase,"ROOT_PRIVATE")
         for n in ("home","tmp","work","evidence"):(root/n).mkdir(mode=0o700)
@@ -95,6 +166,9 @@ def run_parent(env):
             phase="PROC_LIMITS"
             T.need(T.verify_live_limits(child.pid,uid)==ready["limits"]==T.verify_live_limits(desc["pid"],uid),"PROC_LIMITS")
             limits_verified=True
+            if observe_procfd_reap:
+                pin = pin_owned_descendant(uid, root_row, desc, deadline)
+                reap_probe = reap_probe_unobserved("PIN_UNAVAILABLE" if pin is None else "NATURAL_REAP_NOT_VERIFIED")
             T.write_json(root/"work/release.json",{"release":True})
             phase="WORKER"
             while child.poll() is None:
@@ -113,8 +187,15 @@ def run_parent(env):
         T.bounded_tree(root,MAX_SYNTHETIC_BYTES,32)
         T.need(shutil.disk_usage(tempbase).free>=T.MIN_DISK_FREE,"DISK")
         ok=True;clean=True
+        # Only after all original natural-exit, marker, scope and identity
+        # checks succeeded. The optional result never participates in ok.
+        if pin is not None:
+            reap_probe = observe_reaped_descendant(pin, uid, deadline)
     except Exception:pass
     finally:
+        if pin is not None:
+            try: os.close(pin[0])
+            except OSError: reap_probe = reap_probe_unobserved("CLOSE_UNAVAILABLE")
         if child is not None and not clean:clean=T.cleanup_owned_group(child,uid,known)
         elif child is None:clean=True
         if clean:
@@ -124,12 +205,15 @@ def run_parent(env):
                 shutil.rmtree(root);clean=not root.exists()
             except Exception:clean=False
         if not clean:phase="CLEANUP";ok=False
-    return {"schema":"android-trusted-public-capability-v1","qualified":ok,
+    result = {"schema":"android-trusted-public-capability-v1","qualified":ok,
             "runId":int(env["GITHUB_RUN_ID"]),"recipeRevision":env["GITHUB_SHA"],
             "phase":"VERIFIED" if ok else phase,"qualificationOnly":True,
             "hardLimitsAndNnpObserved":limits_verified,"ownedProcessPairSampled":census_verified,
             "ownedCleanupVerified":clean,"nativeBuildInvoked":False,"artifactPublished":False,
             **T.AUTH_FALSE}
+    if observe_procfd_reap:
+        result["ownedDescendantProcfdAfterReap"] = reap_probe
+    return result
 
 def main():
     if len(sys.argv)>1:
@@ -139,12 +223,15 @@ def main():
             else:raise T.Refused("REQUEST")
             return 0
         except Exception:return 125
-    try:result=run_parent(os.environ)
+    # Only the direct qualification-only workflow opts in. The internal
+    # same-job capture caller retains its original default result/behavior.
+    try:result=run_parent(os.environ,observe_procfd_reap=True)
     except Exception as exc:
         phase=str(exc) if isinstance(exc,T.Refused) and str(exc) in PHASES else "REQUEST"
         result={"schema":"android-trusted-public-capability-v1","qualified":False,"phase":phase,
                 "qualificationOnly":True,"hardLimitsAndNnpObserved":False,"ownedProcessPairSampled":False,
-                "ownedCleanupVerified":True,"nativeBuildInvoked":False,"artifactPublished":False,**T.AUTH_FALSE}
+                "ownedCleanupVerified":True,"nativeBuildInvoked":False,"artifactPublished":False,**T.AUTH_FALSE,
+                "ownedDescendantProcfdAfterReap":reap_probe_unobserved()}
     print(json.dumps(result,sort_keys=True,separators=(",",":")))
     return 0 if result["qualified"] else 125
 if __name__=="__main__":sys.exit(main())

@@ -19,6 +19,83 @@ class TrustedTests(unittest.TestCase):
         for k in env:
             bad=dict(env);bad[k]="other"
             with self.subTest(k=k),self.assertRaises(T.Refused):P.request(bad)
+    def test_owned_descendant_probe_pins_only_exact_pair(self):
+        from types import SimpleNamespace
+        root=record(123,5,123,10);desc=record(124,123,123,11);uid=1000
+        ordinary=SimpleNamespace(st_uid=uid,st_dev=7,st_ino=8)
+        raw=("124 (probe) S 123 123 123 "+"0 "*15+"11").encode("ascii")
+        with (patch.object(P.time,"monotonic",return_value=1),
+              patch.object(P.os,"open",side_effect=[90,91]) as opened,
+              patch.object(P.os,"fstat",return_value=ordinary),patch.object(P.Path,"stat",return_value=ordinary),
+              patch.object(P.os,"read",side_effect=[raw,b""]) as read,
+              patch.object(P.os,"close") as closed,patch.object(P.os,"pidfd_open",create=True) as pidfd):
+            self.assertEqual(P.pin_owned_descendant(uid,root,desc,2),(90,pathlib.Path("/proc/124"),(7,8)))
+        self.assertEqual(opened.call_args_list[0].args[0],pathlib.Path("/proc/124"))
+        self.assertEqual(opened.call_args_list[1].args[0],"stat")
+        self.assertEqual(opened.call_args_list[1].kwargs,{"dir_fd":90})
+        self.assertEqual(read.call_count,2);closed.assert_called_once_with(91)
+        pidfd.assert_not_called()
+
+    def test_owned_descendant_probe_rejects_mismatch_or_deadline(self):
+        from types import SimpleNamespace
+        root=record(123,5,123,10);desc=record(124,123,123,11);uid=1000
+        ordinary=SimpleNamespace(st_uid=uid,st_dev=7,st_ino=8)
+        foreign=SimpleNamespace(st_uid=0,st_dev=7,st_ino=8)
+        different=SimpleNamespace(st_uid=uid,st_dev=7,st_ino=9)
+        for pinned,visible in ((foreign,ordinary),(ordinary,foreign),(ordinary,different)):
+            with (patch.object(P.time,"monotonic",return_value=1),
+                  patch.object(P.os,"open",return_value=90) as opened,
+                  patch.object(P.os,"fstat",return_value=pinned),patch.object(P.Path,"stat",return_value=visible),
+                  patch.object(P.os,"read") as read,patch.object(P.os,"close") as closed,
+                  patch.object(P.os,"pidfd_open",create=True) as pidfd):
+                self.assertIsNone(P.pin_owned_descendant(uid,root,desc,2))
+            self.assertEqual(opened.call_count,1);read.assert_not_called();pidfd.assert_not_called()
+            closed.assert_called_once_with(90)
+        for actual_row in (record(124,123,123,99),record(124,4,123,11)):
+            raw=(f"124 (probe) S {actual_row['ppid']} 123 123 "+"0 "*15+str(actual_row["start"])).encode("ascii")
+            with (patch.object(P.time,"monotonic",return_value=1),
+                  patch.object(P.os,"open",side_effect=[90,91]),patch.object(P.os,"fstat",return_value=ordinary),
+                  patch.object(P.Path,"stat",return_value=ordinary),patch.object(P.os,"read",side_effect=[raw,b""]),
+                  patch.object(P.os,"close") as closed):
+                self.assertIsNone(P.pin_owned_descendant(uid,root,desc,2))
+            self.assertEqual([x.args[0] for x in closed.call_args_list],[91,90])
+        with patch.object(P.time,"monotonic",return_value=2),patch.object(P.os,"open") as opened:
+            self.assertIsNone(P.pin_owned_descendant(uid,root,desc,2))
+        opened.assert_not_called()
+        with patch.object(P.time,"monotonic",return_value=1),patch.object(P.os,"open") as opened:
+            self.assertIsNone(P.pin_owned_descendant(uid,root,record(124,4,123,11),2))
+        opened.assert_not_called()
+
+    def test_owned_descendant_reap_probe_finite_non_authority(self):
+        from types import SimpleNamespace
+        pin=(90,pathlib.Path("/proc/124"),(7,8));uid=1000
+        missing=dict(presence="MISSING",inode="UNOBSERVED",owner="UNOBSERVED")
+        for uid_after,owner in ((0,"ROOT"),(65534,"OTHER"),(uid,"EXPECTED")):
+            with (patch.object(P.time,"monotonic",return_value=1),
+                  patch.object(P.os,"fstat",return_value=SimpleNamespace(st_uid=uid_after,st_dev=7,st_ino=8)),
+                  patch.object(P.S,"first_seen_visible",return_value=missing),
+                  patch.object(P.os,"open") as opened,patch.object(P.os,"pidfd_open",create=True) as pidfd,
+                  patch.object(P.os,"read") as read):
+                self.assertEqual(P.observe_reaped_descendant(pin,uid,2),
+                     dict(outcome="OBSERVED",ownerAfter=owner,inodeAfter="SAME",visible=missing))
+            opened.assert_not_called();pidfd.assert_not_called();read.assert_not_called()
+        with (patch.object(P.time,"monotonic",return_value=1),
+              patch.object(P.os,"fstat",return_value=SimpleNamespace(st_uid=0,st_dev=7,st_ino=8)),
+              patch.object(P.S,"first_seen_visible",return_value=dict(missing,pid=124))):
+            self.assertEqual(P.observe_reaped_descendant(pin,uid,2),P.reap_probe_unobserved("SAMPLE_UNAVAILABLE"))
+        with patch.object(P.time,"monotonic",return_value=2),patch.object(P.os,"fstat") as stat:
+            self.assertEqual(P.observe_reaped_descendant(pin,uid,2),P.reap_probe_unobserved("DEADLINE"))
+        stat.assert_not_called()
+
+    def test_reap_probe_direct_preflight_only_default_unchanged(self):
+        import inspect,contextlib,io
+        self.assertIs(inspect.signature(P.run_parent).parameters["observe_procfd_reap"].default,False)
+        with (patch.object(P.sys,"argv",["preflight.py"]),
+              patch.object(P,"run_parent",return_value={"qualified":True}) as run,
+              contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(P.main(),0)
+        run.assert_called_once_with(P.os.environ,observe_procfd_reap=True)
+
     def test_proc_parse_comm_parentheses(self):
         # Fields3..22, starttime at index19. Embedded ) cannot split earlier.
         raw="123 (a ) b) S 5 123 123 "+ "0 "*15+"987"
