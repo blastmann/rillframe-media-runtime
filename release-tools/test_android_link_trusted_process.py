@@ -96,6 +96,64 @@ class TrustedTests(unittest.TestCase):
             self.assertEqual(P.main(),0)
         run.assert_called_once_with(P.os.environ,observe_procfd_reap=True)
 
+    def test_first_seen_qualification_probe_finite_synthetic_boundaries(self):
+        from types import SimpleNamespace
+        from contextlib import ExitStack
+        root=record(123,1,123,10); desc=record(124,123,123,11)
+        key=(123,10);uid=1000
+        lease=SimpleNamespace(uid=uid,row=desc,parent_key=key,primary_key=key,
+                              parent_fd=90,primary_fd=90,procfd=91,pidfd=92,inode=(7,8))
+        missing=dict(presence="MISSING",inode="UNOBSERVED",owner="UNOBSERVED")
+        good=SimpleNamespace(st_uid=0,st_dev=7,st_ino=8)
+        strict=T.ProcOwnerRefused("PINNED_FSTAT","ROOT","PRIOR_HELD","READABLE")
+        # Synthetic policy checks only: never a hosted kernel observation.
+        def run(*,pin=(90,lease),owner=good,visible=missing,exit_ok=True,
+                live=True,actual=None,deadline=2,strict_error=strict):
+            if actual is None:actual=P.S.FIRST_SEEN_REAP
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(P.time,"monotonic",return_value=1))
+                stack.enter_context(patch.object(P.os,"fstat",return_value=owner))
+                stack.enter_context(patch.object(P.S,"first_seen_visible",return_value=visible))
+                stack.enter_context(patch.object(P.S,"exited_pidfd",return_value=exit_ok))
+                stack.enter_context(patch.object(P.S,"live_pidfd",return_value=live))
+                stack.enter_context(patch.object(T,"proc_record",return_value=root))
+                native=stack.enter_context(patch.object(P.S,"native_proc_record",side_effect=[actual,strict_error]))
+                result=P.observe_first_seen_probe(pin,uid,root,desc,deadline)
+                return result,native.call_args_list
+        result,calls=run()
+        self.assertEqual(result,P.first_seen_probe("OBSERVED","EXACT_PRIMITIVE_AND_STRICT_REFUSAL"))
+        self.assertEqual([c.kwargs["permit_pinned_reap"] for c in calls],[True,False])
+        self.assertTrue(all(c.kwargs["first_seen"] is lease and c.args==(124,uid,desc,92) for c in calls))
+        self.assertEqual(set(result),{"outcome","reason"})
+        for kwargs in (dict(pin=None),dict(owner=SimpleNamespace(st_uid=1,st_dev=7,st_ino=8)),
+                       dict(owner=SimpleNamespace(st_uid=0,st_dev=7,st_ino=9)),dict(visible=dict(missing,presence="UNKNOWN")),
+                       dict(deadline=1)):
+            result,calls=run(**kwargs)
+            self.assertEqual(result["outcome"],"NOT_OBSERVED");self.assertEqual(calls,[])
+        for kwargs in (dict(exit_ok=False),dict(live=False),dict(actual=False),
+                       dict(strict_error=T.ProcOwnerRefused("PINNED_FSTAT","OTHER","PRIOR_HELD","READABLE")),
+                       dict(strict_error=False)):
+            result,_=run(**kwargs)
+            self.assertEqual(result["outcome"],"REFUSED")
+
+    def test_first_seen_qualification_bind_fails_closed_and_default_worker_is_unchanged(self):
+        from contextlib import ExitStack
+        root=record(123,1,123,10);desc=record(124,123,123,11);uid=1000
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(P.time,"monotonic",return_value=1))
+            stack.enter_context(patch.object(P.os,"pidfd_open",return_value=90,create=True))
+            stack.enter_context(patch.object(P.S,"live_pidfd",return_value=True))
+            stack.enter_context(patch.object(T,"proc_record",return_value=root))
+            stack.enter_context(patch.object(P.S,"pin_first_seen_native",return_value=None))
+            closed=stack.enter_context(patch.object(P.os,"close"))
+            self.assertIsNone(P.bind_first_seen_probe(uid,root,desc,2))
+            closed.assert_called_once_with(90)
+        for row in ({"natural":1},{"natural":"true"},{"natural":False},{"natural":True,"extra":0},None):
+            self.assertFalse(P.exact_barrier(row,"natural"))
+        self.assertTrue(P.exact_barrier({"natural":True},"natural"))
+        import inspect
+        self.assertIs(inspect.signature(P.worker).parameters["report_first_seen_reap"].default,False)
+
     def test_proc_parse_comm_parentheses(self):
         # Fields3..22, starttime at index19. Embedded ) cannot split earlier.
         raw="123 (a ) b) S 5 123 123 "+ "0 "*15+"987"
