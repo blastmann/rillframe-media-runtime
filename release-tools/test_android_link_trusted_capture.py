@@ -751,6 +751,199 @@ class SupervisionTests(unittest.TestCase):
                     if child.poll() is None:child.kill();child.wait(timeout=3)
                     os.close(held)
 
+    def test_first_seen_pin_real_owned_natural_reap(self):
+        import select
+        import android_link_trusted_scope as S
+        from types import SimpleNamespace
+        # Parent and descendant are only our harmless children. The parent
+        # explicitly waits the descendant naturally, remains alive and reports
+        # the completion; no external process inspection or signal.
+        code = (
+            "import subprocess,sys;"
+            "p=subprocess.Popen([sys.executable,'-c','import sys;sys.stdin.readline()'],stdin=subprocess.PIPE);"
+            "print(p.pid,flush=True);sys.stdin.readline();p.stdin.write(b'go\\n');p.stdin.close();"
+            "assert p.wait(timeout=5)==0;print('REAPED',flush=True);sys.stdin.readline()"
+        )
+        parent = subprocess.Popen([sys.executable,"-u","-c",code],start_new_session=True,
+                                  stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+        held = lease = None
+        def read_line():
+            self.assertTrue(select.select([parent.stdout],[],[],5)[0])
+            return parent.stdout.readline().strip()
+        try:
+            uid=os.getuid();pid=int(read_line())
+            held=os.pidfd_open(parent.pid)
+            primary=T.proc_record(parent.pid,uid);row=T.proc_record(pid,uid)
+            self.assertEqual((row["ppid"],row["pgrp"],row["sid"]),(parent.pid,)*3)
+            key=(primary["pid"],primary["start"])
+            lease=S.pin_first_seen_native(uid,row,key,held,key,held,S.time.monotonic()+2)
+            self.assertIsNotNone(lease)
+            self.assertEqual(lease.row,row)
+            self.assertEqual(S.native_proc_record(pid,uid,row,lease.pidfd,pidfd_role="PRIOR_HELD",first_seen=lease),row)
+            # ROOT-shaped metadata by itself never permits a live child skip.
+            root=Path("/proc")/str(pid)
+            fake=SimpleNamespace(st_uid=0,st_dev=lease.inode[0],st_ino=lease.inode[1])
+            self.assertFalse(S.proven_first_seen_reap(root,fake,lease,uid))
+            parent.stdin.write("release\n");parent.stdin.flush()
+            self.assertEqual(read_line(),"REAPED")
+            self.assertTrue(S.exited_pidfd(lease.pidfd))
+            actual=os.fstat(lease.procfd)
+            self.assertEqual((actual.st_dev,actual.st_ino),lease.inode)
+            with self.assertRaises((FileNotFoundError,ProcessLookupError)):root.stat()
+            # The local namespace may map reaped proc ownership to OTHER.
+            # Only the hosted qualification independently observed ROOT.
+            if actual.st_uid==0:
+                self.assertTrue(S.proven_first_seen_reap(root,actual,lease,uid))
+                self.assertIs(S.native_proc_record(pid,uid,row,lease.pidfd,pidfd_role="PRIOR_HELD",first_seen=lease,permit_pinned_reap=True),S.FIRST_SEEN_REAP)
+            else:
+                self.assertFalse(S.proven_first_seen_reap(root,actual,lease,uid))
+            # Inject only the held-directory ROOT metadata to exercise the
+            # hosted-proven mechanism under local UID namespace variation.
+            real_fstat=os.fstat
+            with patch.object(S.os,"fstat",side_effect=lambda fd:fake if fd==lease.procfd else real_fstat(fd)):
+                self.assertIs(S.native_proc_record(pid,uid,row,lease.pidfd,pidfd_role="PRIOR_HELD",first_seen=lease,permit_pinned_reap=True),S.FIRST_SEEN_REAP)
+                with self.assertRaisesRegex(T.Refused,"^PROC_OWNER$"):
+                    S.native_proc_record(pid,uid,row,lease.pidfd,pidfd_role="PRIOR_HELD",first_seen=lease)
+            # Any present/recycled lexical path, wrong inode, OTHER owner or
+            # failed second fstat must not grant stale-row credit.
+            for bad in (SimpleNamespace(st_uid=65534,st_dev=lease.inode[0],st_ino=lease.inode[1]),
+                        SimpleNamespace(st_uid=0,st_dev=lease.inode[0],st_ino=lease.inode[1]+1)):
+                self.assertFalse(S.proven_first_seen_reap(root,bad,lease,uid))
+            present=SimpleNamespace(stat=lambda:SimpleNamespace(st_uid=uid,st_dev=1,st_ino=2))
+            self.assertFalse(S.proven_first_seen_reap(present,fake,lease,uid))
+            with patch.object(S.os,"fstat",side_effect=FileNotFoundError()):
+                self.assertFalse(S.proven_first_seen_reap(root,fake,lease,uid))
+            procfd,pidfd=lease.procfd,lease.pidfd
+            lease.close();lease=None
+            for fd in (procfd,pidfd):
+                with self.assertRaises(OSError):os.fstat(fd)
+            parent.stdin.write("finish\n");parent.stdin.flush()
+            self.assertEqual(parent.wait(timeout=5),0)
+        finally:
+            if lease is not None:lease.close()
+            if held is not None:os.close(held)
+            if parent.stdin is not None:parent.stdin.close()
+            if parent.poll() is None:
+                try:parent.wait(timeout=5)
+                except subprocess.TimeoutExpired:parent.kill();parent.wait(timeout=3)
+            if parent.stdout is not None:parent.stdout.close()
+
+    def test_first_seen_pin_refuses_unproven_and_closes(self):
+        import android_link_trusted_scope as S
+        from types import SimpleNamespace
+        from unittest.mock import call
+        uid=1000;row=dict(pid=12,ppid=11,pgrp=11,sid=11,start=101);key=(11,100)
+        same=SimpleNamespace(st_uid=uid,st_dev=7,st_ino=8)
+        root=SimpleNamespace(st_uid=0,st_dev=7,st_ino=8)
+        reused=SimpleNamespace(st_uid=uid,st_dev=7,st_ino=9)
+        for pinned,visible,rows,alive,want_bound,want_close in (
+                (root,[same]*4,[row]*2,True,False,[call(90)]),
+                (same,[reused],[row]*2,True,False,[call(90)]),
+                (same,[same]*4,[dict(row,start=102)],True,False,[call(90)]),
+                (same,[same,same,reused],[row]*2,True,True,[call(90),call(91)]),
+                (same,[same]*4,[row,dict(row,start=102)],True,True,[call(90),call(91)]),
+                (same,[same]*4,[row]*2,False,False,[])):
+            with self.subTest(pinned=pinned.st_uid,visible=len(visible),alive=alive,want_bound=want_bound):
+                with (patch.object(S.time,"monotonic",return_value=0),patch.object(S,"live_pidfd",return_value=alive),
+                      patch.object(S.os,"open",return_value=90) as opened,patch.object(S.os,"fstat",return_value=pinned),
+                      patch.object(S.Path,"stat",side_effect=visible),patch.object(S,"pinned_stat_row",side_effect=rows),
+                      patch.object(S.os,"pidfd_open",return_value=91) as bound,patch.object(S.os,"close") as closed):
+                    self.assertIsNone(S.pin_first_seen_native(uid,row,key,80,key,80,1))
+                self.assertEqual(bound.called,want_bound);self.assertEqual(closed.call_args_list,want_close)
+                if not alive:opened.assert_not_called()
+        with (patch.object(S.os,"open",return_value=99),patch.object(S.os,"fdopen",side_effect=OSError()),
+              patch.object(S.os,"close") as closed):
+            with self.assertRaises(OSError):S.pinned_stat_row(90)
+            closed.assert_called_once_with(99)
+        lease=S.FirstSeenNative(uid,row,90,91,(7,8),key,80,key,80)
+        with patch.object(S.os,"close",side_effect=[OSError(),None]) as closed:
+            with self.assertRaises(OSError):lease.close()
+        self.assertEqual(closed.call_args_list,[call(90),call(91)])
+        self.assertIsNone(lease.procfd);self.assertIsNone(lease.pidfd)
+
+    def test_first_seen_callback_owned_scope_and_cap(self):
+        import android_link_trusted_scope as S
+        from types import SimpleNamespace
+        from contextlib import ExitStack
+        from unittest.mock import Mock
+        scope=S.Scope.__new__(S.Scope);scope.root=1;scope.uid=1000;scope.child=SimpleNamespace(pid=100)
+        primary=dict(pid=100,ppid=1,pgrp=100,sid=100,start=10)
+        parent=dict(pid=101,ppid=100,pgrp=100,sid=100,start=11)
+        scope.live={(100,10):(90,primary),(101,11):(91,parent)}
+        early={};leases=[]
+        def fake_pin(*args):
+            l=SimpleNamespace(close=Mock());leases.append(l);return l
+        with (ExitStack() as stack,patch.object(S.time,"monotonic",return_value=0),
+              patch.object(S,"pin_first_seen_native",side_effect=fake_pin) as pin):
+            observe=scope.first_seen_callback(early,stack)
+            for bad in (dict(pid=102,ppid=1,pgrp=100,sid=100,start=12),
+                        dict(pid=102,ppid=999,pgrp=100,sid=100,start=12),
+                        dict(pid=102,ppid=101,pgrp=999,sid=100,start=12),
+                        dict(pid=102,ppid=101,pgrp=100,sid=999,start=12),parent):
+                observe(bad)
+            pin.assert_not_called()
+            for i in range(S.MAX_FIRST_SEEN_PINS+3):
+                observe(dict(pid=102+i,ppid=101,pgrp=100,sid=100,start=12+i))
+            self.assertEqual(len(early),S.MAX_FIRST_SEEN_PINS)
+            self.assertEqual(pin.call_count,S.MAX_FIRST_SEEN_PINS)
+        for l in leases:l.close.assert_called_once_with()
+        early={}
+        with (ExitStack() as stack, patch.object(S.time,"monotonic",side_effect=[0,1]),patch.object(S,"pin_first_seen_native") as pin):
+            observe=scope.first_seen_callback(early,stack)
+            observe(dict(pid=102,ppid=101,pgrp=100,sid=100,start=12));pin.assert_not_called()
+        scope.live[(100,99)]=(92,dict(primary,start=99))
+        with ExitStack() as stack:self.assertIsNone(scope.first_seen_callback({},stack))
+
+    def test_first_seen_scope_transfer_and_verified_reap(self):
+        import android_link_trusted_scope as S
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        for action in ("live","reap","refuse-child"):
+            with self.subTest(action=action):
+                scope=S.Scope.__new__(S.Scope)
+                scope.root=10;scope.uid=1000;scope.child=SimpleNamespace(pid=11);scope.source_report=None
+                scope.allow_exited_terminal_rows=True;scope.allow_exited_empty_limits=False
+                scope.samples=scope.peak=scope.exited_terminal_rows=scope.exited_empty_limits=scope.exited_pinned_reaps=0
+                scope.journal=None
+                root=dict(pid=11,ppid=10,pgrp=11,sid=11,start=100)
+                row=dict(pid=12,ppid=11,pgrp=11,sid=11,start=101)
+                rootkey=(11,100);scope.live={rootkey:(90,root)}
+                lease=S.FirstSeenNative(1000,row,91,92,(1,2),rootkey,90,rootkey,90)
+                table={10:{11:root},11:{12:row}}
+                if action=="refuse-child":table[12]={13:dict(pid=13,ppid=12,pgrp=11,sid=11,start=102)}
+                def census(**kwargs):
+                    if kwargs.get("observed_row") is not None:kwargs["observed_row"](row)
+                    return table
+                def native(*args,**kwargs):
+                    self.assertIs(kwargs["first_seen"],lease)
+                    self.assertEqual(kwargs["permit_pinned_reap"],action!="refuse-child")
+                    if action=="refuse-child":raise T.ProcOwnerRefused("PINNED_FSTAT","ROOT","PRIOR_HELD","READABLE")
+                    return row if action=="live" else S.FIRST_SEEN_REAP
+                with (patch.object(S,"census",side_effect=census),patch.object(S,"pin_first_seen_native",return_value=lease),
+                      patch.object(S,"live_pidfd",return_value=True),patch.object(T,"proc_record",return_value=root),
+                      patch.object(S,"native_proc_record",side_effect=native),patch.object(S.os,"pidfd_open") as opened,
+                      patch.object(S.os,"close") as closed,patch.object(T,"status_fields",return_value={"NoNewPrivs":"1","CapEff":"0"}),
+                      patch.object(T,"proc_read",return_value=""),patch.object(S,"sampled_limits",return_value=True)):
+                    if action=="refuse-child":
+                        with self.assertRaisesRegex(T.Refused,"^PROC_OWNER$"):scope.sample()
+                    else:self.assertEqual(scope.sample(),2 if action=="live" else 1)
+                opened.assert_not_called()
+                self.assertEqual(scope.exited_pinned_reaps,int(action=="reap"))
+                self.assertEqual(scope.exited_terminal_rows,0)
+                self.assertEqual(set(scope.live),{rootkey,(12,101)} if action=="live" else {rootkey})
+                self.assertEqual([c.args[0] for c in closed.call_args_list],[91] if action=="live" else [91,92])
+
+    def test_first_seen_primary_or_cleanup_unchanged(self):
+        import android_link_trusted_scope as S
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        scope=S.Scope.__new__(S.Scope);scope.child=SimpleNamespace(pid=11);scope.live={(11,100):(90,{})}
+        scope._sample=Mock(return_value=7)
+        scope.allow_exited_terminal_rows=False
+        self.assertEqual(scope.sample(),7);scope._sample.assert_called_with(True)
+        scope.allow_exited_terminal_rows=True
+        self.assertEqual(scope.sample(check=False),7);scope._sample.assert_called_with(False)
+
     def test_sampling_failure_distinguishes_cleanup_signal(self):
         failure = {}
         real=A.sample_evidence
