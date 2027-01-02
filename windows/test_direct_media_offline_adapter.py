@@ -116,8 +116,8 @@ class OfflineAdapter(unittest.TestCase):
         self.assertEqual(active,{"android.yml","windows-whole-fresh-prefix.yml","promote-runtime.yml"})
         archive=root/"docs/experiments/workflows"
         rows=dict(line.split("  ",1)[::-1] for line in (archive/"SHA256SUMS").read_text().splitlines())
-        self.assertEqual(len(rows),17)
-        self.assertEqual(set(rows),{p.name for p in archive.glob("*.yml")})
+        self.assertEqual(len(rows),18)
+        self.assertEqual(set(rows),{p.name for p in archive.glob("*.yml")}|{"build.sh"})
         self.assertFalse(active & set(rows))
         for name,expected in rows.items():
             self.assertEqual(d.sha((archive/name).read_bytes()),expected)
