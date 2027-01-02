@@ -561,6 +561,64 @@ class SupervisionTests(unittest.TestCase):
                        dict(sampledInode="SAME"),dict(pid=pid)):
             self.assertIsNone(T.owner_diagnostic(dict(example,**change)))
 
+    def test_first_seen_owner_refusal_visible_diagnostic_only(self):
+        import android_link_trusted_scope as S
+        from types import SimpleNamespace
+        uid, pid = 1000, 123
+        prior = {"pid": pid, "ppid": 42, "start": 456}
+        cases = (
+            (FileNotFoundError(), "MISSING", "UNOBSERVED", "UNOBSERVED"),
+            (ProcessLookupError(), "MISSING", "UNOBSERVED", "UNOBSERVED"),
+            (PermissionError(), "UNKNOWN", "UNOBSERVED", "UNOBSERVED"),
+            (OSError(), "UNKNOWN", "UNOBSERVED", "UNOBSERVED"),
+            (SimpleNamespace(st_uid=uid, st_dev=7, st_ino=8), "PRESENT", "SAME", "EXPECTED"),
+            (SimpleNamespace(st_uid=0, st_dev=7, st_ino=8), "PRESENT", "SAME", "ROOT"),
+            (SimpleNamespace(st_uid=65534, st_dev=7, st_ino=9), "PRESENT", "DIFFERENT", "OTHER"),
+            (SimpleNamespace(st_uid=uid, st_dev=7, st_ino=9), "PRESENT", "DIFFERENT", "EXPECTED"),
+        )
+        for pinned_uid in (0, 65534):
+            pinned = SimpleNamespace(st_uid=pinned_uid, st_dev=7, st_ino=8)
+            for visible, presence, inode, owner in cases:
+                with self.subTest(pinned=T.owner_class(pinned_uid), presence=presence, inode=inode, owner=owner):
+                    kwargs = {"side_effect": visible} if isinstance(visible, Exception) else {"return_value": visible}
+                    with (patch.object(S.os, "open", return_value=90) as opened,
+                          patch.object(S.os, "close") as closed, patch.object(S.os, "fstat", return_value=pinned),
+                          patch.object(S.Path, "stat", **kwargs) as sampled,
+                          patch.object(S.os, "pidfd_open") as bind,
+                          patch.object(S.select, "poll") as poll,
+                          patch.object(S.os, "fdopen") as read):
+                        with self.assertRaisesRegex(T.Refused, "^PROC_OWNER$") as ex:
+                            S.native_proc_record(pid, uid, prior, pidfd_role="NONE")
+                    expected = dict(site="PINNED_FSTAT", ownerClass=T.owner_class(pinned_uid),
+                                    pidfdRole="NONE", heldExit="UNOBSERVED", sampledInode="UNOBSERVED",
+                                    firstSeenVisible=dict(presence=presence, inode=inode, owner=owner))
+                    self.assertEqual(T.owner_diagnostic(ex.exception.diagnostic), expected)
+                    self.assertEqual(A.Result.reason(ex.exception), "PROC_OWNER")
+                    self.assertEqual(opened.call_count, 1); closed.assert_called_once_with(90)
+                    sampled.assert_called_once_with()
+                    bind.assert_not_called(); poll.assert_not_called(); read.assert_not_called()
+
+    def test_first_seen_owner_diagnostic_envelope_strict_copy(self):
+        visible = dict(presence="PRESENT", inode="SAME", owner="ROOT")
+        base = dict(site="PINNED_FSTAT", ownerClass="ROOT", pidfdRole="NONE",
+                    heldExit="UNOBSERVED", sampledInode="UNOBSERVED", firstSeenVisible=visible)
+        copy = T.owner_diagnostic(base)
+        self.assertEqual(copy, base)
+        visible["owner"] = "OTHER"
+        self.assertEqual(copy["firstSeenVisible"]["owner"], "ROOT")
+        for change in (dict(site="DIRECT_STAT"), dict(site="VISIBLE_STAT", sampledInode="SAME"),
+                       dict(pidfdRole="PRIOR_HELD", heldExit="READABLE"), dict(pidfdRole="NEWLY_BOUND"),
+                       dict(firstSeenVisible={"presence":"MISSING","inode":"SAME","owner":"ROOT"}),
+                       dict(firstSeenVisible={"presence":"PRESENT","inode":"UNOBSERVED","owner":"ROOT"}),
+                       dict(firstSeenVisible={"presence":"PRESENT","inode":"SAME","owner":0}),
+                       dict(firstSeenVisible={"presence":"UNKNOWN","inode":"UNOBSERVED","owner":"EXPECTED"}),
+                       dict(firstSeenVisible={"presence":"MISSING","inode":"UNOBSERVED","owner":"UNOBSERVED","pid":123}),
+                       dict(firstSeenVisible=None)):
+            self.assertIsNone(T.owner_diagnostic(dict(base, **change)))
+        for presence in ("MISSING", "UNKNOWN"):
+            self.assertEqual(T.owner_diagnostic(dict(base, firstSeenVisible=dict(
+                presence=presence, inode="UNOBSERVED", owner="UNOBSERVED")))["firstSeenVisible"]["presence"], presence)
+
     def test_direct_sample_owner_mismatch_still_refused(self):
         import android_link_trusted_scope as S
         from types import SimpleNamespace

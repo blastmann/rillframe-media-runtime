@@ -44,7 +44,7 @@ def owner_diagnostic(value):
                  pidfdRole=("NONE", "PRIOR_HELD", "NEWLY_BOUND", "UNSPECIFIED"),
                  heldExit=("UNOBSERVED", "READABLE", "NOT_READABLE", "UNKNOWN"),
                  sampledInode=("UNOBSERVED", "SAME", "DIFFERENT"))
-    if type(value) is not dict or set(value) != set(enums):
+    if type(value) is not dict or set(value) not in (set(enums), set(enums) | {"firstSeenVisible"}):
         return None
     if not all(type(value[k]) is str and value[k] in allowed for k, allowed in enums.items()):
         return None
@@ -52,7 +52,25 @@ def owner_diagnostic(value):
         return None
     if (value["site"] != "VISIBLE_STAT") != (value["sampledInode"] == "UNOBSERVED"):
         return None
-    return dict(value)
+    result = dict(value)
+    if "firstSeenVisible" in value:
+        if value["site"] != "PINNED_FSTAT" or value["pidfdRole"] != "NONE":
+            return None
+        first = value["firstSeenVisible"]
+        allowed = dict(presence=("PRESENT", "MISSING", "UNKNOWN"),
+                       inode=("SAME", "DIFFERENT", "UNOBSERVED"),
+                       owner=("EXPECTED", "ROOT", "OTHER", "UNOBSERVED"))
+        if type(first) is not dict or set(first) != set(allowed):
+            return None
+        if not all(type(first[k]) is str and first[k] in states for k, states in allowed.items()):
+            return None
+        if first["presence"] == "PRESENT":
+            if first["inode"] == "UNOBSERVED" or first["owner"] == "UNOBSERVED":
+                return None
+        elif first["inode"] != "UNOBSERVED" or first["owner"] != "UNOBSERVED":
+            return None
+        result["firstSeenVisible"] = dict(first)
+    return result
 
 def need(ok,reason):
     if not ok:raise Refused(reason)
