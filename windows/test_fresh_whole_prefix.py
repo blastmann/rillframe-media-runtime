@@ -13,6 +13,15 @@ import fresh_whole_prefix as p
 
 
 class Fixtures(unittest.TestCase):
+    def test_producer_base_matches_reviewed_immutable_candidate_lock(self):
+        lock=json.loads(Path(__file__).with_name("base-image-candidate-lock.json").read_bytes())
+        self.assertEqual(lock["schema"],"windows-base-oci-candidate-v1")
+        self.assertEqual(p.BASE,lock["source"]+"@"+lock["manifest"])
+        self.assertEqual(p.BASE_INDEX,lock["index"])
+        self.assertEqual(p.BASE_CONFIG,lock["config"])
+        self.assertEqual(p.ACQUISITION_BASE,"ghcr.io/ffmpeg-builds/ffmpeg-builds/base@sha256:8f47eef24882ca2f3ebcf2bd3d7cdb056a642ee99e21304cf0ae2e5add906d96")
+        self.assertEqual(p.ACQUISITION_CONFIG,"sha256:a6d5b99b09f22994cf39bdc2190df982c5951df3edd927beae95f98c9378036d")
+
     def test_lcms2_lgpl_profile_only_disables_gpl_acceleration_plugins(self):
         raw=Path(__file__).with_name("lcms2_ffbuild_recipe.sh").read_bytes().replace(b"\r\n",b"\n")
         self.assertEqual(p.git_blob(raw),p.LCMS2_RECIPE_BLOB)
