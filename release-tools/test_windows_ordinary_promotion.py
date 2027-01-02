@@ -336,4 +336,126 @@ class WindowsOrdinaryPromotion(unittest.TestCase):
             release.assert_called_once();self.assertFalse(release.call_args.args[-1])
 
 
+class WindowsSameRunPublicationTests(unittest.TestCase):
+    def context(self):
+        return {"GITHUB_ACTIONS":"true","GITHUB_REPOSITORY":w.REPO,"GITHUB_REF":"refs/heads/main",
+                "GITHUB_WORKFLOW_REF":w.REPO+"/"+w.WORKFLOW+"@refs/heads/main",
+                "GITHUB_EVENT_NAME":"workflow_dispatch","GITHUB_RUN_ATTEMPT":"1",
+                "GITHUB_RUN_ID":"42","GITHUB_SHA":HEAD,"GITHUB_JOB":"release"}
+
+    def fixture(self):
+        run={**RUN,"path":w.WORKFLOW,"head_branch":"main","event":"workflow_dispatch",
+             "workflow_id":w.WORKFLOW_ID,"status":"in_progress","conclusion":None,
+             "head_repository":{"full_name":w.REPO},"repository":{"full_name":w.REPO}}
+        common={"run_id":42,"head_sha":HEAD,"run_attempt":1}
+        build={**common,"id":100,"name":"build","status":"completed","conclusion":"success",
+               "steps":[{"name":n,"status":"completed","conclusion":"success"} for n in w.SAME_RUN_REQUIRED_STEPS]}
+        release={**common,"id":101,"name":"release","status":"in_progress","conclusion":None,
+                 "steps":[{"name":w.SAME_RUN_RELEASE_STEP,"status":"in_progress","conclusion":None}]}
+        return run,build,release
+
+    def test_live_same_run_exact_and_negative_identities(self):
+        from unittest.mock import patch
+        t={"head":HEAD};run,build,release=self.fixture()
+        def observe(*,ctx=None,actual=None,attempt=None,jobs=None,main=HEAD):
+            actual=run if actual is None else actual
+            attempt=actual if attempt is None else attempt
+            jobs=[build,release] if jobs is None else jobs
+            with patch.dict(w.os.environ,self.context() if ctx is None else ctx,clear=True), \
+                 patch.object(w.p,"api",side_effect=[actual,attempt,{"object":{"sha":main}},{"total_count":len(jobs),"jobs":jobs}]):
+                return w.hosted_run("42",t,same_run=True)
+        self.assertEqual(observe(),run)
+        for key in self.context():
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                observe(ctx={**self.context(),key:"wrong"})
+        for kwargs in (dict(actual={**run,"head_sha":"b"*40}),dict(attempt={**run,"run_attempt":2}),
+                       dict(actual={**run,"status":"completed","conclusion":"success"}),
+                       dict(main="b"*40),dict(jobs=[build]),dict(jobs=[build,{**release,"name":"other"}]),
+                       dict(jobs=[{**build,"conclusion":"failure"},release]),
+                       dict(jobs=[build,{**release,"run_attempt":2}]),dict(jobs=[build,{**release,"steps":[]}]),dict(jobs=[build,{**release,"id":100}]),dict(jobs=[build,{**release,"run_attempt":True}]),
+                       dict(jobs=[{**build,"steps":[s for s in build["steps"] if s["name"]!="Bind verified public package-set digest for same-run release"]},release]),
+                       dict(jobs=[{**build,"steps":[{**s,"conclusion":"skipped"} for s in build["steps"]]},release])):
+            with self.subTest(kwargs=kwargs),self.assertRaises(ValueError):observe(**kwargs)
+
+    def test_manual_promotion_accepts_exact_inert_sibling_not_live_release(self):
+        run,build,release=self.fixture()
+        run={**run,"status":"completed","conclusion":"success"}
+        build={**build,"steps":[{**s,"conclusion":"skipped"} if s["name"] not in w.REQUIRED_STEPS else s for s in build["steps"]]}
+        release={**release,"status":"completed","conclusion":"skipped","steps":[]}
+        for jobs,accepted in (([build,release],True),([build,{**release,"conclusion":"success"}],False),
+                              ([build,{**release,"name":"other"}],False),
+                              ([{**build,"steps":[{**s,"conclusion":"success"} for s in build["steps"]]},release],False)):
+            with self.subTest(accepted=accepted),patch.object(w.p,"run_metadata",return_value=run), \
+                 patch.object(w.p,"api",return_value={"total_count":2,"jobs":jobs}):
+                if accepted:self.assertEqual(w.hosted_run("42",{"head":HEAD}),run)
+                else:
+                    with self.assertRaises(ValueError):w.hosted_run("42",{"head":HEAD})
+
+    def test_same_run_rechecks_artifact_and_only_then_publishes(self):
+        args=argparse.Namespace(expected_head=HEAD,artifact_id="43",artifact_sha256="b"*64,
+            package_set_sha256="c"*64,reviewed_scope_sha256="d"*64,version=VERSION,run_id="42",
+            same_run_windows=True,publish=True)
+        row={"id":43,"digest":"sha256:"+"b"*64}
+        for after in (row,{**row,"id":44}):
+            with self.subTest(after=after),patch.dict(w.os.environ,self.context(),clear=True), \
+                 patch.object(w,"hosted_run",return_value=RUN) as hosted,patch.object(w,"historical_scope",return_value={}), \
+                 patch.object(w,"download",return_value=row),patch.object(w,"unpack_outer"), \
+                 patch.object(w,"verify_bytes",return_value=[]),patch.object(w,"candidate_artifact",return_value=after), \
+                 patch.object(w.p,"digest",return_value="b"*64),patch.object(w,"publish_windows") as publish:
+                if after==row:
+                    w.promote(args);publish.assert_called_once()
+                    self.assertEqual(hosted.call_count,2)
+                    fence=publish.call_args.kwargs["before_publish"]
+                    fence()
+                    self.assertEqual(hosted.call_count,3)
+                    hosted.side_effect=ValueError("Windows same-run producer main moved")
+                    with self.assertRaisesRegex(ValueError,"main moved"):fence()
+                else:
+                    with self.assertRaisesRegex(ValueError,"artifact changed before publication"):w.promote(args)
+                    publish.assert_not_called()
+                    self.assertEqual(hosted.call_count,1)
+                self.assertTrue(all(c.kwargs=={"same_run":True} for c in hosted.call_args_list))
+
+    def test_same_run_final_fence_refuses_draft_after_upload_when_head_moves(self):
+        args=argparse.Namespace(expected_head=HEAD,artifact_id="43",artifact_sha256="b"*64,
+            package_set_sha256="c"*64,reviewed_scope_sha256="d"*64,version=VERSION,run_id="42",
+            same_run_windows=True,publish=True)
+        ticket=w.ticket(args);tag="windows-v"+VERSION
+        ref={"ref":"refs/tags/"+tag,"object":{"type":"commit","sha":HEAD}}
+        state={"tagName":tag,"name":w.windows_release_title(VERSION),"body":w.windows_release_notes(RUN,ticket),
+               "isDraft":True,"isPrerelease":False,"assets":[]}
+        uploads=[];edits=[];current={"head":HEAD,"status":"in_progress"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);assets=[root/"runtime.zip",root/"source.zip"]
+            for path in assets:path.write_bytes(path.name.encode())
+            def gh(*args):
+                if args[0]=="api":return (tag+"\n").encode()
+                if args[:2]==("release","view"):return json.dumps(state).encode()
+                if args[:2]==("release","edit"):
+                    edits.append(args);state["isDraft"]=False;return b"published"
+                raise AssertionError(args)
+            def upload(tag_value,path):
+                self.assertEqual(tag_value,tag);uploads.append(path.name)
+                state["assets"].append({"name":path.name,"size":path.stat().st_size,
+                    "digest":"sha256:"+w.p.digest(path),"state":"uploaded"})
+                # Simulate a main movement/cancel after actual draft uploads.
+                current.update(head="f"*40,status="cancelled")
+            def fence():
+                self.assertEqual(set(uploads),{"runtime.zip","source.zip","SHA256SUMS"})
+                w.p.need(current=={"head":HEAD,"status":"in_progress"},"Windows same-run producer main moved or cancelled")
+            with patch.object(w.subprocess,"run",return_value=argparse.Namespace(returncode=0)), \
+                 patch.object(w.p,"api",return_value=ref),patch.object(w.p,"gh",side_effect=gh), \
+                 patch.object(w,"windows_gh_upload",side_effect=upload):
+                with self.assertRaisesRegex(ValueError,"main moved or cancelled"):
+                    w.publish_windows(RUN,VERSION,ticket,assets,root,before_publish=fence)
+                self.assertTrue(state["isDraft"]);self.assertEqual(edits,[])
+                self.assertEqual(len(state["assets"]),3)
+
+    def test_same_run_cli_requires_publish_and_exact_context(self):
+        t={"head":HEAD}
+        self.assertIsNone(w.same_run_context(self.context(),"42",t))
+        for ctx in ({**self.context(),"GITHUB_WORKFLOW_REF":w.PROMOTER}, {**self.context(),"GITHUB_JOB":"build"}):
+            with self.assertRaises(ValueError):w.same_run_context(ctx,"42",t)
+
+
 if __name__=="__main__":unittest.main()

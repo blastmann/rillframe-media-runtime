@@ -27,6 +27,10 @@ on:
         type: string
         required: false
         default: ""
+      publish_release:
+        description: Publish the exact reviewed ordinary package from this successful first-attempt main run (no rebuild)
+        type: boolean
+        default: false
       candidate_version:
         description: New candidate version (MAJOR.MINOR.PATCH)
         type: string
@@ -38,10 +42,40 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    if: inputs.enable_whole_fresh_prefix
+    if: inputs.enable_whole_fresh_prefix || inputs.publish_release
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    outputs:
+      artifact_id: ${{ steps.package_upload.outputs.artifact-id }}
+      artifact_sha256: ${{ steps.package_upload.outputs.artifact-digest }}
+      package_set_sha256: ${{ steps.release_ticket.outputs.package_set_sha256 }}
     steps:
+      - name: Require explicit compatible same-run publication intent before build
+        if: inputs.publish_release == true
+        shell: bash
+        env:
+          WHOLE: ${{ inputs.enable_whole_fresh_prefix }}
+          OFFLINE: ${{ inputs.enable_direct_offline_local_review }}
+          OBSERVED: ${{ inputs.enable_stage_ownership_observation }}
+          PACKAGE: ${{ inputs.stage_consumer_package }}
+          UPLOAD: ${{ inputs.upload_reviewed_candidate_package }}
+          VERSION: ${{ inputs.candidate_version }}
+          SCOPE_SHA: ${{ inputs.reviewed_scope_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == blastmann/rillframe-media-runtime && "$GITHUB_EVENT_NAME" == workflow_dispatch &&
+             "$GITHUB_REF" == refs/heads/main && "$GITHUB_RUN_ATTEMPT" == 1 &&
+             "$GITHUB_WORKFLOW_REF" == 'blastmann/rillframe-media-runtime/.github/workflows/windows-whole-fresh-prefix.yml@refs/heads/main' &&
+             "$WHOLE" == true && "$OFFLINE" == true && "$OBSERVED" == true && "$PACKAGE" == true && "$UPLOAD" == true &&
+             "$VERSION" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ &&
+             "$SCOPE_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "Exact reviewed same-run release intent refused"; exit 125; }
+          # Do not spend a new build on an already tagged version. The
+          # immutable promoter independently repeats tag/draft checks.
+          if git ls-remote --exit-code --tags https://github.com/blastmann/rillframe-media-runtime.git "refs/tags/windows-v$VERSION"; then
+            echo "Requested Windows release tag already exists"; exit 125
+          else
+            [[ "$?" == 2 ]] || { echo "Windows release tag check unavailable"; exit 125; }
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -115,8 +149,24 @@ jobs:
           RILLFRAME_FRESH_WHOLE_PREFIX: "true"
           RILLFRAME_REVIEWED_SCOPE_SHA256: ${{ inputs.reviewed_scope_sha256 }}
         run: python3 -B windows/consumer_package.py verify-reviewed-public-package-set
+      - name: Bind verified public package-set digest for same-run release
+        if: inputs.publish_release == true
+        id: release_ticket
+        shell: bash
+        env:
+          PACKAGE_SET: ${{ runner.temp }}/rillframe-windows-consumer-${{ inputs.candidate_version }}-${{ github.sha }}/package-set.json
+        run: |
+          set -euo pipefail
+          [[ -f "$PACKAGE_SET" && ! -L "$PACKAGE_SET" ]]
+          size=$(stat -c%s -- "$PACKAGE_SET")
+          [[ "$size" =~ ^[0-9]+$ && "$size" -gt 0 && "$size" -le 65536 ]]
+          digest=$(sha256sum -- "$PACKAGE_SET")
+          digest=${digest%% *}
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          echo "package_set_sha256=$digest" >> "$GITHUB_OUTPUT"
       - name: Upload only verified ordinary runtime and numbered source ZIPs
         if: inputs.upload_reviewed_candidate_package == true
+        id: package_upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows-reviewed-consumer-candidate-${{ inputs.candidate_version }}-${{ github.sha }}
@@ -145,3 +195,28 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           overwrite: false
+  release:
+    if: inputs.publish_release == true && needs.build.result == 'success' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify and publish exact same-run reviewed Windows package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.candidate_version }}
+          HEAD: ${{ github.sha }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          ARTIFACT_SHA: ${{ needs.build.outputs.artifact_sha256 }}
+          PACKAGE_SET_SHA: ${{ needs.build.outputs.package_set_sha256 }}
+          REVIEWED_SCOPE_SHA: ${{ inputs.reviewed_scope_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 -B release-tools/release-runtime.py --platform windows --version "$VERSION" --run-id "$GITHUB_RUN_ID" --expected-head "$HEAD" --artifact-id "$ARTIFACT_ID" --artifact-sha256 "$ARTIFACT_SHA" --package-set-sha256 "$PACKAGE_SET_SHA" --reviewed-scope-sha256 "$REVIEWED_SCOPE_SHA" --same-run-windows --publish

@@ -167,7 +167,9 @@ and no leading zeros except `0`. Use a fresh dispatch on `main` each time.
   `rillframe-media-android-candidate-lgpl-<version>-<sha>`. The producer caches
   verified source archives only and cannot publish.
 - **Windows candidate.** Use the whole fresh prefix workflow with exact scope
-  review and all same-run source, notice and relink gates. It cannot publish.
+  review and all same-run source, notice and relink gates. The ordinary build
+  job remains read-only. Only the explicit reviewed release mode may publish
+  through its dependent release job; the default remains nonpublishing.
 - **Historical unified candidate.** The previous dispatcher is archived as
   [exact recipe evidence](docs/experiments/workflows/build-runtime-candidate.yml),
   not runnable in Actions. See [historical candidate CI](FULL-MEDIA-CANDIDATE.md)
@@ -224,12 +226,20 @@ terms before redistributing either runtime.
    source/notice and ordinary package verification. Keep the original run ID,
    head, artifact ID, outer ZIP SHA-256, package-set SHA-256 and historical
    reviewed scope SHA-256. No metadata-only artifact is a release candidate.
-3. Use [the promoter](.github/workflows/promote-runtime.yml) on `main` with
+3. For a pre-reviewed release with publication authorized before dispatch,
+   also set `publish_release=true` on the same whole-runtime first-attempt main
+   run. The ordinary build job has no write permission. Its dependent release
+   job independently checks the exact successful build, original artifact and
+   historical reviewed scope, re-verifies every package asset, and publishes
+   the same bytes only on success. No second dispatch, build or repacking.
+   An existing tag, failed or incomplete gate, changed head, missing ticket
+   output, or artifact drift refuses; the immutable draft is never overwritten.
+   For separate post-build review, leave `publish_release=false` (default) and
+   use [the promoter](.github/workflows/promote-runtime.yml) on `main` with
    `platform=windows`, the exact version and all six ticket fields above,
-   `review_unified_candidate=false`, `publish=false`. Require the validation
-   job to pass against the original artifact. After review and authorization,
-   dispatch the identical ticket once with `publish=true`. No rebuild or
-   repacking occurs; the tag points at the historical producer head.
+   `review_unified_candidate=false`, `publish=false`. After that validation and
+   authorization dispatch the identical ticket once with `publish=true`.
+   The tag always points at the actual producer head.
 4. Verify the published non-draft release, exact tag, uploaded asset names,
    digests and sizes, and the `SHA256SUMS` manifest before updating the
    Rillframe dependency lock. The assets are the runtime ZIP, matching

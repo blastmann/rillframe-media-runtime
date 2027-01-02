@@ -76,6 +76,7 @@ def main():
     p.add_argument("--version", required=True, help="MAJOR.MINOR.PATCH (no v prefix)")
     p.add_argument("--run-id", required=True)
     p.add_argument("--publish", action="store_true", help="Create a new release (main workflow only)")
+    p.add_argument("--same-run-windows", action="store_true", help="Exact dependent Windows producer release job only")
     p.add_argument("--expected-head", default="", help="Exact reviewed Windows producer commit")
     p.add_argument("--artifact-id", default="", help="Exact reviewed original Windows candidate artifact ID")
     p.add_argument("--artifact-sha256", default="", help="Exact original Windows outer artifact SHA-256")
@@ -83,6 +84,7 @@ def main():
     p.add_argument("--reviewed-scope-sha256", default="", help="Exact historical Windows producer scope SHA-256")
     args = p.parse_args()
     need(re.fullmatch(r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}", args.version), "Invalid release version")
+    need(not args.same_run_windows or args.platform == "windows" and args.publish, "Same-run release is only admitted for reviewed Windows publication")
     if args.platform == "windows":
         import windows_promotion
         windows_promotion.promote(args)
