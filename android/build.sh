@@ -105,8 +105,18 @@ cd "$build"
 source include/depinfo.sh
 ndk=${ANDROID_HOME:?}/ndk/$v_ndk_n
 grep -F "$v_ndk_n" "$ndk/source.properties"
+build_ndk=$ndk
+ordinary_link=${RILLFRAME_ANDROID_ORDINARY_SELECTED_LINK-off}
+if [[ "$ordinary_link" != off ]]; then
+    [[ "$ordinary_link" == ordinary-selected-link-v1 && "$profile" == gpl && -n "$candidate" && "$link_evidence" == off && "$trusted_mode" == off ]]
+    ordinary_private=$(mktemp -d "${RUNNER_TEMP:?}/rf-android-ordinary-link-XXXXXXXX")
+    trap 'rc=$?; trap - EXIT; python3 -IB "$root/release-tools/android_ordinary_selected_link.py" cleanup "$root" "$ordinary_private" || rc=125; exit "$rc"' EXIT
+    ordinary_pin=$(python3 -IB "$root/release-tools/android_ordinary_selected_link.py" prepare "$root" "$ndk" "$ordinary_private")
+    [[ "$ordinary_pin" =~ ^[0-9a-f]{64}$ ]]
+    build_ndk="$ordinary_private/ndk"
+fi
 mkdir -p sdk/bin
-ln -s "$ndk" "sdk/android-ndk-$v_ndk"
+ln -s "$build_ndk" "sdk/android-ndk-$v_ndk"
 install -m755 "$root/work/gas-preprocessor/gas-preprocessor.pl" sdk/bin/
 cp "$ndk/source.properties" "$root/out/build/ndk.properties"
 meson --version > "$root/out/build/meson.txt"
@@ -123,7 +133,7 @@ for arch in arm64 armv7l x86_64; do
     fi
 done
 PREFIX64="$build/prefix/arm64" PREFIX32="$build/prefix/armv7l" PREFIX_X64="$build/prefix/x86_64" \
-    "$ndk/ndk-build" -C "$src/app/src/main" -j"$(nproc)"
+    "$build_ndk/ndk-build" -C "$src/app/src/main" -j"$(nproc)"
 cd "$root"
 export PATH="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
 if [[ -n "$candidate" ]]; then
@@ -138,6 +148,14 @@ if [[ -n "$candidate" ]]; then
         python3 -B android/licence_profile.py verify-final
     fi
     python3 -B android/candidate_manifest.py out "$ndk"
+    if [[ "$profile" == gpl ]]; then
+        cp release-tools/android_ordinary_materials.py out/build/
+        python3 -B release-tools/android_ordinary_materials.py "$root" "$ndk"
+        if [[ "$ordinary_link" == ordinary-selected-link-v1 ]]; then
+            python3 -IB release-tools/android_ordinary_selected_link.py finish "$root" "$ndk" "$ordinary_private" "$ordinary_pin"
+            cp release-tools/android_ordinary_selected_link.py out/build/
+        fi
+    fi
 fi
 cd out
 find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
