@@ -1,6 +1,9 @@
 """Synthetic ordinary selected-link adapter checks. No native execution."""
 import copy
 import hashlib
+import contextlib
+import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -208,6 +211,70 @@ class TestOrdinarySelectedLink(unittest.TestCase):
                     direct.assert_not_called()
                     capture.assert_not_called()
                 self.assertEqual((private / "refused").read_bytes(), b"ORDINARY_LINK_OBSERVATION_REFUSED\n")
+
+    def test_ordinary_unwind_exact_archive_namespec(self):
+        # Synthetic ordinary GNU ar, not an NDK/native linker execution. The
+        # existing held binary classifier must positively identify the archive.
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            archive = root / "sysroot/lib/libunwind.a"
+            archive.parent.mkdir(parents=True)
+            member = b"synthetic"
+            hdr = (b"fixture.o/".ljust(16) + b"0".ljust(12) + b"0".ljust(6) +
+                   b"0".ljust(6) + b"100644".ljust(8) + str(len(member)).encode().ljust(10) + b"`\n")
+            archive.write_bytes(b"!<arch>\n" + hdr + member + b"\n")
+            meta = {"sysroot/lib/libunwind.a": M.C.digest(archive),
+                    "response.txt": pin(b"response"), "version.txt": pin(b"version")}
+            kinds = M.A.R.binary_inputs(root, meta)
+            self.assertEqual(kinds, {"sysroot/lib/libunwind.a": "archive"})
+            args = ["--chroot", ".", "-Lsysroot/lib", "-l:libunwind.a", "-o", "libplayer.so",
+                    "--Map", "link.map", "--why-extract=why.txt", "--trace"]
+            with self.assertRaisesRegex(ValueError, "REPLAY_LIBRARY"):
+                M.A.R.parse(args, meta, "libplayer.so")
+            self.assertEqual(M.A.R.parse(args, meta, "libplayer.so", ordinary_unwind_kinds=kinds)["paths"],
+                             ["sysroot/lib/libunwind.a"])
+            for defect in ("missing", "ambiguous", "unknown-colon", "wrong-kind", "untyped"):
+                with self.subTest(defect=defect):
+                    altered, inventory, classification = list(args), dict(meta), dict(kinds)
+                    if defect == "missing":
+                        del inventory["sysroot/lib/libunwind.a"]
+                        inventory["sysroot/lib/other.a"] = pin(b"other")
+                    if defect == "ambiguous":
+                        inventory["second/libunwind.a"] = pin(b"other")
+                        classification["second/libunwind.a"] = "archive"
+                        altered.insert(3, "-Lsecond")
+                    if defect == "unknown-colon":
+                        altered[3] = "-l:libforeign.a"
+                    if defect == "wrong-kind":
+                        classification["sysroot/lib/libunwind.a"] = "shared"
+                    if defect == "untyped":
+                        classification.clear()
+                    with self.assertRaises(ValueError):
+                        M.A.R.parse(altered, inventory, "libplayer.so", ordinary_unwind_kinds=classification)
+
+    def test_finite_finish_failure_diagnostic(self):
+        role = sorted(LINKS)[0]
+        def fail(root, ndk, private, pin, env, progress):
+            progress.step("FINISH_REPLAY", role)
+            raise ValueError("REPLAY_LIBRARY")
+        stderr = io.StringIO()
+        with patch.object(M.sys, "argv", ["adapter", "finish", "/root", "/ndk", "/private", "pin"]), \
+             patch.object(M, "finish", side_effect=fail), contextlib.redirect_stderr(stderr):
+            with self.assertRaisesRegex(SystemExit, "ANDROID_ORDINARY_SELECTED_LINK_REFUSED"):
+                M.main()
+        row = json.loads(stderr.getvalue())
+        self.assertEqual(row, {"schema": "android-ordinary-selected-link-failure-v1",
+                               "action": "FINISH", "stage": "FINISH_REPLAY", "role": role,
+                               "reason": "REPLAY_LIBRARY", "releaseAuthorized": False})
+        progress = M.Progress()
+        progress.action = "FINISH"
+        progress.step("FINISH_PACKAGE_BIND")
+        row = progress.failure(ValueError("private arbitrary path /secret/never-retain"))
+        self.assertEqual(row["reason"], "INVALID_DATA")
+        self.assertNotIn("secret", json.dumps(row))
+        self.assertEqual(progress.failure(ValueError("CAPTURE_CENSUS"))["reason"], "CAPTURE_CENSUS")
+        with self.assertRaises(ValueError):
+            progress.step("FINISH_REPLAY", "/private/foreign")
 
 
 if __name__ == "__main__":

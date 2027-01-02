@@ -6,6 +6,7 @@ unchanged arguments/environment. The existing private/trusted entrypoints are
 not invoked, and their admission contracts remain unchanged.
 """
 import fcntl
+import json
 import os
 from pathlib import Path
 import re
@@ -30,6 +31,51 @@ BINDINGS = {"runtimeZip": "android-runtime.zip", "candidateManifest": "build/fre
 
 def need(ok, reason):
     E.need(ok, reason)
+
+# Only predetermined codes leave runner scratch. In particular, an exception
+# containing a path, argv, process output or an unknown value is never emitted.
+ACTIONS = frozenset(("REQUEST", "PREPARE", "INVOKE", "FINISH", "CLEANUP"))
+STAGES = frozenset(("REQUEST", "PREPARE", "INVOKE_LINK", "INVOKE_STRIP", "CLEANUP",
+                    "FINISH_ROOT", "FINISH_CONFIG", "FINISH_CENSUS", "FINISH_PACKAGE_BIND",
+                    "FINISH_ROLE_READ", "FINISH_REPLAY", "FINISH_STRIP", "FINISH_ROLE_RECHECK",
+                    "FINISH_STRIP_CENSUS", "FINISH_SDK", "FINISH_TOOL", "FINISH_FINAL_CENSUS",
+                    "FINISH_FINAL_BIND", "FINISH_WRITE"))
+ORDINARY_REASONS = frozenset("""
+ORDINARY_REQUEST SCRATCH_SCOPE TOOL_ROLE FRESH_SCRATCH NDK_LINKER_PIN NDK_FILE
+NDK_COPY_BOUND NDK_COPY_DISK COPIED_TOOL CONFIG PRIOR_REFUSAL COPIED_TOOL_CHANGED
+OPERAND ARG_LIMIT RSP_AGGREGATE_LIMIT OUTPUT_OPERAND OUTPUT_DUPLICATE SELECTED_GRAMMAR
+STRIP_SELECTED_PREIMAGE WORK_CWD TOOL_COMMAND SELECTED_COMMAND LINK_BINDING INSTALL_CHAIN
+ROOT_BINDING CAPTURE_CENSUS REPLAY_FRESH SOURCE_CHANGED CAPTURE_ROLE CAPTURE_CHANGED
+STRIP_CENSUS SDK_CHANGED REPLAY_CENSUS CANDIDATE_CHANGED PUBLIC_RECEIPT_BOUND
+REPLAY_PROFILE BEFORE_CHANGED MATERIAL_CHANGED COMMAND_BINDING REPRO_MEMBER REPRO_SIZE
+REPRO_CONTENTS REPLAY_UNPACK_BOUND REPLAY_DIRECTORY_BOUND REPLAY_COLLISION RETAIN_CHANGED
+TRACE_BOUND TRACE_EMPTY VERSION_SCRIPT REPLAY_RESPONSE REPLAY_OUTPUT REPLAY_VALUE
+FILE_CAP TOOL_IDENTITY GROUP DESCENDANT REPLAY_OWNER REPLAY_FILE
+""".split())
+
+
+class Progress:
+    def __init__(self):
+        self.action, self.stage, self.role = "REQUEST", "REQUEST", "NONE"
+
+    def step(self, stage, role="NONE"):
+        need(stage in STAGES and (role == "NONE" or role in E.LINKS), "DIAGNOSTIC_SCOPE")
+        self.stage, self.role = stage, role
+
+    def failure(self, error):
+        need(self.action in ACTIONS and self.stage in STAGES and
+             (self.role == "NONE" or self.role in E.LINKS), "DIAGNOSTIC_SCOPE")
+        code = str(error)
+        if code not in ORDINARY_REASONS:
+            code = A.Result.reason(error)
+        return {"schema": "android-ordinary-selected-link-failure-v1", "action": self.action,
+                "stage": self.stage, "role": self.role, "reason": code,
+                "releaseAuthorized": False}
+
+
+def at(progress, stage, role="NONE"):
+    if progress is not None:
+        progress.step(stage, role)
 
 
 def request(env):
@@ -330,18 +376,22 @@ def project(links, installed, bindings, tool):
             "sourceAttributionVerified": False, **E.NEGATIVE}
 
 
-def finish(root, ndk, private, pin, env):
+def finish(root, ndk, private, pin, env, progress=None):
+    at(progress, "FINISH_ROOT")
     private = private_root(root, private, env)
     root, ndk = map(C.canonical, (root, ndk))
     with (private / "capture.lock").open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        at(progress, "FINISH_CONFIG")
         cfg = read_config(private, pin, env)
         need(cfg["root"] == str(root) and cfg["ndk"] == str(ndk), "ROOT_BINDING")
         work = Path(cfg["work"])
         roles = C.exact_roles(work)
+        at(progress, "FINISH_CENSUS")
         need({p.name for p in (private / "captures").iterdir()} ==
              {f"{a}-{r}" for a, r in roles.values()}, "CAPTURE_CENSUS")
         need(not any((private / "scratch").iterdir()) and not any((private / "relays").iterdir()), "REPLAY_FRESH")
+        at(progress, "FINISH_PACKAGE_BIND")
         libs = A.F.M.S.verify_generated_jni_link(work / "mpv-android")
         installed = {n: raw_pin(libs / n[4:]) for n in E.LINKS | E.SDK}
         out = root / "out"
@@ -351,6 +401,7 @@ def finish(root, ndk, private, pin, env):
         links = {}
         for before, (abi, role) in roles.items():
             name = f"lib/{abi}/lib{role}.so"
+            at(progress, "FINISH_ROLE_READ", name)
             slot = private / "captures" / f"{abi}-{role}"
             terminal = raw_pin(slot / "terminal.json")
             record, _ = O.bounded_json(slot / "terminal.json")
@@ -358,29 +409,39 @@ def finish(root, ndk, private, pin, env):
                  record["exitCode"] == 0 and type(record["exitCode"]) is int and
                  record["abi"] == abi and record["role"] == role and record["seedSha256"] == cfg["source"]["sha256"],
                  "CAPTURE_ROLE")
-            row = A.replay_one(slot, before, originals(private, "ld.lld"), cfg["toolSha256"], private)
+            at(progress, "FINISH_REPLAY", name)
+            row = A.replay_one(slot, before, originals(private, "ld.lld"), cfg["toolSha256"], private,
+                               ordinary_android_unwind=True)
+            at(progress, "FINISH_STRIP", name)
             install = A.compare_install(private, cfg, name, row["rawReplay"], installed[name])
             links[name] = {k: row[k] for k in ("rawReplay", "selected", "selectedSha256")}
             links[name].update(shipped=installed[name], install=install, captureTerminal=terminal)
+            at(progress, "FINISH_ROLE_RECHECK", name)
             need(raw_pin(slot / "terminal.json") == terminal, "CAPTURE_CHANGED")
+        at(progress, "FINISH_STRIP_CENSUS")
         expected_strip_slots = {n.split("/")[1] + "-" + n.split("/")[2] for n in E.LINKS | E.SDK}
         actual_strip_slots = {p.name for p in (private / "strips").iterdir()}
         need(actual_strip_slots <= expected_strip_slots and actual_strip_slots ==
              {p.name for p in (private / "strip-pins").iterdir()}, "STRIP_CENSUS")
+        at(progress, "FINISH_SDK")
         for abi, triple in A.TRIPLES.items():
             name = f"lib/{abi}/libc++_shared.so"
             origin = raw_pin(ndk / A.BIN.parent / "sysroot/usr/lib" / triple / "libc++_shared.so")
             need(origin == installed[name], "SDK_CHANGED")
             A.compare_install(private, cfg, name, origin, installed[name])
+        at(progress, "FINISH_TOOL")
         for name in TOOLS:
             need(raw_pin((ndk / A.BIN / name).resolve(strict=True)) == cfg["tools"][name] ==
                  raw_pin(originals(private, name)), "TOOL_CHANGED")
+        at(progress, "FINISH_FINAL_CENSUS")
         need(not any((private / "scratch").iterdir()) and
              {p.name for p in (private / "relays").iterdir()} == {f"{a}-{r}" for a, r in roles.values()},
              "REPLAY_CENSUS")
+        at(progress, "FINISH_FINAL_BIND")
         need(all(raw_pin(out / path) == bindings[k] for k, path in BINDINGS.items()) and
              all(raw_pin(libs / n[4:]) == v for n, v in installed.items()), "CANDIDATE_CHANGED")
         A.check_zip(out / BINDINGS["runtimeZip"], bindings["runtimeZip"], installed)
+        at(progress, "FINISH_WRITE")
         receipt = E.canonical(project(links, installed, bindings, cfg["tools"]["ld.lld"])) + b"\n"
         need(len(receipt) <= 128 * 1024, "PUBLIC_RECEIPT_BOUND")
         with (out / "build/ordinary-selected-link-observation.json").open("xb") as f:
@@ -394,19 +455,33 @@ def cleanup(root, private, env):
 
 
 def main():
+    progress = Progress()
     try:
         action = sys.argv[1]
         if action == "invoke" and len(sys.argv) >= 5:
+            progress.action = "INVOKE"
+            progress.step("INVOKE_STRIP" if sys.argv[4] == "llvm-strip" else "INVOKE_LINK")
             return invoke(Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5:], os.environ)
         if action == "prepare" and len(sys.argv) == 5:
+            progress.action = "PREPARE"
+            progress.step("PREPARE")
             print(prepare(*map(Path, sys.argv[2:]), os.environ))
             return 0
         if action == "finish" and len(sys.argv) == 6:
-            return finish(*map(Path, sys.argv[2:5]), sys.argv[5], os.environ)
+            progress.action = "FINISH"
+            return finish(*map(Path, sys.argv[2:5]), sys.argv[5], os.environ, progress)
         if action == "cleanup" and len(sys.argv) == 4:
+            progress.action = "CLEANUP"
+            progress.step("CLEANUP")
             return cleanup(*map(Path, sys.argv[2:]), os.environ)
         raise ValueError("ARGUMENTS")
-    except Exception:
+    except Exception as error:
+        # Even reporting failures must not leak arbitrary raw exception text.
+        try:
+            print(json.dumps(progress.failure(error), sort_keys=True, separators=(",", ":")),
+                  file=sys.stderr, flush=True)
+        except Exception:
+            pass
         raise SystemExit("ANDROID_ORDINARY_SELECTED_LINK_REFUSED") from None
 
 

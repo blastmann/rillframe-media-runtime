@@ -498,7 +498,8 @@ def native_command(argv, cwd, env, log, private, failure=None):
 
 
 
-def replay_one(slot, before, tool, pin, private, *, verify=False):
+def replay_one(slot, before, tool, pin, private, *, verify=False, ordinary_android_unwind=False):
+    need(type(ordinary_android_unwind) is bool and not (verify and ordinary_android_unwind), "REPLAY_PROFILE")
     record, _ = O.bounded_json(slot / "terminal.json")
     need(record["toolSha256"] == pin and C.digest(before) == record["output"], "BEFORE_CHANGED")
     with tempfile.TemporaryDirectory(dir=T.private_root(private / "scratch")) as tmp, ExitStack() as stack:
@@ -548,7 +549,10 @@ def replay_one(slot, before, tool, pin, private, *, verify=False):
                 pass
         response = stack.enter_context(E.held(replay, "response.txt", inputs["response.txt"], C.MAX_RESPONSE))
         args = C.response_tokens(response.read())
-        operands = R.parse(args, inputs, before.name, script)
+        if ordinary_android_unwind:
+            operands = R.parse(args, inputs, before.name, script, ordinary_unwind_kinds=kinds)
+        else:
+            operands = R.parse(args, inputs, before.name, script)
         output = C.command_output(args, replay)
         need(output == replay / before.name and not output.exists(), "REPLAY_OUTPUT")
         need(not any((replay / n).exists() for n in ("link.map", "why.txt", "stdout.bin", "stderr.bin")),
